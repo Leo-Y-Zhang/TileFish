@@ -62,7 +62,7 @@ jobs:
           echo "J_INIT=player $SPEC" >> "$GITHUB_ENV"
           echo "J_INC=--include" >> "$GITHUB_ENV"
           echo "judge: Tilefish $(git rev-parse "$REF^{commit}") ($REF), $SPEC, $THREADS threads, $MOVETIME ms; cpu: $(nproc) x $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: startsWith(inputs.judge, 'macondo@')
         with:
           go-version: '1.26.1'
