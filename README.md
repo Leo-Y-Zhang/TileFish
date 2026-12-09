@@ -4,6 +4,13 @@
 
 ### ▶ **[Play it in your browser: leo-y-zhang.github.io/TileFish](https://leo-y-zhang.github.io/TileFish/)**, nothing to install
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/tilefish-dark.webp">
+  <img alt="Tilefish in the browser: a board mid-game, the rack, scores and the move list" src="docs/media/tilefish-light.webp" width="100%">
+</picture>
+
+<sub>The daily puzzle in the browser version.</sub>
+
 Everything is in **`tilefish.cpp`**: the lexicon compiler, move generator, evaluation,
 Monte-Carlo simulation, endgame and pre-endgame solvers, opponent-rack inference,
 self-play training, engine-vs-engine matches, game-record import/export and a terminal
