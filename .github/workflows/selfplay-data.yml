@@ -1,0 +1,131 @@
+name: selfplay-data
+# Training positions for the neural evaluator (docs/NEURAL.md). Run by hand from the
+# Actions tab: each job plays one shard of games between two static players with
+# tools/selfplay.cpp, checks it with tools/selfplay_check.py and keeps it as an artifact
+# for a few days. Only the word lists that come with Tilefish are offered (ENABLE,
+# OXENDICT, CEL), so nothing here contains a list Tilefish has no right to publish.
+# A pull request that changes the generator or this file plays one tiny shard as a
+# check. It never runs on a schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      lexicon:
+        description: "Word list (one that comes with Tilefish)"
+        type: choice
+        options: [ENABLE, OXENDICT, CEL]
+        default: ENABLE
+      shards:
+        description: "Shards, one job each (1-20)"
+        default: "4"
+      games:
+        description: "Games per shard (1-2000000)"
+        default: "200000"
+      seed:
+        description: "Base seed (100000 or more; 9000-9999 are kept for matches)"
+        default: "100000"
+      sample:
+        description: "Positions kept per game: a number (1-50) or all"
+        default: "1"
+      retention:
+        description: "Days to keep the artifacts (1-7)"
+        default: "3"
+  pull_request:
+    paths:
+      - tools/selfplay.cpp
+      - tools/selfplay_check.py
+      - .github/workflows/selfplay-data.yml
+permissions:
+  contents: read
+concurrency:
+  group: selfplay-data-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      lexicon: ${{ steps.plan.outputs.lexicon }}
+      games: ${{ steps.plan.outputs.games }}
+      seed: ${{ steps.plan.outputs.seed }}
+      sample: ${{ steps.plan.outputs.sample }}
+      retention: ${{ steps.plan.outputs.retention }}
+    steps:
+      - name: Check the inputs
+        id: plan
+        # Inputs reach the shell only through the environment, and each is checked
+        # against a fixed pattern before use.
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_LEXICON: ${{ inputs.lexicon }}
+          IN_SHARDS: ${{ inputs.shards }}
+          IN_GAMES: ${{ inputs.games }}
+          IN_SEED: ${{ inputs.seed }}
+          IN_SAMPLE: ${{ inputs.sample }}
+          IN_RETENTION: ${{ inputs.retention }}
+        run: |
+          set -eu
+          if [ "$EVENT" = pull_request ]; then
+            lexicon=ENABLE shards=1 games=200 seed=100000 sample=1 retention=1
+          else
+            lexicon=$IN_LEXICON shards=$IN_SHARDS games=$IN_GAMES seed=$IN_SEED sample=$IN_SAMPLE retention=$IN_RETENTION
+          fi
+          case "$lexicon" in ENABLE | OXENDICT | CEL) ;; *) echo "unknown lexicon"; exit 1 ;; esac
+          num() { printf '%s' "$1" | grep -Eq '^[0-9]{1,9}$'; }
+          num "$shards" && [ "$shards" -ge 1 ] && [ "$shards" -le 20 ] || { echo "shards must be 1-20"; exit 1; }
+          num "$games" && [ "$games" -ge 1 ] && [ "$games" -le 2000000 ] || { echo "games must be 1-2000000"; exit 1; }
+          num "$seed" && [ "$seed" -ge 100000 ] || { echo "seed must be 100000 or more"; exit 1; }
+          num "$retention" && [ "$retention" -ge 1 ] && [ "$retention" -le 7 ] || { echo "retention must be 1-7 days"; exit 1; }
+          # Keep each shard well inside a runner's disk and an artifact's size: about
+          # 4 million positions at most (a game has about 25).
+          if [ "$sample" = all ]; then
+            [ "$games" -le 150000 ] || { echo "with sample all, at most 150000 games a shard"; exit 1; }
+          else
+            num "$sample" && [ "$sample" -ge 1 ] && [ "$sample" -le 50 ] || { echo "sample must be 1-50 or all"; exit 1; }
+            [ $((games * sample)) -le 4000000 ] || { echo "games x sample must be at most 4000000 a shard"; exit 1; }
+          fi
+          list=$(seq 0 $((shards - 1)) | paste -sd, -)
+          {
+            echo "shards=[$list]"
+            echo "lexicon=$lexicon"
+            echo "games=$games"
+            echo "seed=$seed"
+            echo "sample=$sample"
+            echo "retention=$retention"
+          } >> "$GITHUB_OUTPUT"
+  generate:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      LEXICON: ${{ needs.plan.outputs.lexicon }}
+      GAMES: ${{ needs.plan.outputs.games }}
+      SEED: ${{ needs.plan.outputs.seed }}
+      SAMPLE: ${{ needs.plan.outputs.sample }}
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: g++ -O3 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
+      - name: Play the shard
+        run: |
+          set -eu
+          first=$((SHARD * GAMES))
+          name=$(printf 'selfplay-%s-seed%s-%07d' "$LEXICON" "$SEED" "$SHARD")
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          ./selfplay "$LEXICON.txt" "$name.tsv" "$GAMES" "$SEED" first "$first" sample "$SAMPLE" threads "$(nproc)"
+      - name: Check the shard
+        run: python3 tools/selfplay_check.py "$NAME.tsv" --games "$GAMES" | tee "$NAME.summary.json"
+      - name: Compress
+        run: gzip -9 "$NAME.tsv" && ls -l "$NAME.tsv.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            ${{ env.NAME }}.tsv.gz
+            ${{ env.NAME }}.summary.json
+          retention-days: ${{ needs.plan.outputs.retention }}
+          if-no-files-found: error
