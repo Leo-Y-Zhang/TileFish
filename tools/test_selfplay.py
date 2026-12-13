@@ -98,7 +98,9 @@ def test_resumes_after_a_crash(tmp_path):
     part.write_text(text[:cut], encoding="utf-8", newline="")
     r = run(part, 5, 42, "sample", "all")
     assert part.read_bytes() == full.read_bytes()
-    assert "resuming at game 3" in r.stderr
+    # The last game whose lines survive (game 2) may itself have been cut short, so it is
+    # played again: a game is written in one piece, but a crash can stop that piece midway.
+    assert "resuming at game 2" in r.stderr
 
 
 def test_refuses_to_append_other_settings(tmp_path):
