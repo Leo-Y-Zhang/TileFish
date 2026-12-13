@@ -169,3 +169,7 @@ at the end of `experiments/README.md`, and sections 9, 10, 12 and 14 now carry t
    registered section (rule, seed and size fixed before any game).
 3. Never relax a rule after seeing data; never claim "strongest engine" beyond what section 9
    and the other registered matches show (section 9 allows only "level within the interval").
+4. A neural evaluator (`docs/NEURAL.md`): its first stage, the training positions, is built
+   (`tools/selfplay.cpp`, `.github/workflows/selfplay-data.yml`); training needs a free GPU
+   account, which only the owner can make. Its registered evaluation (seeds 9700 to 9702) is
+   fixed in that file.
