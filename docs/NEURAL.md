@@ -30,9 +30,10 @@ game is played with one, and will not be relaxed after seeing data (the house ru
   254 tokens (one summary token, 225 squares, 27 tile types, one game-state token) built from
   85 board planes and 72 scalars, through 8 layers of width 192 with 6 heads, about 3.7 million
   parameters. It is trained on the final result (win, draw or loss) with a spread head and
-  auxiliary heads, from 27 million games of Macondo's static player, HastyBot, one position
-  sampled a game (about 20 million positions); a full training run takes about a day on a
-  desktop GPU (mostly an RTX 3070 Ti). Scoring HastyBot's top 50 plays and playing the best
+  auxiliary heads, on 54 million games of Macondo's static player, HastyBot, one position
+  sampled a game (36 million positions; doubling the games from 27 million had gained nothing
+  on its own); the final run reads the games six times, a fresh position each pass. A full
+  training run takes about a day on a desktop GPU (an RTX 3070 Ti, later an RTX 5070 Ti). Scoring HastyBot's top 50 plays and playing the best
   wins **57.65%** against HastyBot over 100,000 game pairs (paired 95% interval about ±0.18
   points): a statistical tie with a 2-ply simulation of 100 candidates, at about 6 ms a move
   instead of about 10 CPU-seconds. Fine-tuning on 3 million of its own games made a net that
