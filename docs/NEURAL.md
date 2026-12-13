@@ -71,6 +71,15 @@ as an artifact for one to seven days. It offers only the word lists that come wi
 Training uses base seeds 100000 to 899999 and held-out positions use 900000 and above; the
 workflow refuses seeds below 100000, so they never overlap the match seeds (all below 10000).
 
+**Speed and reproducibility (measured 13 December 2026).** Static players are fast. On two
+cores of a laptop (GCC 12, `-O3`, ENABLE, one position kept a game) the generator plays about
+100 games a second on one thread and 180 to 250 on two, about 24 positions a game; on a GitHub
+runner the 200-game check shard took 0.2 s on four threads (914 games a second, a short run).
+That shard, made on the runner with GCC 13 and four threads, is byte for byte the file the
+laptop made with GCC 12 and two threads. At a few hundred games a second a job, 10 million
+games are 20 jobs of 500,000, each well under an hour and about 40 MB compressed: the data is
+cheap, and training is the real cost.
+
 ## Stage 1: the network
 
 **Inputs**, from the side to move, in `macondo-tf`'s layout, which is known to work: one token
