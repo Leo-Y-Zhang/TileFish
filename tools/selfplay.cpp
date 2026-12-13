@@ -33,6 +33,10 @@
 #undef main
 #include <cstdio>
 #include <map>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 using namespace tf;
 
@@ -214,7 +218,15 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "selfplay: resuming at game %lld\n", start);
   }
+#ifdef _WIN32
   FILE* f = std::fopen(o.out.c_str(), "wb");
+#else
+  // Readable by others but writable only by the owner. fopen would create the file as
+  // 0666 less the umask, which leaves it world-writable wherever the umask is 0.
+  int fd = ::open(o.out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  FILE* f = fd < 0 ? nullptr : ::fdopen(fd, "wb");
+  if (fd >= 0 && !f) ::close(fd);
+#endif
   if (!f || std::fwrite(keep.data(), 1, keep.size(), f) != keep.size() || std::fflush(f) != 0) {
     std::fprintf(stderr, "selfplay: cannot write %s\n", o.out.c_str());
     if (f) std::fclose(f);
