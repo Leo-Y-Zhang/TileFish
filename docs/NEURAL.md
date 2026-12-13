@@ -1,0 +1,181 @@
+# A neural evaluator for Tilefish: plan and registration (13 December 2026)
+
+This is the plan for Tilefish's next strength step and the rules its tests will follow. The
+rules in "Registered evaluation" are fixed now, before any network is trained and before any
+game is played with one, and will not be relaxed after seeing data (the house rule in
+`experiments/README.md`). Only the first stage, the training data, is built so far.
+
+## Why the evaluation, not the search
+
+- Against Macondo with BestBot's settings, at 60 s a move on four threads, Tilefish is **level
+  within the interval**: 48.62% (45.79% to 51.44%) over 416 deal pairs of CSW24 (section 9).
+- Every change to the search since then has failed its registered screen: the 4-ply look at
+  the finalists (section 10), opponent-rack inference in matches (section 12) and the
+  finalists played out to the end of the game (section 14).
+- More time and more candidates do not change the middle-game choice. The 2-ply search
+  settles within a second or two: the top two candidates take 96% of the iterations at 20 s
+  (section 10) and 99.7% at 60 s (section 13), and in 30 test positions the best move ranked
+  31st to 60th by static equity was always worse than the best of the top 30 (section 13).
+- What is left is the quality of the estimates the search compares: the static player that
+  makes every move inside the play-outs, and the win model that judges where they stop. A net
+  that reads the whole position gives a second estimate that errs differently.
+- Late in the game it is different (in 8 of the 11 late decisions that Macondo's longer search
+  rejected, it preferred a move Tilefish ranks 37th to 66th by static equity, outside the cut
+  of 30: section 5), but there the play-outs to the end and the endgame solvers decide, and
+  nets like `macondo-tf` are at their weakest. This plan leaves the late game alone.
+
+## What others have shown (checked 13 December 2026)
+
+- `macondo-tf`, Macondo's transformer value net ([write-up, 18 October 2026](https://cesardelsolar.com/posts/2026-10-18-transformer-scrabble/)):
+  254 tokens (one summary token, 225 squares, 27 tile types, one game-state token) built from
+  85 board planes and 72 scalars, through 8 layers of width 192 with 6 heads, about 3.7 million
+  parameters. It is trained on the final result (win, draw or loss) with a spread head and
+  auxiliary heads, on 54 million games of Macondo's static player, HastyBot, one position
+  sampled a game (36 million positions; doubling the games from 27 million had gained nothing
+  on its own); the final run reads the games six times, a fresh position each pass. A full
+  training run takes about a day on a desktop GPU (an RTX 3070 Ti, later an RTX 5070 Ti). Scoring HastyBot's top 50 plays and playing the best
+  wins **57.65%** against HastyBot over 100,000 game pairs (paired 95% interval about ±0.18
+  points): a statistical tie with a 2-ply simulation of 100 candidates, at about 6 ms a move
+  instead of about 10 CPU-seconds. Fine-tuning on 3 million of its own games made a net that
+  beats it head to head (by about four standard errors) but does slightly worse against
+  HastyBot (57.07% against 57.56%); fine-tuning on 5-ply simulation labels gained nothing (the
+  best of four ways tied). It is weakest with fewer than 30 tiles unseen.
+- Macondo v0.14.0 (18 November 2026) replaced its CNN with transformer nets, one for each
+  lexicon (against HastyBot: 58.42% NWL23, 58.55% CSW24), and v1.0 (December 2026) runs them
+  inside the engine, on the CPU through ONNX Runtime or on a Triton server; the newest release
+  is v1.0.3 ([changelog](https://macondo.xword.club/changelog.html)). In the write-up BestBot's
+  simulations still use HastyBot's static evaluator for every move of every play-out, and no
+  changelog entry says the nets have moved into the simulation.
+- `scrabble-lexmem` ([repository](https://github.com/Gelato1337/scrabble-lexmem), September to
+  November 2026), a policy-and-value network distilled from Macondo's simulating bot: 53.2%
+  ± 0.8 against HastyBot on its own (4,000 games), 58.1% with Macondo's solvers for the last 7
+  tiles in the bag, 60.1% with a search over its top 8 moves; its self-play rounds gave no gain.
+- None of these measures what a net adds to a simulating engine at a tournament budget. That
+  is the question here.
+
+## Stage 0: training positions (this change)
+
+`tools/selfplay.cpp` plays games between two static players (Tilefish's own move generator
+and leave values, the same kind of player that made `macondo-tf`'s data) and writes one line
+per position: the game number, the ply, the tiles left in the bag, the position as the side to
+move sees it (CGP, the opponent's rack left out), and that side's final spread and result. The
+first four plies pick uniformly from the top five static moves so that games do not all open
+alike. Game g depends only on the seed and g: shards add up to one run, the thread count does
+not change the file, and a stopped run carries on when restarted with the same command.
+`tools/selfplay_check.py` checks a shard and summarises it; `tools/test_selfplay.py` tests both
+(CI, `selftest.yml`).
+
+`.github/workflows/selfplay-data.yml` plays shards on GitHub's runners (free for a public
+repository), by hand from the Actions tab, up to 20 jobs at once, and keeps each checked shard
+as an artifact for one to seven days. It offers only the word lists that come with Tilefish
+(ENABLE, OXENDICT, CEL), so a shard never contains a list Tilefish has no right to publish.
+Training uses base seeds 100000 to 899999 and held-out positions use 900000 and above; the
+workflow refuses seeds below 100000, so they never overlap the match seeds (all below 10000).
+
+**Speed and reproducibility (measured 13 December 2026).** Static players are fast. On two
+cores of a laptop (GCC 12, `-O3`, ENABLE, one position kept a game) the generator plays about
+100 games a second on one thread and 180 to 250 on two, about 24 positions a game; on a GitHub
+runner the 200-game check shard took 0.2 s on four threads (914 games a second, a short run).
+That shard, made on the runner with GCC 13 and four threads, is byte for byte the file the
+laptop made with GCC 12 and two threads. At a few hundred games a second a job, 10 million
+games are 20 jobs of 500,000, each well under an hour and about 40 MB compressed: the data is
+cheap, and training is the real cost.
+
+## Stage 1: the network
+
+**Inputs**, from the side to move, in `macondo-tf`'s layout, which is known to work: one token
+per square (the tile, or empty; whether it is a blank; the premium square; for an empty square
+the letters that fit across and down, from the move generator's cross-sets), one token per tile
+type (how many the side to move holds, how many are unseen, the chance of drawing one), one
+game-state token (both scores, the spread, tiles in the bag, the opponent's rack size,
+scoreless turns) and one summary token. The CGP in the data holds everything except the
+cross-sets, which depend on the lexicon; a `features` mode added to the generator in stage 1
+will write the input tensors directly, so training does not recompute them.
+
+**Target:** the final result for the side to move (win, draw, loss; cross-entropy) with the
+final spread as an auxiliary target at weight 0.15. The labels come from static players' games,
+so they describe how static players convert positions. `macondo-tf`'s experience (above) is
+that fine-tuning on its own games helps head to head but not against the static player, so the
+first net is trained on static players' games only.
+
+**Size and compute, on a free GPU.** Kaggle's free notebooks give about 30 GPU-hours a week
+on two T4s, in sessions of up to 12 hours, to a phone-verified account (the quota is shown in
+the account's settings). A 6-layer, width-128 transformer over 254 tokens (about 1.3 million
+parameters) costs roughly 2.4 GFLOP a position for a training step; at an effective 8 TFLOPS
+that is about 3,000 positions a second, so 10 million positions for three passes take about
+three hours. `macondo-tf`'s size (8 layers, width 192) costs about 2.8 times as much, about
+seven hours, still inside one session. These are estimates to be replaced by the first run's
+measurements.
+
+**Data:** 10 to 20 million positions, one per game, so 10 to 20 million games, first for
+ENABLE. A net for CSW24 (the lexicon of section 9's match, and the only way to compare with
+Macondo there) needs games played with Collins, which Tilefish has no right to publish:
+CSW24 positions are made only in the owner's own environment from the player's own copy of the
+list (for example a private Kaggle notebook), never as a public artifact, and whether a net
+trained on them may be published is the owner's decision.
+
+## Stage 2: how the net plugs into the search
+
+Inside the play-outs a transformer is far too slow on a CPU: one forward pass of the 6-layer
+net is about 0.8 GFLOP, tens of milliseconds on one core, where a play-out takes microseconds.
+So the first uses touch only the candidates, a few dozen passes a move. Every option is off by
+default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
+
+1. **Blend (`nnblend`), the option registered below.** With 7 or more tiles in the bag, each
+   candidate still in the simulation when it stops gets the net's win estimate for the position
+   after it (at most 30 passes a move), and the move is chosen by the plain average (weight
+   0.5, fixed now) of that estimate and the simulation's. The reason: `macondo-tf` alone ties
+   a 2-ply simulation, and two estimates of about equal strength that err differently should
+   average better than either.
+2. **Prior (`nnprior`).** The net's estimate replaces static equity as the prior the
+   simulation shrinks towards. It matters most in short searches (the page's levels and
+   hints); at 60 s the simulation's own samples swamp it. It needs its own registered section.
+3. **Later, each separately registered:** a net distilled small enough for the play-outs
+   (microseconds a position), and net-ranked candidates late in the game (section 5's cut),
+   only if a late-game net proves good enough.
+
+## Registered evaluation
+
+Fixed on 13 December 2026, before any game. Seeds **9700, 9701 and 9702** have never been used
+(the seeds in `experiments/README.md` end at 9600). No interim looks: each match is played to
+its full size and reported whatever the outcome. Screens never promote an option on their own.
+
+1. **Offline check, no games.** On positions from games with base seeds 900000 and above,
+   never used for training, the net's log-loss for the result must beat the current win
+   model's (95% bootstrap interval of the difference, over games, entirely below 0). If it
+   does not, stop: no matches.
+2. **Screen (does not promote).** `nnblend` against the frozen default (`main` at the commit
+   that adds the option), in the net's lexicon, 200 deal pairs, 20 s a move, one thread each,
+   seed 9701. It passes if the candidate scores above 50% with a positive spread (the
+   frozen-Tilefish half of the rule in sections 10, 12 and 14; the Macondo half needs a CSW24
+   net and is step 4).
+3. **Confirmation against the default (decides promotion).** The same pair of engines, 416
+   deal pairs, 60 s a move, four threads each, seed 9702. Primary measure: score (draws half)
+   with a 95% interval from a bootstrap over deal pairs, as in section 9. The option becomes
+   the default only if the interval lies entirely above 50%.
+4. **Against Macondo (decides the claim), CSW24 net only.** The new default against Macondo
+   with BestBot's settings (`simming 5`), CSW24, 60 s a move, four threads each, 416 deal
+   pairs, seed 9700, section 9's set-up otherwise. "Ahead at this budget" may be claimed only if
+   the score interval lies entirely above 50%, "behind" only if entirely below, otherwise "level
+   within the interval". Nothing beyond that opponent, configuration, lexicon and budget follows,
+   and no claim of the strongest engine follows from one match.
+
+## Risks
+
+- Static players' games teach a net how static players convert positions; stronger play may
+  convert differently.
+- Inference cost: 30 passes a move are affordable at 60 s on four threads, less so at short
+  time controls, and the browser build runs on visitors' CPUs, so the option may have to stay
+  off on the page or wait for a distilled net.
+- Lexicons: a net is specific to its word list; Collins and NWL nets raise the publishing
+  question above.
+- Overfitting the training games: the offline check uses separate seeds, and the screen and
+  confirmation use fresh deals.
+
+## What needs the owner
+
+1. **A free Kaggle account** (phone-verified) to run the stage 1 training notebook on its free
+   GPUs. Nothing here signs up for anything.
+2. **The CSW24 decision**: whether to make Collins positions privately from the player's own
+   copy, and whether a net trained on them may be published.
+3. **Merging this change**, which also redeploys the page (unchanged).
