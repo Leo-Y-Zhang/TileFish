@@ -126,8 +126,8 @@ measurements.
 ENABLE. A net for CSW24 (the lexicon of section 9's match, and the only way to compare with
 Macondo there) needs games played with Collins, which Tilefish has no right to publish:
 CSW24 positions are made only in the owner's own environment from the player's own copy of the
-list (for example a private Kaggle notebook), never as a public artifact, and whether a net
-trained on them may be published is the owner's decision.
+list (for example a private Kaggle notebook), never as a public artifact, and a net trained
+on them stays private too (the owner's decision of 14 December 2026, below).
 
 **The trainer, built (14 December 2026).** `tools/train.py` builds the network above: 254
 tokens (225 squares, 27 tile types, the game state and a summary token), each projected to the
@@ -143,7 +143,7 @@ named. It accepts only ENABLE shards unless another word list is named, and neve
 The same data, seed and thread count give the same losses and weights. Each pass rewrites
 `model.pt` and `train.json` (settings, each shard's SHA-256, the losses before training and
 after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on a Kaggle
-GPU; it has not been run, since it needs the account under "What needs the owner".
+GPU; it has not been run yet, since it needs the account under "What needs the owner".
 `tools/test_train.py` (CI, `selftest.yml`) trains tiny nets on a few hundred positions made in
 the job: the loss falls, the same seed repeats a run exactly, and other word lists are refused
 unless named. The speeds under "Size and compute" stay estimates until the first GPU run.
@@ -208,8 +208,11 @@ its full size and reported whatever the outcome. Screens never promote an option
 
 ## What needs the owner
 
-1. **A free Kaggle account** (phone-verified) to run the stage 1 training notebook on its free
-   GPUs. Nothing here signs up for anything.
-2. **The CSW24 decision**: whether to make Collins positions privately from the player's own
-   copy, and whether a net trained on them may be published.
+Decided on 14 December 2026:
+
+1. **Kaggle: yes.** The owner will make a free, phone-verified Kaggle account to run the stage 1
+   training notebook on its free GPUs. Nothing here signs up for anything.
+2. **CSW24: private only.** Collins positions, and any net trained on them, are made only in
+   the owner's own environment (for example a private Kaggle notebook) from the owner's own copy
+   of the list, and are never published.
 3. **Merging this change**, which also redeploys the page (unchanged).
