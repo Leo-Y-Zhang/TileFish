@@ -79,11 +79,12 @@ jobs:
         run: |
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest
           /tmp/venv/bin/python -m pytest -q tools/test_positions.py tools/test_exactpeg.py tools/test_latebias.py tools/test_screen.py
-      - name: Self-play training positions (docs/NEURAL.md)
+      - name: Self-play training positions and network inputs (docs/NEURAL.md)
         if: runner.os == 'Linux'
         run: |
           g++ -O2 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
-          /tmp/venv/bin/python -m pytest -q tools/test_selfplay.py
+          /tmp/venv/bin/pip install --quiet numpy
+          /tmp/venv/bin/python -m pytest -q tools/test_selfplay.py tools/test_features.py
       - name: Game history reaches the engine (opponent-rack inference in matches)
         if: runner.os == 'Linux'
         run: |

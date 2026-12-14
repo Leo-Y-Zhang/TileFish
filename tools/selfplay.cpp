@@ -28,6 +28,22 @@
 //   random P   for the first P plies of a game, a move chosen uniformly from the top K
 //              static moves (`topk`), so that games do not all open alike (default 4 and 5)
 //   threads T  games played at once (default 1)
+//
+// The network's inputs (docs/NEURAL.md, stage 1), made from a shard so that training never
+// recomputes them:
+//
+//   ./selfplay features LEXICON IN.tsv OUT.feat
+//
+// writes two header lines (the second gives the premium square of each square), then one
+// record of 2,099 bytes per position, little-endian: game (8 bytes), ply (2), tiles in the
+// bag, on the opponent's rack, scoreless turns and the result (0 loss, 1 draw, 2 win; 1 byte
+// each), the side to move's score, the opponent's and the final spread (2 each, signed),
+// the side to move's rack and the unseen tiles (27 counts each, blank first), the board
+// (225 bytes: 0 empty, letter 1..26, +128 for a blank) and the cross-sets, the letters that
+// fit each square for an across play and then for a down play (225 + 225 masks of 4 bytes,
+// bit L for letter L, 0 on an occupied square).  The cross-sets come from the engine's move
+// generator and depend on the word list, so a shard made with another list is refused.
+// tools/features.py reads the file.
 #define main tilefish_main
 #include "../tilefish.cpp"
 #undef main
@@ -175,6 +191,139 @@ bool resume_point(const std::string& text, const std::string& head, long long fi
   return true;
 }
 
+// Opens OUT for writing: readable by others but writable only by the owner. fopen would
+// create the file as 0666 less the umask, which leaves it world-writable wherever the umask
+// is 0.
+FILE* open_out(const std::string& path) {
+#ifdef _WIN32
+  return std::fopen(path.c_str(), "wb");
+#else
+  int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  FILE* f = fd < 0 ? nullptr : ::fdopen(fd, "wb");
+  if (fd >= 0 && !f) ::close(fd);
+  return f;
+#endif
+}
+
+// ---- features: the network's inputs (docs/NEURAL.md, stage 1; read by tools/features.py) ----
+
+const int FEATURE_BYTES = 8 + 2 + 4 + 6 + 2 * NLET + NSQ + 2 * 4 * NSQ;  // 2,099
+
+void put_le(std::string& b, u64 v, int bytes) {
+  for (int i = 0; i < bytes; ++i) b.push_back((char)(u8)((v >> (8 * i)) & 0xFF));
+}
+
+// Appends the record of one shard line (game, ply, bag, CGP, final spread, result).
+bool feature_record(const App& app, const std::string& line, std::string& out, std::string& err) {
+  std::vector<std::string> f;
+  for (size_t p = 0;;) {
+    const size_t q = line.find('\t', p);
+    f.push_back(line.substr(p, q == std::string::npos ? std::string::npos : q - p));
+    if (q == std::string::npos) break;
+    p = q + 1;
+  }
+  if (f.size() != 6) {
+    err = "expected 6 tab-separated fields";
+    return false;
+  }
+  const long long g = std::atoll(f[0].c_str());
+  const int ply = std::atoi(f[1].c_str()), bag = std::atoi(f[2].c_str()), spread = std::atoi(f[4].c_str());
+  const int result = f[5] == "1" ? 2 : f[5] == "0.5" ? 1 : f[5] == "0" ? 0 : -1;
+  if (g < 0 || ply < 0 || ply > 65535 || result < 0 || (result == 2) != (spread > 0) || (result == 1) != (spread == 0)) {
+    err = "bad game, ply, final spread or result";
+    return false;
+  }
+  Game G;
+  Rng rng(1);  // deals the hidden opponent's rack, which no input uses
+  if (!from_cgp(f[3], app.lex, G, rng, err)) return false;
+  const Rack& me = G.rack[0];  // from_cgp puts the side to move first
+  const Rack unseen = unseen_from(G.board, me);
+  const int opp_n = std::min(RACK_SIZE, unseen.n), bag_n = unseen.n - opp_n;
+  if (bag_n != bag) {
+    err = "the bag column does not match the position";
+    return false;
+  }
+  const int scores[3] = {G.score[0], G.score[1], spread};
+  for (int v : scores)
+    if (v < -32768 || v > 32767) {
+      err = "a score does not fit in 16 bits";
+      return false;
+    }
+  put_le(out, (u64)g, 8);
+  put_le(out, (u64)ply, 2);
+  put_le(out, (u64)bag_n, 1);
+  put_le(out, (u64)opp_n, 1);
+  put_le(out, (u64)std::min(G.zeros, 255), 1);
+  put_le(out, (u64)result, 1);
+  for (int v : scores) put_le(out, (u64)(u16)(int16_t)v, 2);
+  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)me.c[L], 1);
+  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)unseen.c[L], 1);
+  for (int s = 0; s < NSQ; ++s) put_le(out, G.board.sq[s], 1);
+  for (int d = 0; d < 2; ++d)
+    for (int s = 0; s < NSQ; ++s) put_le(out, G.board.xchk[d][s], 4);
+  return true;
+}
+
+int features_main(int argc, char** argv) {
+  if (argc != 5) {
+    std::fprintf(stderr, "usage: selfplay features LEXICON IN.tsv OUT.feat\n");
+    return 2;
+  }
+  const std::string lexicon = argv[2], in = argv[3], out = argv[4];
+  App app;
+  if (!app.load_lexicon(lexicon, true)) return 1;
+  std::string text;
+  if (!read_file(in, text)) {
+    std::fprintf(stderr, "selfplay features: cannot read %s\n", in.c_str());
+    return 1;
+  }
+  // The shard's header names its word list; cross-sets from another list would be wrong.
+  const size_t eol = text.find('\n');
+  const std::string head = text.substr(0, eol);
+  const size_t k = head.find(" lexicon=");
+  const std::string lexname = k == std::string::npos ? std::string() : head.substr(k + 9, head.find(' ', k + 9) - (k + 9));
+  if (head.rfind("# tilefish selfplay ", 0) != 0 || lexname != app.lex.name) {
+    std::fprintf(stderr, "selfplay features: %s was made with lexicon '%s', not '%s'\n", in.c_str(), lexname.c_str(),
+                 app.lex.name.c_str());
+    return 3;
+  }
+  std::string header = std::string("# tilefish features v1 lexicon=") + app.lex.name + " source=" + basename_of(in) +
+                       " record=" + std::to_string(FEATURE_BYTES) + "\n# premium ";
+  for (int s = 0; s < NSQ; ++s) {  // 0 none, 1 double letter, 2 triple letter, 3 double word, 4 triple word
+    const int code = PREM.wm[s] == 3 ? 4 : PREM.wm[s] == 2 ? 3 : PREM.lm[s] == 3 ? 2 : PREM.lm[s] == 2 ? 1 : 0;
+    header += char('0' + code);
+  }
+  header += '\n';
+  FILE* f = open_out(out);
+  bool ok = f && std::fwrite(header.data(), 1, header.size(), f) == header.size();
+  long long n = 0, lineno = 1;
+  std::string rec, err;
+  for (size_t p = eol == std::string::npos ? text.size() : eol + 1; ok && p < text.size();) {
+    size_t q = text.find('\n', p);
+    if (q == std::string::npos) q = text.size();
+    const std::string line = text.substr(p, q - p);
+    p = q + 1;
+    ++lineno;
+    if (line.empty() || line[0] == '#') continue;
+    rec.clear();
+    if (!feature_record(app, line, rec, err) || rec.size() != (size_t)FEATURE_BYTES) {
+      std::fprintf(stderr, "selfplay features: %s line %lld: %s\n", in.c_str(), lineno, err.c_str());
+      ok = false;
+      break;
+    }
+    ok = std::fwrite(rec.data(), 1, rec.size(), f) == rec.size();
+    ++n;
+  }
+  if (f && std::fclose(f) != 0) ok = false;
+  if (!ok) {
+    std::fprintf(stderr, "selfplay features: %s not written\n", out.c_str());
+    if (f) std::remove(out.c_str());  // never leave a file that looks whole but is not
+    return 1;
+  }
+  std::fprintf(stderr, "selfplay features: %lld positions, %d bytes each\n", n, FEATURE_BYTES);
+  return 0;
+}
+
 bool parse_args(int argc, char** argv, Options& o) {
   if (argc < 5) return false;
   o.lexicon = argv[1];
@@ -198,10 +347,12 @@ bool parse_args(int argc, char** argv, Options& o) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 2 && std::string(argv[1]) == "features") return features_main(argc, argv);
   Options o;
   if (!parse_args(argc, argv, o)) {
     std::fprintf(stderr,
-                 "usage: selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]\n");
+                 "usage: selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]\n"
+                 "       selfplay features LEXICON IN.tsv OUT.feat\n");
     return 2;
   }
   App app;
@@ -218,15 +369,7 @@ int main(int argc, char** argv) {
     }
     std::fprintf(stderr, "selfplay: resuming at game %lld\n", start);
   }
-#ifdef _WIN32
-  FILE* f = std::fopen(o.out.c_str(), "wb");
-#else
-  // Readable by others but writable only by the owner. fopen would create the file as
-  // 0666 less the umask, which leaves it world-writable wherever the umask is 0.
-  int fd = ::open(o.out.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  FILE* f = fd < 0 ? nullptr : ::fdopen(fd, "wb");
-  if (fd >= 0 && !f) ::close(fd);
-#endif
+  FILE* f = open_out(o.out);
   if (!f || std::fwrite(keep.data(), 1, keep.size(), f) != keep.size() || std::fflush(f) != 0) {
     std::fprintf(stderr, "selfplay: cannot write %s\n", o.out.c_str());
     if (f) std::fclose(f);

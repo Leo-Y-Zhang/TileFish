@@ -3,7 +3,8 @@
 This is the plan for Tilefish's next strength step and the rules its tests will follow. The
 rules in "Registered evaluation" are fixed now, before any network is trained and before any
 game is played with one, and will not be relaxed after seeing data (the house rule in
-`experiments/README.md`). Only the first stage, the training data, is built so far.
+`experiments/README.md`). Built so far: the training data (stage 0) and the network's
+inputs (the first part of stage 1); no network has been trained.
 
 ## Why the evaluation, not the search
 
@@ -89,8 +90,22 @@ the letters that fit across and down, from the move generator's cross-sets), one
 type (how many the side to move holds, how many are unseen, the chance of drawing one), one
 game-state token (both scores, the spread, tiles in the bag, the opponent's rack size,
 scoreless turns) and one summary token. The CGP in the data holds everything except the
-cross-sets, which depend on the lexicon; a `features` mode added to the generator in stage 1
-will write the input tensors directly, so training does not recompute them.
+cross-sets, which depend on the lexicon; the generator's `features` mode (below) writes the
+inputs directly, so training never recomputes them.
+
+**The inputs, built (14 December 2026).** `./selfplay features LEXICON shard.tsv shard.feat`
+turns every position of a shard into one record of 2,099 bytes (the layout is at the top of
+`tools/selfplay.cpp`): the board, both cross-sets of every square from the engine's own move
+generator, the side to move's rack, the unseen tiles, the scores, the bag, the opponent's rack
+size, scoreless turns and the labels. A shard made with another word list is refused, since
+its cross-sets would be wrong. `tools/features.py` reads the file and makes the tensors:
+85 features for each of the 225 squares (the tile, 27 classes with empty; blank; the premium
+square, 5 classes; the 26 letters that fit across and the 26 that fit down), 3 for each of the
+27 tile types (held, unseen, the chance that a tile drawn from the unseen ones is of that type)
+and 6 for the game state, as raw counts and points (scaling is the trainer's choice).
+`tools/test_features.py` checks every record against its shard and every cross-set against the
+word list itself, independently of the move generator (CI, `selftest.yml`). The self-play
+workflow still keeps only the shards; the features are made from them where the training runs.
 
 **Target:** the final result for the side to move (win, draw, loss; cross-entropy) with the
 final spread as an auxiliary target at weight 0.15. The labels come from static players' games,
