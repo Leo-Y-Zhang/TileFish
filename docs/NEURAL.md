@@ -3,8 +3,8 @@
 This is the plan for Tilefish's next strength step and the rules its tests will follow. The
 rules in "Registered evaluation" are fixed now, before any network is trained and before any
 game is played with one, and will not be relaxed after seeing data (the house rule in
-`experiments/README.md`). Built so far: the training data (stage 0) and the network's
-inputs (the first part of stage 1); no network has been trained.
+`experiments/README.md`). Built so far: the training data (stage 0), and the network's
+inputs and its trainer (stage 1, tested on a CPU only); no network has been trained.
 
 ## Why the evaluation, not the search
 
@@ -128,6 +128,25 @@ Macondo there) needs games played with Collins, which Tilefish has no right to p
 CSW24 positions are made only in the owner's own environment from the player's own copy of the
 list (for example a private Kaggle notebook), never as a public artifact, and whether a net
 trained on them may be published is the owner's decision.
+
+**The trainer, built (14 December 2026).** `tools/train.py` builds the network above: 254
+tokens (225 squares, 27 tile types, the game state and a summary token), each projected to the
+model width and given a learned embedding for its place, then a 6-layer pre-norm transformer
+encoder (width 128, 8 heads, feed-forward 512, no dropout), 1,235,460 parameters in all. From
+the summary token it predicts win, draw or loss (cross-entropy) and the final spread in hundreds
+of points (squared error, weight 0.15). It trains with AdamW (learning rate 3e-4, weight decay
+0.01), a linear warm-up over the first 2% of steps and a cosine decay to a tenth over the run.
+Shards are memory-mapped
+and turned into inputs a batch at a time, so the data need not fit in memory; positions are
+split into training and validation by game unless held-out shards (seeds 900000 and above) are
+named. It accepts only ENABLE shards unless another word list is named, and never mixes lists.
+The same data, seed and thread count give the same losses and weights. Each pass rewrites
+`model.pt` and `train.json` (settings, each shard's SHA-256, the losses before training and
+after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on a Kaggle
+GPU; it has not been run, since it needs the account under "What needs the owner".
+`tools/test_train.py` (CI, `selftest.yml`) trains tiny nets on a few hundred positions made in
+the job: the loss falls, the same seed repeats a run exactly, and other word lists are refused
+unless named. The speeds under "Size and compute" stay estimates until the first GPU run.
 
 ## Stage 2: how the net plugs into the search
 

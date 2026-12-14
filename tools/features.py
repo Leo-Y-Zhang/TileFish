@@ -59,6 +59,15 @@ def read(path):
     """Returns (meta, premium, records) of a features file; raises ValueError if it is not one."""
     with open(path, "rb") as f:
         data = f.read()
+    meta, premium, start = parse_header(data, path)
+    body = data[start:]
+    if len(body) % RECORD.itemsize:
+        raise ValueError(f"{path}: {len(body)} bytes of records is not a whole number of records (cut short?)")
+    return meta, premium, np.frombuffer(body, dtype=RECORD)
+
+
+def parse_header(data, path):
+    """(meta, premium, offset of the first record) from the start of a features file."""
     first = data.find(b"\n")
     second = data.find(b"\n", first + 1)
     if first < 0 or second < 0:
@@ -75,10 +84,7 @@ def read(path):
     premium = np.frombuffer(prem[2].encode("ascii"), dtype=np.uint8) - ord("0")
     if premium.max() > 4:
         raise ValueError(f"{path}: bad premium code")
-    body = data[second + 1 :]
-    if len(body) % RECORD.itemsize:
-        raise ValueError(f"{path}: {len(body)} bytes of records is not a whole number of records (cut short?)")
-    return meta, premium, np.frombuffer(body, dtype=RECORD)
+    return meta, premium, second + 1
 
 
 def tensors(recs, premium):
