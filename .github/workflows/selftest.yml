@@ -85,6 +85,16 @@ jobs:
           g++ -O2 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
           /tmp/venv/bin/pip install --quiet numpy
           /tmp/venv/bin/python -m pytest -q tools/test_selfplay.py tools/test_features.py
+      - name: Trainer for the neural evaluator (docs/NEURAL.md stage 1, a CPU smoke run)
+        if: runner.os == 'Linux'
+        run: |
+          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
+          /tmp/venv/bin/python -m pytest -q tools/test_train.py
+          # A tiny net on a few hundred ENABLE positions: the loss before training and after each pass.
+          ./selfplay ENABLE.txt smoke.tsv 12 100001 sample all
+          ./selfplay features ENABLE.txt smoke.tsv smoke.feat
+          /tmp/venv/bin/python tools/train.py --data smoke.feat --out smoke-run --layers 1 --width 32 --heads 4 --batch 64 --epochs 6 --lr 0.003 --threads 2 --seed 7
+          /tmp/venv/bin/python -c "import json; r = json.load(open('smoke-run/train.json')); l = [e['train_loss'] for e in r['epochs']]; print(r['positions'], 'losses', l); assert l[-1] < 0.9 * l[0]"
       - name: Game history reaches the engine (opponent-rack inference in matches)
         if: runner.os == 'Linux'
         run: |
