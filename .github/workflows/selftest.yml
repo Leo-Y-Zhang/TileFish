@@ -88,7 +88,7 @@ jobs:
       - name: Trainer for the neural evaluator (docs/NEURAL.md stage 1, a CPU smoke run)
         if: runner.os == 'Linux'
         run: |
-          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.8.0+cpu
+          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
           /tmp/venv/bin/python -m pytest -q tools/test_train.py
           # A tiny net on a few hundred ENABLE positions: the loss before training and after each pass.
           ./selfplay ENABLE.txt smoke.tsv 12 100001 sample all
