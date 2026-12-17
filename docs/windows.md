@@ -93,7 +93,7 @@ public repository, and release builds made from source on GitHub-hosted runners.
   repository variable `SIGNPATH_ORGANIZATION_ID` is set; until then releases are built
   unsigned, as before.
 - `docs/code-signing-policy.md`, the policy page SignPath Foundation asks projects to
-  publish, ready for the owner to confirm.
+  publish, confirmed by the owner.
 - The artifact configuration for SignPath (below).
 
 **The owner's actions, in order** (each needs the owner's own accounts, so none can be
