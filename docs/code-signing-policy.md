@@ -1,7 +1,7 @@
 # Code signing policy
 
-*Draft for the owner to confirm before applying to SignPath Foundation (see
-`docs/windows.md`). It takes effect once the Windows releases are signed.*
+*This policy takes effect once the Windows releases are signed (see
+`docs/windows.md`).*
 
 Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
 [SignPath Foundation](https://signpath.org).
