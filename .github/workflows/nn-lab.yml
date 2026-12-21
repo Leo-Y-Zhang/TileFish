@@ -1,6 +1,7 @@
 name: nn-lab
-# Temporary, for this branch alone: does the test notice a broken evaluator, and how fast is it on
-# the machines at hand?  Goes before the branch is offered for merging.
+# Temporary, for this branch alone: does the self-test notice a broken evaluator, do the other builds
+# (release flags, clang on x86, MinGW) work, and may threads share a net?  Goes before the branch is
+# offered for merging.
 on:
   push:
     branches: [nn-engine]
@@ -11,11 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Every broken engine must fail the comparison with PyTorch
+      - name: The self-test must fail for every broken engine
         run: |
-          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest numpy
-          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
-          g++ -O2 -std=c++17 -pthread tools/selfplay.cpp -o selfplay
           cat > mutants.txt <<'EOF'
           columns see the letters for across plays|s/b.xchk\[1\]\[s\], row)/b.xchk[0][s], row)/
           squares see across letters twice|s/b.xchk\[1\]\[s\], 1)/b.xchk[0][s], 1)/
@@ -25,82 +23,109 @@ jobs:
           gelu a little off|s/0\.2316419f/0.2326419f/
           LayerNorm eps 0.01|s/1e-5f/1e-2f/
           scoreless turns ignored|s/bag_n, opp_n, zeros}}/bag_n, opp_n, 0}}/
-          opponent always holds seven|s/bag_n, opp_n, zeros}}/bag_n, 7, zeros}}/
+          opponent always holds six|s/bag_n, opp_n, zeros}}/bag_n, 6, zeros}}/
           attention to the empty places|s/std::fill(scores + T, scores + columns, -1e30f);/std::fill(scores + T, scores + columns, 0.f);/
-          softmax cut off at -8|s/-80\.f/-8.f/
+          softmax cut off at -4|s/-80\.f/-4.f/
+          workspace never made to fit again|s/if (ws.shape == shape) return;/if (ws.shape[0]) return;/
           EOF
           one() {  # number, name, edit
             sed "$3" tilefish.cpp > "mutant$1.cpp"
             if cmp -s "mutant$1.cpp" tilefish.cpp; then echo "NO CHANGE  $2"; return; fi
             g++ -O1 -std=c++17 -pthread "mutant$1.cpp" -o "mutant$1" || { echo "NO BUILD   $2"; return; }
-            if TILEFISH_BIN=$PWD/mutant$1 /tmp/venv/bin/python -m pytest -q -s tools/test_nn_engine.py -k pytorchs_numbers > "log$1" 2>&1; then
-              echo "SURVIVED   $2"
-            else
-              echo "caught     $2: $(tail -1 "log$1")"
-            fi
-            grep "off by at most" "log$1" | sed 's/^/             /'
-            ./"mutant$1" --threads 1 --lexicon ENABLE.txt "selftest quick" | grep "neural evaluator" | sed 's/^/             self-test: /'
+            r=$(./"mutant$1" --threads 1 --lexicon ENABLE.txt "selftest quick" 2>&1 | grep "neural evaluator" || true)
+            case "$r" in *" ok "*) echo "SURVIVED   $2: $r" ;; *) echo "caught     $2: $r" ;; esac
           }
-          export OMP_NUM_THREADS=1
           i=0
           while IFS='|' read -r name edit; do
             i=$((i + 1))
-            one "$i" "$name" "$edit" > "result$i" &
+            one "$i" "$name" "$edit" > "result$i" 2>&1 &
             if [ $((i % 4)) = 0 ]; then wait; fi
           done < mutants.txt
           wait
           cat result?  result??
           ! grep -q "SURVIVED\|NO CHANGE\|NO BUILD" result*
-  bench:
+  threads:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Four threads share a net, each with its own workspace
+        run: |
+          cat > share.cpp <<'EOF'
+          #define main tilefish_main
+          #include "tilefish.cpp"
+          #undef main
+          using namespace tf;
+          int main() {
+            for (const char* file : {"lines.nn", "squares.nn"}) {
+              NeuralNet net;
+              std::string err;
+              if (!net.load(file, err)) return std::printf("%s\n", err.c_str()), 1;
+              Rack r, u = Rack::full_distribution();
+              Rack::parse("AEINRST", r);
+              u.sub_all(r);
+              const Board b;
+              auto pass = [&](int score, NeuralNet::Workspace& ws) { return net.eval(b, r, u, score, 0, u.n - 7, 7, 0, ws); };
+              NeuralNet::Workspace alone;
+              std::vector<NetEval> want;
+              for (int i = 0; i < 8; ++i) want.push_back(pass(20 * i, alone));
+              std::atomic<int> wrong{0}, done{0};
+              std::vector<std::thread> pool;
+              for (int t = 0; t < 4; ++t)
+                pool.emplace_back([&, t] {
+                  NeuralNet::Workspace ws;
+                  for (int k = 0; k < 16; ++k) {
+                    const NetEval e = pass(20 * ((k + t) % 8), ws), w = want[(k + t) % 8];
+                    wrong += e.win != w.win || e.draw != w.draw || e.loss != w.loss || e.spread != w.spread;
+                    ++done;
+                  }
+                });
+              for (auto& t : pool) t.join();
+              std::printf("%s: %d passes on four threads, %d differ from one thread's (%s; first win %.6f, last %.6f)\n", file, done.load(),
+                          wrong.load(), net.kernels->name, want[0].win, want[7].win);
+              if (wrong) return 1;
+            }
+          }
+          EOF
+          python3 - <<'EOF'
+          import array, random
+          for tokens, width in (("lines", 64), ("squares", 32)):
+              T, inputs = (59, 885) if tokens == "lines" else (254, 85)
+              F, r = 4 * width, random.Random(1)
+              total = 13 + width * (inputs + T + 19) + 3 * (4 * width * width + 2 * F * width + F + 9 * width)
+              w = array.array("f", [7, 12, 1, 500, 500, 200, 100, 7, 6] + [r.uniform(-0.3, 0.3) for _ in range(total - 9)])
+              with open(tokens + ".nn", "wb") as f:
+                  f.write(f"tilefish-nn v1 tokens={tokens} layers=3 width={width} heads=4 ff=4 lexicon=ENABLE sha256=none\n".encode() + w.tobytes())
+          EOF
+          g++ -O1 -g -std=c++17 -pthread -fsanitize=thread share.cpp -o share && ./share
+          TILEFISH_NO_SIMD=1 ./share
+  builds:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, copy: 1 }
-          - { os: ubuntu-latest, copy: 2 }
-          - { os: ubuntu-latest, copy: 3 }
-          - { os: ubuntu-24.04, copy: 1 }
-          - { os: windows-latest, copy: 1 }
-          - { os: macos-latest, copy: 1 }
+        os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-        if: runner.os == 'Windows'
-      - name: Build (Windows, Visual Studio)
-        if: runner.os == 'Windows'
-        run: cl /nologo /O2 /std:c++17 /EHsc /Fe:tilefish.exe tilefish.cpp
-      - name: Time a pass
+      - name: Other builds, each through the self-test
         shell: bash
         run: |
-          case "$RUNNER_OS" in
-            Linux) g++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish; lscpu | grep -E "Model name|L1d|L2|L3"; g++ --version | head -1 ;;
-            macOS) clang++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish; sysctl -n machdep.cpu.brand_string ;;
-            Windows) echo "$PROCESSOR_IDENTIFIER" ;;
-          esac
-          PY=$(command -v python3 || command -v python)
-          "$PY" - <<'EOF'
-          import array, random
-          for tokens, width in (("lines", 256), ("squares", 128)):
-              T, inputs = (59, 885) if tokens == "lines" else (254, 85)
-              F, r = 4 * width, random.Random(1)
-              total = 13 + width * (inputs + T + 19) + 6 * (4 * width * width + 2 * F * width + F + 9 * width)
-              w = array.array("f", [7, 12, 1, 500, 500, 200, 100, 7, 6] + [r.uniform(-0.1, 0.1) for _ in range(total - 9)])
-              with open(tokens + ".nn", "wb") as f:
-                  f.write(f"tilefish-nn v1 tokens={tokens} layers=6 width={width} heads=8 ff=4 lexicon=ENABLE sha256=none\n".encode() + w.tobytes())
-          EOF
-          P="cgp 15/15/5V9/5O9/3JAUNT7/5L9/5T2C6/5E1TROWEL2/8A6/7GROVES2/15/15/15/15/15 AEINRST/ 113/97 0"
-          bench() {
-            for net in lines squares; do
-              for plain in 0 1; do
-                echo "$1 $net: $(TILEFISH_NO_SIMD=$plain "./$2" --quiet --threads 1 --lexicon ENABLE.txt "$P; nn load $net.nn; nn bench 60" | tail -1)"
-              done
-            done
+          try() {  # name, how to run it, compiler and flags...
+            name=$1 how=$2; shift 2
+            echo "== $name: $*"
+            "$@" -std=c++17 -pthread tilefish.cpp -o t.out || { echo "DOES NOT BUILD"; return 1; }
+            $how ./t.out --threads 2 "selftest quick" > st.txt 2>&1 || echo "SELF-TEST FAILED"
+            grep -E "neural evaluator|FAIL|All self-tests" st.txt || tail -3 st.txt
           }
-          bench "as committed," tilefish
-          if [ "$RUNNER_OS" = Linux ]; then
-            g++ -O3 -std=c++17 -pthread tilefish.cpp -o t3 && bench "-O3," t3
-            for piece in 128 192 384; do
-              sed "s/PIECE = 256/PIECE = $piece/" tilefish.cpp > v.cpp && g++ -O2 -std=c++17 -pthread v.cpp -o v && bench "pieces of $piece," v
-            done
-          fi
+          case "$RUNNER_OS" in
+            Linux)
+              clang++ --version | head -1
+              try "clang on x86-64" env clang++ -O2 -Wall -Werror
+              try "release flags" env g++ -O3 -march=x86-64-v2 -static
+              try "build.sh flags" env g++ -O3 -march=native -Wall -Werror ;;
+            macOS)
+              try "release flags" env clang++ -O3 -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -Wall -Werror
+              if arch -x86_64 true 2>/dev/null; then try "release flags, as Intel" "arch -x86_64" clang++ -O3 -arch arm64 -arch x86_64 -mmacosx-version-min=11.0; else echo "no Rosetta here"; fi ;;
+            Windows)
+              g++ --version | head -1
+              try "MinGW, build.bat flags" env g++ -O3 -march=native -Wall ;;
+          esac

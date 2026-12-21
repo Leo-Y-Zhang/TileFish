@@ -9499,10 +9499,11 @@ inline void App::cmd_selftest(bool quick) {
       size_t weights;
       u64 seed;
       float loss, draw, win, spread;
-    } nets[] = {{"tokens=lines layers=2 width=48 heads=2 ff=8", 140029, 5, 0.665336f, 0.157639f, 0.177025f, 266.7304f},
-                {"tokens=squares layers=2 width=32 heads=4 ff=4", 36877, 6, 0.683587f, 0.172011f, 0.144402f, 234.2966f}};
+    } nets[] = {{"tokens=lines layers=2 width=48 heads=2 ff=8", 140029, 12, 0.241685f, 0.360516f, 0.397799f, 44.0250f},
+                {"tokens=squares layers=2 width=32 heads=4 ff=4", 36877, 15, 0.318779f, 0.181298f, 0.499923f, -175.0705f}};
     bool ok = true;
     double worst = 0, worst_spread = 0;
+    NeuralNet::Workspace ws;  // the same one for both: eval makes it fit
     for (const auto& c : nets) {
       Rng r(c.seed);
       Board b;
@@ -9520,13 +9521,12 @@ inline void App::cmd_selftest(bool quick) {
       Rack::parse("AEINRS?", rack);
       for (int L = 0; L < NLET; ++L) unseen.add(L, (int)r.below(5));
       std::vector<float> weights{7, 12, 1, 500, 500, 200, 100, 7, 6};  // the input scales come first
-      while (weights.size() < c.weights) weights.push_back((float)(2 * r.uniform() - 1));
+      while (weights.size() < c.weights) weights.push_back((float)(0.8 * (2 * r.uniform() - 1)));
       std::string file = std::string("tilefish-nn v1 ") + c.shape + " lexicon=none sha256=none\n", err;
       file.append(reinterpret_cast<const char*>(weights.data()), weights.size() * sizeof(float));
       NeuralNet net;
       ok = ok && !net.parse(file.substr(0, file.size() - 1), err) && !net.loaded() && net.parse(file, err);
       if (!ok) break;
-      NeuralNet::Workspace ws;
       for (const NetKernels* path : {&NET_PLAIN, &net_kernels()}) {
         net.kernels = path;
         const NetEval e = net.eval(b, rack, unseen, 213, 187, unseen.n - RACK_SIZE, RACK_SIZE, 1, ws);

@@ -102,6 +102,7 @@ jobs:
           position=$(sed -n 14p smoke.tsv | cut -f4)
           for net in lines squares; do
             for plain in 0 1; do
+              printf '%s, ' $net
               TILEFISH_NO_SIMD=$plain ./tilefish --quiet --threads 1 --lexicon ENABLE.txt "cgp $position; nn load nets/$net.nn; nn bench 40"
             done
           done
