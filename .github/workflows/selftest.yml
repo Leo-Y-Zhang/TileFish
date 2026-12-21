@@ -89,7 +89,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
-          /tmp/venv/bin/python -m pytest -q tools/test_train.py
+          /tmp/venv/bin/python -m pytest -q tools/test_train.py tools/test_offline_check.py
           # A tiny net on a few hundred ENABLE positions: the loss before training and after each pass.
           ./selfplay ENABLE.txt smoke.tsv 12 100001 sample all
           ./selfplay features ENABLE.txt smoke.tsv smoke.feat
