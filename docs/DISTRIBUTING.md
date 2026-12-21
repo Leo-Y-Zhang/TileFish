@@ -47,11 +47,11 @@ What Tilefish does, and must keep doing:
 Two further steps were taken on 13 October 2026:
 
 1. **The repository was renamed** by the owner from `ScrabbleEngine` to `TileFish`, so the
-   mark is in neither the project's name nor the site's address, now
-   `leo-y-zhang.github.io/TileFish/`. GitHub redirects the repository's old address; the old
-   site address no longer works, so older links to it (shared game links among them) need
-   the new address. Settings and games kept in a browser stay, as the site's origin is the
-   same.
+   mark is in neither the project's name nor the site's address (now
+   `tilefishdev.github.io/TileFish/`, see below). GitHub redirects the repository's old
+   address; the old site address no longer works, so older links to it (shared game links
+   among them) need the new address. Settings and games kept in a browser stay, as the
+   site's origin is the same.
 2. **The board has its own colours.** The premium squares were coloured the usual way (red,
    pink, dark blue, light blue). They now use Tilefish's palette: terracotta for triple word,
    maple for double word, felt green for triple letter and sage for double letter, each
@@ -82,7 +82,7 @@ needs a licence. Ask:
 
 A letter can say, in your own words:
 
-> I maintain Tilefish (github.com/Leo-Y-Zhang/TileFish), a free, open-source engine for
+> I maintain Tilefish (github.com/TilefishDev/TileFish), a free, open-source engine for
 > practising and analysing the crossword board game, which runs in the browser with no
 > accounts, adverts or tracking. Players would like to use [Collins Scrabble Words 2024 /
 > the NASPA Word List 2023] in it. I would like a licence to include the list in the free
@@ -123,28 +123,32 @@ product needs:
 ## Keeping the maintainer's name out of it
 
 The code, the data, the page and the downloads hold no personal details of anyone who works
-on Tilefish, and the page collects none from players. Two things still tie the project to the
-personal GitHub account that holds it:
+on Tilefish, and the page collects none from players.
 
-- **The address.** A repository under a personal account is served at
-  `<account>.github.io/<repository>/`, so the account's name is in the site's address and on
-  the repository's page.
-- **Commit authors.** Commits and merges made through that account show its display name
-  (with GitHub's private no-reply address, not a real email).
+On 21 December 2026 the owner moved the repository from a personal GitHub account to a free
+GitHub organisation, `TilefishDev`. A site under a personal account is served at
+`<account>.github.io/<repository>/`, so the account's name was in the site's address, and the
+site shared its origin, and with it the browser storage that keeps games and settings, with
+every other site of that account. Now:
 
-To separate the project from the person, the owner can create a free GitHub organisation (for
-example `tilefish-app`) and transfer the repository to it: on GitHub, Settings, General,
-Danger zone, Transfer ownership. GitHub redirects the repository's old addresses; the site
-moves to `<organisation>.github.io/TileFish/`, and the address in the files changes again
-(CLAUDE.md lists where). Changing the account's public display name also changes how future
-commits and merges show. Past commits keep their author names: removing them would mean
-rewriting the project's whole history, which breaks every existing copy and link, and GitHub
-can keep old commits reachable for some time, so it is not recommended.
+- **The repository** is `github.com/TilefishDev/TileFish`. GitHub redirects its old
+  addresses.
+- **The site** is `tilefishdev.github.io/TileFish/`, an origin of its own. The old address
+  forwards to it with the rest of the link, so older game links still open. Games and settings
+  kept in a browser under the old address do not move with it, as a browser keeps them per
+  origin.
+
+One thing still shows the person: commits and merges made through a personal account show its
+display name (with GitHub's private no-reply address, not a real email). Changing the
+account's public display name changes how future commits and merges show. Past commits keep
+their author names: removing them would mean rewriting the project's whole history, which
+breaks every existing copy and link, and GitHub can keep old commits reachable for some time,
+so it is not recommended.
 
 ## Before a wider release
 
-1. Optionally, move the repository to an organisation (above), to keep a personal name out of
-   its address.
+1. The repository has moved to an organisation (above), so no personal name is in its
+   address.
 2. Nothing else is needed for the free site and downloads: every part in the table above is
    either the project's own, under a licence that allows it, or not provided.
 3. A licence from NASPA or HarperCollins is needed only to offer their lists built in (above).

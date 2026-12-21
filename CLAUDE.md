@@ -1,8 +1,9 @@
 # Working on Tilefish
 
 Tilefish is a Scrabble engine in one C++ file (`tilefish.cpp`) with a browser version
-(`web/`) published on GitHub Pages at https://leo-y-zhang.github.io/TileFish/ (the repository,
-now Leo-Y-Zhang/TileFish, was called ScrabbleEngine until 13 October 2026).
+(`web/`) published on GitHub Pages at https://tilefishdev.github.io/TileFish/ (the repository,
+now TilefishDev/TileFish, was called ScrabbleEngine until 13 October 2026 and moved to the
+TilefishDev organisation on 21 December 2026).
 Read `docs/HANDOVER.md` before engine or experiment work.
 
 ## How the owner wants changes shipped
@@ -23,8 +24,8 @@ Read `docs/HANDOVER.md` before engine or experiment work.
   (`tools/research-lexicon.sh`); nothing from them is published.
 - No word lookup in the app: it would be a cheat during play.
 - No personal details of the owner anywhere in the project (files, page, commit messages);
-  name the project, not the person. See `docs/DISTRIBUTING.md` on moving the repository to an
-  organisation.
+  name the project, not the person. See `docs/DISTRIBUTING.md` on why the repository belongs
+  to an organisation.
 
 ## Build and check
 - Native: `g++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish` (CI also
