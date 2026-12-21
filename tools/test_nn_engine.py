@@ -15,6 +15,7 @@ runs no test and writes the same nets to DIR, to time the engine with `nn bench`
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -182,3 +183,19 @@ if __name__ == "__main__":
     os.makedirs(sys.argv[1], exist_ok=True)
     for net_name in NETS:
         make_net(sys.argv[1], net_name)
+
+
+def test_the_search_asks_the_net_about_its_finalists(nets):
+    _, _, _, file = nets("tiny-lines")
+    cgp = "15/15/15/15/15/15/15/7CAT5/15/15/15/15/15/15/15 EIOURST/ 0/10 0"
+
+    def telemetry(*setup):
+        out = engine([*setup, f"position cgp {cgp}", "go movetime 600"])
+        return next(line for line in out if '"phase"' in line)
+    seen = telemetry(f"nn load {file}", "player champion:nnblend=0.5,nnmargin=0.3")
+    look = json.loads(re.search(r'"nn":(\{[^{}]*\})', seen).group(1))
+    assert look["w"] == 0.5 and look["k"] >= 2 and look["passes"] >= look["deals"] > 0
+    assert len(look["gap"]) == len(look["err"]) == len(look["shift"]) == look["k"]
+    assert '"nn":' not in telemetry(f"nn load {file}", "player champion")  # only on request
+    refused = engine(["player champion:nnblend=0.5"])  # never quietly without a net
+    assert any("nnblend needs a net" in line for line in refused)

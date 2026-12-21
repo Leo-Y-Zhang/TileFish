@@ -4261,6 +4261,15 @@ struct SimParams {
   // moves the one that does best when both sides then play greedily to the end, instead
   // of the static best (0: static play to the end).
   int eg_k = 0;
+  // A second judge of the finalists (docs/NEURAL.md, `nnblend`): the evaluation net looks at the
+  // positions where their play-outs stop, beside the win model.  With more than playout_bag
+  // tiles in the bag only.
+  double nn_weight = 0;      // weight of the net's estimate beside the win model's (0: off)
+  double nn_frac = 0.5;      // share of the move's time
+  int nn_k = 6;              // finalists, at most
+  double nn_margin = 0.03;   // ... and no further than this behind the leader (win probability)
+  double nn_tau = 0.02;      // how far apart the two judges' differences between moves usually are (0: any)
+  int nn_deals = 1000000;    // deals, at most (in practice the clock decides)
   u64 seed = 0;                   // 0 = random
   bool verbose = false;
 };
@@ -4515,6 +4524,147 @@ class Simulator {
     rank(R, rp);
   }
 
+  // A position where a play-out stopped, as the player to move sees it.
+  struct Leaf {
+    Board board;
+    Rack rack, unseen;
+    int side = 0;             // 0: the player the search is for, 1: the opponent
+    int score[2] = {0, 0};    // the player to move's, then the other's
+    int bag = 0, opp_n = 0, zeros = 0;
+    float win = 0;            // the win model's estimate for the player to move
+    bool over = false;        // the game had ended: nothing left to judge
+  };
+  // Expected score (0..1) for the player to move; called from several threads at once.
+  using Judge = std::function<float(const Leaf&, int thread)>;
+  struct Look {
+    int finalists = 0, deals = 0;
+    long passes = 0;
+    double seconds = 0;
+    std::vector<double> gap, err, shift;  // a finalist: how much better than the first one the judge finds it than the win
+                                          // model does, the standard error of that, and what it added to the ranking
+  };
+
+  // The second judge's look at the finalists of a finished simulation R (best first), which it may
+  // reorder.  Every finalist is played out on the same deals, and at each position where a
+  // play-out stops the judge's estimate is set against the win model's; the simulation has
+  // already averaged the win model over many more deals, so only the difference has to be
+  // measured, and the luck of the deal largely cancels.  A finalist's value becomes
+  //     post + nn_weight * shrunk mean of (its difference - the first finalist's)
+  // where the shrinking trusts a noisy mean less, as `rank` does with the simulation's own.
+  Look look(const Position& P, SimResult& R, const SimParams& sp, const Judge& judge, double time_limit,
+            const OppModel* opp = nullptr) const {
+    Look L;
+    const double t0 = now_s();
+    int n = 0;
+    while (n < (int)R.cands.size() && n < sp.nn_k && R.cands[n].n >= 2 &&
+           R.cands[0].post - R.cands[n].post <= sp.nn_margin) ++n;
+    if (n < 2) return L;
+    const int nthreads = std::max(1, sp.threads);
+    const u64 seed = mix64((sp.seed ? sp.seed : time_seed()) ^ 0x6E6E626C656E64ULL);
+    std::vector<std::unique_ptr<MoveGen>> gens;
+    for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
+    std::vector<Board> starts((size_t)n, P.board);
+    for (int i = 0; i < n; ++i)
+      if (R.cands[i].move.type == MT_PLACE) starts[i].place(*lex_, R.cands[i].move);
+    std::vector<std::vector<float>> d((size_t)n);  // d[i][k]: judge minus win model for finalist i on deal k
+    std::vector<char> in((size_t)n, 1);
+    std::atomic<long> passes{0};
+    // Mean and standard error of finalist i's difference less finalist j's, over the deals both had.
+    auto paired = [&](int i, int j, double& mean, double& se) {
+      const size_t m = std::min(d[i].size(), d[j].size());
+      double s = 0, s2 = 0;
+      for (size_t k = 0; k < m; ++k) {
+        const double x = (double)d[i][k] - d[j][k];
+        s += x;
+        s2 += x * x;
+      }
+      mean = m ? s / m : 0;
+      se = m > 1 ? std::sqrt(std::max(1e-12, (s2 / m - mean * mean) / (m - 1))) : 1e9;
+    };
+    double per_deal = 0;
+    while (L.deals < sp.nn_deals) {
+      const double left = time_limit - (now_s() - t0);
+      if (L.deals > 0 && left <= 0) break;
+      int batch = nthreads;
+      if (L.deals > 0) batch = std::max(nthreads, std::min(std::max(8, L.deals / 4), (int)(left / std::max(1e-7, per_deal)) + 1));
+      batch = std::min(batch, sp.nn_deals - L.deals);
+      const double t_batch = now_s();
+      const int k0 = L.deals, k1 = L.deals + batch;
+      for (int i = 0; i < n; ++i)
+        if (in[i]) d[i].resize((size_t)k1);
+      std::atomic<int> next{k0};
+      auto worker = [&](int tid) {
+        Leaf leaf;
+        while (true) {
+          const int k = next.fetch_add(1);
+          if (k >= k1) break;
+          Deal deal;
+          make_deal(P, seed, k, opp, nullptr, deal);
+          for (int i = 0; i < n; ++i) {
+            if (!in[i]) continue;
+            float e, w;
+            simulate(P, starts[i], deal, R.cands[i].move, *gens[tid], sp.plies, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w,
+                     0, &leaf);
+            float v = w;
+            if (!leaf.over) {
+              const float s = judge(leaf, tid);
+              v = leaf.side == 0 ? s : 1.f - s;
+              passes.fetch_add(1, std::memory_order_relaxed);
+            }
+            d[i][k] = v - w;
+          }
+        }
+      };
+      if (nthreads == 1) worker(0);
+      else {
+        std::vector<std::thread> th;
+        for (int t = 0; t < nthreads; ++t) th.emplace_back(worker, t);
+        for (auto& x : th) x.join();
+      }
+      per_deal = (now_s() - t_batch) / batch;
+      L.deals = k1;
+      if (L.deals < 16) continue;
+      // Leave out the finalists that cannot catch the leader any more, and stop when only it is
+      // left.  The first finalist stays in as the yardstick of the others' differences.
+      int lead = 0;
+      double best = 0;
+      for (int i = 1; i < n; ++i) {
+        double m, se;
+        paired(i, 0, m, se);
+        const double x = R.cands[i].post - R.cands[0].post + sp.nn_weight * m;
+        if (in[i] && x > best) {
+          best = x;
+          lead = i;
+        }
+      }
+      int rivals = 0;
+      for (int i = 0; i < n; ++i) {
+        if (!in[i] || i == lead) continue;
+        double m, se;
+        paired(i, lead, m, se);
+        const bool beaten = R.cands[i].post - R.cands[lead].post + sp.nn_weight * (m + sp.prune_z * se) < 0;
+        if (beaten && i) in[i] = 0;
+        rivals += !beaten;
+      }
+      if (!rivals) break;
+    }
+    for (int i = 0; i < n; ++i) {
+      double m = 0, se = 0;
+      if (i) paired(i, 0, m, se);
+      const double t2 = sp.nn_tau * sp.nn_tau, trust = sp.nn_tau > 0 ? t2 / (t2 + se * se) : 1.0;
+      L.gap.push_back(m);
+      L.err.push_back(se);
+      L.shift.push_back(sp.nn_weight * trust * m);
+      R.cands[i].post += L.shift.back();
+    }
+    std::stable_sort(R.cands.begin(), R.cands.begin() + n,
+                     [](const SimCandidate& a, const SimCandidate& b) { return a.post > b.post; });
+    L.finalists = n;
+    L.passes = passes.load();
+    L.seconds = now_s() - t0;
+    return L;
+  }
+
   // Whether the opponent's rack is drawn from the keep prior in this position.
   static bool keep_active(const Position& P, const SimParams& sp, const OppModel* opp) {
     return sp.keep > 0 && P.bag_n > 0 && P.bag_n <= sp.keep_bag && P.opp_n > 0 && (!opp || opp->empty());
@@ -4574,9 +4724,10 @@ class Simulator {
   }
 
   // Returns the number of plies played (including the candidate).
-  // `start` is P.board with the candidate already placed on it.
+  // `start` is P.board with the candidate already placed on it.  With `leaf`, the position
+  // where the play-out stopped is described there too.
   int simulate(const Position& P, const Board& start, const Deal& D, const Move& cand, MoveGen& gen, int plies, u64 salt,
-               float& out_eq, float& out_win, int egk = 0) const {
+               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr) const {
     Board b = start;
     Rack rk[2];
     rk[0] = P.rack;
@@ -4640,10 +4791,11 @@ class Simulator {
       ctx.allow_exchange = ctx.bag >= RACK_SIZE;
       const Move m = egk > 0 && ctx.bag == 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
-      play(side, m, ply + 1 < plies);
+      play(side, m, ply + 1 < plies || leaf);
       side = 1 - side;
     }
     const int spread = sc[0] - sc[1];
+    if (leaf) leaf->over = over;
     if (over) {
       out_eq = (float)(spread - P.spread());
       out_win = spread > 0 ? 1.f : (spread < 0 ? 0.f : 0.5f);
@@ -4655,6 +4807,18 @@ class Simulator {
     float s_side = (float)(side == 0 ? spread : -spread) + last_leave[side] - last_leave[1 - side];
     const float w = wm_->win(s_side, unseen_for_side);
     out_win = side == 0 ? w : 1.f - w;
+    if (leaf) {
+      leaf->board = b;
+      leaf->rack = rk[side];
+      leaf->unseen = unseen_from(b, rk[side]);
+      leaf->side = side;
+      leaf->score[0] = sc[side];
+      leaf->score[1] = sc[1 - side];
+      leaf->bag = bn - bp;
+      leaf->opp_n = rk[1 - side].n;
+      leaf->zeros = zeros;
+      leaf->win = w;
+    }
     return played;
   }
 
@@ -6043,6 +6207,12 @@ struct EngineConfig {
       else if (k == "deep") c.sim.deep_k = (int)clampd(v, 0, 30);
       else if (k == "deepplies") c.sim.deep_plies = (int)clampd(v, 1, 40);
       else if (k == "deepfrac") c.sim.deep_frac = clampd(v, 0.05, 0.95);
+      else if (k == "nnblend") c.sim.nn_weight = clampd(v, 0, 1);
+      else if (k == "nnfrac") c.sim.nn_frac = clampd(v, 0.05, 0.95);
+      else if (k == "nnk") c.sim.nn_k = (int)clampd(v, 2, 30);
+      else if (k == "nnmargin") c.sim.nn_margin = clampd(v, 0, 1);
+      else if (k == "nntau") c.sim.nn_tau = clampd(v, 0, 1);
+      else if (k == "nndeals") c.sim.nn_deals = (int)clampd(v, 1, 1000000);
       else if (k == "threads") c.threads = (int)v;
       else if (k == "z") c.sim.prune_z = v;
       else if (k == "tau") c.sim.shrink_tau = v;
@@ -6111,6 +6281,9 @@ class Engine {
  public:
   Engine(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm)
       : lex_(lex), lt_(lt), wm_(wm), sim_(lex, lt, wm), eg_(lex, 20), peg_(lex, lt), inf_(lex, lt) {}
+
+  // The net `nnblend` asks (kept by the caller; null: none).
+  void set_net(const NeuralNet* net) { net_ = net; }
 
   Decision choose(const Position& P, const EngineConfig& cfg, bool verbose = false) {
     const double t_start = now_s();
@@ -6231,6 +6404,9 @@ class Engine {
         const bool deep = sp.deep_k >= 2 && P.bag_n > sp.playout_bag && (int)cands.size() > sp.deep_k;
         const double sim_time = sp.time_limit;
         if (deep) sp.time_limit *= sp.deep_frac;
+        const bool look = !deep && sp.nn_weight > 0 && net_ && net_->loaded() && P.bag_n > sp.playout_bag;
+        if (look) sp.time_limit *= 1 - sp.nn_frac;
+        else if (sp.nn_weight > 0 && !(net_ && net_->loaded())) D.report.push_back("nnblend: no net is loaded, so it is off");
         // Telemetry: the ranking at 1/64, 1/32, ... 1/2 of the search, to see how the
         // choice changes with more work (a copy is ranked; the search itself is untouched).
         struct Snap {
@@ -6251,7 +6427,16 @@ class Engine {
           for (const auto& c : R.cands) it = std::max(it, c.n);
           snaps.push_back({el, it, copy.cands[0].move});
         };
-        const SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress);
+        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress);
+        const Move simmed = sr.cands[0].move;  // the simulation's own choice
+        Simulator::Look seen;
+        if (look) {
+          std::vector<NeuralNet::Workspace> ws((size_t)std::max(1, sp.threads));
+          const auto judge = [&](const Simulator::Leaf& l, int tid) {
+            return net_->eval(l.board, l.rack, l.unseen, l.score[0], l.score[1], l.bag, l.opp_n, l.zeros, ws[(size_t)tid]).score();
+          };
+          seen = sim_.look(P, sr, sp, judge, std::max(0.02, sim_time - (now_s() - t_sim0)), opp.empty() ? nullptr : &opp);
+        }
         SimResult dr;
         if (deep) {
           std::vector<Move> finalists;
@@ -6269,7 +6454,7 @@ class Engine {
         const SimResult& result = deep ? dr : sr;
         D.move = result.cands[0].move;
         D.method = "simulation";
-        D.seconds = sr.seconds + (deep ? dr.seconds : 0);
+        D.seconds = sr.seconds + (deep ? dr.seconds : 0) + seen.seconds;
         {
           // Static rank of each candidate (cands is in static order).
           auto srank = [&](const Move& m) {
@@ -6311,6 +6496,19 @@ class Engine {
               << ",\"t1\":" << jnum(sr.seconds) << ",\"t2\":" << jnum(dr.seconds) << ",\"it2\":" << dr.iterations
               << ",\"s1\":\"" << move_str(P.board, sr.cands[0].move) << "\",\"same\":"
               << (sr.cands[0].move.same_as(D.move) ? 1 : 0) << "}";
+          if (look) {
+            o << ",\"nn\":{\"w\":" << sp.nn_weight << ",\"k\":" << seen.finalists << ",\"deals\":" << seen.deals
+              << ",\"passes\":" << seen.passes << ",\"t\":" << jnum(seen.seconds) << ",\"s1\":\"" << move_str(P.board, simmed)
+              << "\",\"same\":" << (simmed.same_as(D.move) ? 1 : 0);
+            const std::pair<const char*, const std::vector<double>*> lists[] = {
+                {"gap", &seen.gap}, {"err", &seen.err}, {"shift", &seen.shift}};
+            for (const auto& l : lists) {
+              o << ",\"" << l.first << "\":[";
+              for (size_t i = 0; i < l.second->size(); ++i) o << (i ? "," : "") << jnum((*l.second)[i], 5);
+              o << "]";
+            }
+            o << "}";
+          }
           if (has_keep) {
             for (size_t i = 0; i < sr.cands.size(); ++i)
               if (sr.cands[i].move.same_as(keep)) {
@@ -6324,7 +6522,7 @@ class Engine {
           o << ",\"snap\":[";
           for (size_t i = 0; i < snaps.size(); ++i)
             o << (i ? "," : "") << "{\"t\":" << jnum(snaps[i].t) << ",\"it\":" << snaps[i].iters << ",\"m\":\""
-              << move_str(P.board, snaps[i].top) << "\",\"same\":" << (snaps[i].top.same_as(sr.cands[0].move) ? 1 : 0)
+              << move_str(P.board, snaps[i].top) << "\",\"same\":" << (snaps[i].top.same_as(simmed) ? 1 : 0)
               << "}";
           o << "],\"t\":{\"gen\":" << jnum(t_gen) << ",\"inf\":" << jnum(t_inf) << ",\"sim\":" << jnum(sr.seconds)
             << ",\"total\":" << jnum(now_s() - t_start) << "}}";
@@ -6383,6 +6581,7 @@ class Engine {
   const Lexicon* lex_;
   const LeaveTable* lt_;
   const WinModel* wm_;
+  const NeuralNet* net_ = nullptr;
   Simulator sim_;
   EndgameSolver eg_;
   PreEndgameSolver peg_;
@@ -7286,7 +7485,7 @@ struct App {
   std::string pending_history;  // engine protocol: "history <GCG>" for the next position
   int exit_code = 0;   // non-zero after a failed selftest (for scripts and CI)
   std::unique_ptr<Engine> engine;
-  NeuralNet nn;  // `nn load`; nothing plays by it yet
+  NeuralNet nn;  // `nn load`; asked by the search only with the option `nnblend`
 
   App() {
     std::string e;
@@ -7296,6 +7495,7 @@ struct App {
 
   Engine& eng() {
     if (!engine) engine.reset(new Engine(&lex, &leaves, &wm));
+    engine->set_net(&nn);
     return *engine;
   }
   bool need_lex() {
@@ -8396,6 +8596,10 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       std::cout << "error: " << err << "\n";
       return;
     }
+    if (ca.sim.nn_weight > 0 || cb.sim.nn_weight > 0) {
+      std::cout << "error: these matches do not load nets; play nnblend with tools/referee.py\n";
+      return;
+    }
     int th = threads;
     u64 seed = time_seed();
     for (size_t i = 3; i < a.size(); ++i) {
@@ -8817,6 +9021,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
         std::string err;
         EngineConfig c;
         if (!EngineConfig::parse(args[0], c, err)) std::cout << "error: " << err << "\n";
+        else if (c.sim.nn_weight > 0 && (!nn.loaded() || nn.lexicon != lex.name))
+          std::cout << "error: nnblend needs a net trained on " << lex.name << ": nn load FILE first\n";
         else {
           cfg = c;
           cfg.threads = threads;
@@ -9444,6 +9650,88 @@ inline void App::cmd_selftest(bool quick) {
       }
     }
     check(wrong == 0 && tested == 3, fmt("two-stage simulation: legal finalist chosen, other rows pruned (%d positions)", tested));
+  }
+  // 7b. A second judge of the finalists (nnblend) sees whole positions, changes nothing when it
+  //     agrees with the win model, and brings a finalist it prefers to the top, by its weight.
+  {
+    EngineConfig ec;
+    std::string err;
+    const bool parsed = EngineConfig::parse("champion:nnblend=0.5,nnfrac=0.4,nnk=4,nnmargin=0.2,nntau=0.05,nndeals=40", ec, err);
+    check(parsed && ec.sim.nn_weight == 0.5 && ec.sim.nn_frac == 0.4 && ec.sim.nn_k == 4 && ec.sim.nn_margin == 0.2 &&
+              ec.sim.nn_tau == 0.05 && ec.sim.nn_deals == 40, "second-judge options parsed");
+    SimParams sp = ec.sim;
+    sp.threads = std::min(2, std::max(1, threads));
+    sp.time_limit = 600;
+    sp.max_iterations = 200;
+    sp.seed = 7;
+    std::atomic<int> torn{0};
+    int agreed = 0, tested = 0, moved = 0, ignored = 0;
+    Rng rr(11);
+    Game g;
+    g.reset(rr);
+    for (int turn = 0; turn < 9 && !g.over; ++turn) {
+      const Position P = Position::from_game(g);
+      if (P.bag_n > sp.playout_bag) {
+        const SimResult sr = eng().simulator().run(P, eng().simulator().candidates(P, 6), sp);
+        // A square the second finalist covers and the first does not.
+        int sq = -1;
+        if (sr.cands.size() > 1 && sr.cands[1].move.type == MT_PLACE && sr.cands[0].post - sr.cands[1].post < 0.1)
+          for (int i = 0; i < sr.cands[1].move.len; ++i) {
+            const Move &a = sr.cands[0].move, &b = sr.cands[1].move;
+            bool shared = !b.tiles[i];
+            if (a.type == MT_PLACE)
+              for (int j = 0; j < a.len; ++j) shared |= a.tiles[j] && a.square(j) == b.square(i);
+            if (!shared) sq = b.square(i);
+          }
+        if (sq >= 0) {
+          ++tested;
+          SimResult same = sr;
+          const auto L = eng().simulator().look(P, same, sp, [&](const Simulator::Leaf& l, int) {
+            Game h, back;  // the position as text and back: the same tiles, cross-sets and counts
+            h.board = l.board;
+            h.turn = 0;
+            h.rack[0] = l.rack;
+            h.score[0] = l.score[0];
+            h.score[1] = l.score[1];
+            h.zeros = l.zeros;
+            Rng r1(1);
+            std::string e;
+            bool ok = from_cgp(to_cgp(h, "", true), lex, back, r1, e) && l.unseen.n == l.bag + l.opp_n &&
+                      unseen_from(back.board, back.rack[0]).n == l.unseen.n;
+            for (int s = 0; ok && s < NSQ; ++s)
+              ok = back.board.sq[s] == l.board.sq[s] && back.board.xchk[0][s] == l.board.xchk[0][s] &&
+                   back.board.xchk[1][s] == l.board.xchk[1][s];
+            if (!ok) ++torn;
+            return l.win;
+          }, 600);
+          bool order = L.finalists >= 2 && L.passes > 0;
+          for (size_t i = 0; i < sr.cands.size(); ++i) order &= same.cands[i].move.same_as(sr.cands[i].move);
+          agreed += order;
+          // It likes positions that hold every tile of the second finalist's play.
+          const Move& liked = sr.cands[1].move;
+          Board with = P.board;
+          with.place(lex, liked);
+          const auto prefers = [&](const Simulator::Leaf& l, int) {
+            float bonus = 0.5f;
+            for (int i = 0; i < liked.len; ++i)
+              if (l.board.sq[liked.square(i)] != with.sq[liked.square(i)]) bonus = 0;
+            return l.side == 0 ? l.win + bonus : l.win - bonus;
+          };
+          SimResult other = sr;
+          eng().simulator().look(P, other, sp, prefers, 600);
+          moved += other.cands[0].move.same_as(sr.cands[1].move);
+          SimParams light = sp;
+          light.nn_weight = 1e-6;
+          SimResult still = sr;
+          eng().simulator().look(P, still, light, prefers, 600);
+          ignored += still.cands[0].move.same_as(sr.cands[0].move) || sr.cands[0].post - sr.cands[1].post < 1e-5;
+        }
+      }
+      g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+    }
+    check(tested >= 3 && torn == 0, fmt("the second judge sees whole positions (%d wrong)", torn.load()));
+    check(agreed == tested && moved == tested && ignored == tested,
+          fmt("it keeps the order when it agrees and lifts what it prefers (%d, %d and %d of %d)", agreed, moved, ignored, tested));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
