@@ -161,6 +161,14 @@ default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
    0.5, fixed now) of that estimate and the simulation's. The reason: `macondo-tf` alone ties
    a 2-ply simulation, and two estimates of about equal strength that err differently should
    average better than either.
+   *Note, 21 December 2026 (while the first net was training, before any net had been
+   evaluated).* As written this cannot be done in one pass: the net's inputs hold the rack of
+   the side to move, and after our move that is the opponent's, which we cannot see. What the
+   net can judge is the position where a play-out stops, because the play-out has dealt both
+   racks. So `nnblend` will put the net's judgement of those positions beside the win model's
+   judgement of the same ones, and average the two as above. The exact rule (which
+   candidates, how many positions, how much of the move's time) will be written here before the
+   first match game, from speed measurements and development positions only.
 2. **Prior (`nnprior`).** The net's estimate replaces static equity as the prior the
    simulation shrinks towards. It matters most in short searches (the page's levels and
    hints); at 60 s the simulation's own samples swamp it. It needs its own registered section.
@@ -178,6 +186,13 @@ its full size and reported whatever the outcome. Screens never promote an option
    never used for training, the net's log-loss for the result must beat the current win
    model's (95% bootstrap interval of the difference, over games, entirely below 0). If it
    does not, stop: no matches.
+   *Details fixed on 21 December 2026, while the first net was still training and before its
+   weights had been seen:* 20,000 games, base seed 910000, one position a game (`sample 1`),
+   which the net has neither trained on nor been watched on (its held-out losses during
+   training use base seed 900000). Both estimates are expected scores, a draw counting half:
+   the net's P(win) + P(draw)/2 and the win model's probability for the spread and the unseen
+   tiles. The interval comes from 10,000 resamples of the games. `tools/offline_check.py` does
+   all of this and refuses any shard the net has seen; `tools/test_offline_check.py` tests it.
 2. **Screen (does not promote).** `nnblend` against the frozen default (`main` at the commit
    that adds the option), in the net's lexicon, 200 deal pairs, 20 s a move, one thread each,
    seed 9701. It passes if the candidate scores above 50% with a positive spread (the
