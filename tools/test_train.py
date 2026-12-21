@@ -123,3 +123,138 @@ def test_shards_of_different_word_lists_are_not_mixed(shard, tmp_path):
     with pytest.raises(SystemExit):
         train.main(["--data", str(shard), str(ox), "--out", str(tmp_path / "m"), "--lexicon", "ENABLE",
                     "--epochs", "1"] + TINY)
+
+
+# ---- inputs made on the training device ----
+
+
+def raw_bytes(recs):
+    return torch.from_numpy(np.frombuffer(recs.tobytes(), np.uint8).reshape(len(recs), -1).copy())
+
+
+def test_expansion_on_the_device_equals_the_reader(shard):
+    _, premium, recs = ft.read(str(shard))
+    x = ft.tensors(recs, premium)
+    squares, tiles, state, wdl, spread = train.expand(raw_bytes(recs), torch.from_numpy(premium.astype(np.int64)))
+    assert np.array_equal(squares.numpy(), x["squares"])
+    assert np.array_equal(tiles.numpy(), x["tiles"])
+    assert np.array_equal(state.numpy(), x["state"])
+    assert np.array_equal(wdl.numpy(), train.wdl_class(x["result"]))
+    assert np.array_equal(spread.numpy(), x["spread"] / train.SPREAD_SCALE)
+
+
+def transposed(cgp):
+    """The same position with rows and columns swapped, in the shard's own notation."""
+    board, rest = cgp.split(" ", 1)
+    rows = []
+    for row in board.split("/"):
+        cells, empty = [], ""
+        for ch in row + " ":
+            if ch.isdigit():
+                empty += ch
+                continue
+            cells += ["."] * int(empty or 0) + [ch]
+            empty = ""
+        rows.append(cells[:15])
+    out = []
+    for c in range(15):
+        line, empty = "", 0
+        for r in range(15):
+            if rows[r][c] == ".":
+                empty += 1
+                continue
+            line += (str(empty) if empty else "") + rows[r][c]
+            empty = 0
+        out.append(line + (str(empty) if empty else ""))
+    return "/".join(out) + " " + rest
+
+
+def test_turning_the_board_matches_the_engines_own_inputs(shard, tmp_path):
+    src = tmp_path / "s.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    text = src.read_text(encoding="utf-8").splitlines()
+    turned = [text[0]] + ["\t".join(f[:3] + [transposed(f[3])] + f[4:]) for f in (line.split("\t") for line in text[1:])]
+    (tmp_path / "t.tsv").write_bytes(("\n".join(turned) + "\n").encode())
+    run("features", LEX, tmp_path / "t.tsv", tmp_path / "t.feat")
+    _, premium, recs = ft.read(str(tmp_path / "t.feat"))
+    want = ft.tensors(recs, premium)
+    _, premium, mine = ft.read(str(shard))
+    raw, prem = raw_bytes(mine), torch.from_numpy(premium.astype(np.int64))
+    got = train.expand(raw, prem, torch.ones(len(raw), dtype=torch.bool))
+    assert np.array_equal(got[0].numpy(), want["squares"])
+    assert np.array_equal(got[1].numpy(), want["tiles"]) and np.array_equal(got[2].numpy(), want["state"])
+    half = torch.arange(len(raw)) % 2 == 0  # each position is turned, or not, on its own
+    mixed, plain = train.expand(raw, prem, half)[0], train.expand(raw, prem)[0]
+    assert torch.equal(mixed[half], got[0][half]) and torch.equal(mixed[~half], plain[~half])
+
+
+# ---- a token a line instead of a token a square ----
+
+
+def test_a_net_of_lines_has_one_token_a_row_and_a_column(shard):
+    net = train.Net(layers=1, width=32, heads=4, tokens="lines")
+    assert net.place.shape == (1, 59, 32)
+    _, premium, recs = ft.read(str(shard))
+    x = ft.tensors(recs[:40], premium)
+    sq, tl, st = (torch.from_numpy(x[k]) for k in ("squares", "tiles", "state"))
+    wdl, spread = net(sq, tl, st)
+    assert wdl.shape == (40, 3) and spread.shape == (40,)
+    # A row sees the letters that fit across on its own squares, a column those that fit down on its own.
+    grid = sq.view(-1, 15, 15, 85)
+    lines = net.line_inputs(sq)
+    assert lines.shape == (40, 30, 15 * 59)
+    assert torch.equal(lines[:, 4].view(-1, 15, 59), grid[:, 4, :, :59])
+    assert torch.equal(lines[:, 15 + 9].view(-1, 15, 59), torch.cat([grid[:, :, 9, :33], grid[:, :, 9, 59:]], dim=-1))
+
+
+def test_a_net_of_lines_trains_and_its_record_rebuilds_it(shard, tmp_path):
+    rec = train_once(shard, tmp_path / "l", "--tokens", "lines", "--epochs", "6", "--lr", "0.003")
+    losses = [e["train_loss"] for e in rec["epochs"]]
+    assert losses[-1] < 0.9 * losses[0], losses
+    assert rec["config"]["tokens"] == "lines" and rec["tokens"] == 59
+    net = train.Net(**train.net_args(rec["config"]))
+    net.load_state_dict(torch.load(tmp_path / "l" / "model.pt", map_location="cpu", weights_only=True))
+
+
+def test_a_record_without_the_kind_of_token_means_squares():
+    old = {"layers": 1, "width": 32, "heads": 4, "ff": 4, "epochs": 3}  # as the first net's train.json
+    assert train.Net(**train.net_args(old)).place.shape == (1, 254, 32)
+
+
+# ---- shards read as text, two processes, stopping early ----
+
+
+def test_text_shards_train_exactly_like_their_inputs(shard, tmp_path):
+    src = tmp_path / "s100001.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    val = make_shard(tmp_path, LEX, 4, 900001)
+    extra = ["--epochs", "2", "--piece", "128", "--val", str(val), "--selfplay", BIN, "--words", LEX]
+    a = train_once(shard, tmp_path / "a", *extra)
+    b = train_once(src, tmp_path / "b", *extra)
+    assert [e["train_loss"] for e in a["epochs"]] == [e["train_loss"] for e in b["epochs"]]
+    assert a["epochs"][-1]["validation"] == b["epochs"][-1]["validation"]
+    assert b["data"][0]["positions"] == a["data"][0]["positions"] == a["positions"]["train"]
+    assert b["data"][0]["sha256"] == hashlib.sha256(src.read_bytes()).hexdigest()
+
+
+def test_two_processes_train_like_one(shard, tmp_path):
+    val = make_shard(tmp_path, LEX, 4, 900001)
+    cmd = [os.path.join(ROOT, "tools", "train.py"), "--data", str(shard), "--val", str(val), "--seed", "7", "--epochs", "2",
+           "--piece", "128", "--device", "cpu"] + TINY
+    for name, launcher in (("one", []), ("two", ["-m", "torch.distributed.run", "--nproc_per_node=2"])):
+        r = subprocess.run([sys.executable] + launcher + cmd + ["--out", str(tmp_path / name)], capture_output=True,
+                           text=True, timeout=600, env={**os.environ, "OMP_NUM_THREADS": "1"})
+        assert r.returncode == 0, r.stdout + r.stderr
+    one, two = (json.load(open(tmp_path / n / "train.json", encoding="utf-8")) for n in ("one", "two"))
+    assert two["software"]["processes"] == 2
+    for a, b in zip(one["epochs"], two["epochs"], strict=True):
+        assert b["train_loss"] == pytest.approx(a["train_loss"], abs=2e-3)
+        assert b["validation"]["loss"] == pytest.approx(a["validation"]["loss"], abs=2e-3)
+
+
+def test_a_run_out_of_time_keeps_what_it_has(shard, tmp_path):
+    val = make_shard(tmp_path, LEX, 4, 900001)
+    rec = train_once(shard, tmp_path / "t", "--epochs", "50", "--piece", "64", "--val", str(val), "--max-hours", "0")
+    assert rec["stopped_early"] and len(rec["epochs"]) == 2  # before training, and the pass it stopped in
+    assert 0 < rec["epochs"][-1]["positions"] < rec["positions"]["train"]
+    assert rec["epochs"][-1]["validation"]["loss"] > 0 and (tmp_path / "t" / "model.pt").exists()
