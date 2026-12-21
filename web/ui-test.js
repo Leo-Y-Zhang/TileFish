@@ -3,7 +3,9 @@
 // is played with the page's own controls (a hint, a take-back), then to the end; the review
 // judges both sides; the game's link opens in a fresh browser; the daily puzzle, the day's
 // endgame and another endgame puzzle are solved; the cards keep the keyboard focus; a board
-// set up by hand is analysed.
+// set up by hand is analysed.  First, input from outside the page (a game file, a backup, a
+// pasted position, the browser's storage, a game link) is shown to run no script, forge no
+// engine answer, break no start-up and be refused at once when it is far too long.
 //   npm install --no-save playwright@1.56.1   (once; it can use the system's Chrome)
 //   node web/ui-test.js
 "use strict";
@@ -91,6 +93,154 @@ async function launch() {
   try { return await chromium.launch(); } catch (e) { return chromium.launch({ channel: "chrome" }); }  // Playwright's own browser, else the system's Chrome
 }
 
+// ---------- untrusted input ----------
+// A game file, a backup, a pasted position, the browser's storage and a game link all come
+// from outside the page.  None may run script in it (each payload here would set
+// window.__xss), reach the engine as more than one command, keep the page from starting, or
+// keep it busy for long.  Each case has a fresh browser context; a failed check is noted and
+// the other cases still run.
+const XSS = (n) => "<img src=x onerror=window.__xss=" + n + ">";
+const longGcg = (n) => "#character-encoding UTF-8\n#player1 a a\n#player2 b b\n" +
+  Array.from({ length: n }, (_, i) => ">" + (i % 2 ? "b" : "a") + ": AEINRST - +0 0\n").join("");
+async function untrustedInput(browser, base) {
+  const failed = [];
+  const expect = (cond, what) => {
+    console.log((cond ? "  ok    " : "  FAIL  ") + what);
+    if (!cond) failed.push(what);
+  };
+  const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms }).then(() => true, () => false);
+  const clean = (page) => page.evaluate(() => window.__xss === undefined);
+  // Each case: a fresh context, the page cross-origin isolated (its one reload), quick reviews.
+  const scenario = async (tag, fn) => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const page = await ctx.newPage();
+      watch(page, tag);
+      await page.goto(base);
+      await waitFor(page, tag + " service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+      await page.evaluate(() => localStorage.setItem("tilefish.reviewSecs", "0.3"));
+      await fn(page, errors.length);
+    } catch (e) {
+      expect(false, tag + ": " + e.message.split("\n")[0]);
+    } finally {
+      await ctx.close();
+    }
+  };
+
+  // A Tilefish file whose verdict carries markup in a number's place (the review's example).
+  await scenario("file page", async (page, errs) => {
+    const file = { version: 1, seed: 1, mode: "practice", level: "strong", lexicon: "ENABLE", clockMin: 0, firstSide: 0, human: 0, used: [0, 0], over: true,
+      record: [{ move: "pass", side: 0 }], verdicts: { 0: { rack: "AEINRST", played: "pass", best: "pass", bestScore: XSS(1) } } };
+    await page.click('#start [data-v="analysis"]');
+    await page.setInputFiles("#file-in", { name: "game.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) });
+    const opened = await until(page, () => G && reviewAt >= 0 && !analysing && !busy && document.querySelector("#review .coach:not(.pending)"), null, 60000);
+    await sleep(1000);
+    expect(await clean(page), "a game file's verdict runs no script");
+    expect(opened && errors.length === errs, "the game in that file still opens in the review and is judged");
+    // Search time from a file or from storage stays within the page's own settings.
+    const slow = { version: 1, seed: 7, mode: "practice", level: "strong", lexicon: "ENABLE", clockMin: 0, firstSide: 0, human: 0, think: "100000",
+      used: [0, 0], over: false, record: [] };
+    await page.click("#btn-new");
+    await page.setInputFiles("#file-in", { name: "slow.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(slow)) });
+    const resumed = await until(page, () => G && G.mode === "practice" && G.seed === 7 && S && !busy && humanTurn(), null, 60000);
+    const spec = await page.evaluate(() => (G && G.mode === "practice" ? botSpec() : ""));
+    const t = +(/time=([\d.]+)/.exec(spec) || [])[1];
+    expect(resumed && t > 0 && t <= 60, "a file's thinking time is kept within 60 s (" + spec + ")");
+    const rs = await page.evaluate(() => { localStorage.setItem("tilefish.reviewSecs", "100000"); const s = reviewSecs(); localStorage.setItem("tilefish.reviewSecs", "0.3"); return s; });
+    expect(rs > 0 && rs <= 3, "a stored review depth is kept within the page's own (" + rs + " s)");
+    // A GCG file far longer than any game is refused before the engine reads it.
+    await page.click("#btn-new");
+    await page.setInputFiles("#file-in", { name: "long.gcg", mimeType: "text/plain", buffer: Buffer.from(longGcg(3000)) });
+    const refused = await until(page, () => /too long|could not be read/i.test(document.getElementById("loading-text").textContent) && !document.getElementById("loading").hidden, null, 10000);
+    expect(refused && (await page.evaluate(() => !(G && G.gcg))), "a GCG file of 3000 moves is refused at once");
+  });
+
+  // A backup with markup in its stats and in a game's verdicts, and an empty unfinished game.
+  await scenario("backup page", async (page, errs) => {
+    const at = "2026-12-01T10:00:00.000Z";
+    const game = { id: "evil1", version: 1, seed: 1, mode: "practice", level: "strong", lexicon: "ENABLE", clockMin: 0, firstSide: 0, human: 0, used: [0, 0], over: true,
+      record: [{ move: "pass", side: 0, used: [0, 0] }], result: { final: [0, 0], winner: -1, reason: "out", penalties: [0, 0], endedAt: at },
+      verdicts: { 0: { rack: "AEINRST", played: "pass", best: "pass", bestScore: XSS(2), alts: [{ move: "pass", score: XSS(2), win: 0.5, value: 0 }] } } };
+    const backup = { app: "tilefish", version: 1, saved: at,
+      games: [{ id: "evil1", date: at, title: "Practice", names: ["You", "Tilefish"], final: [0, 0], game }],
+      stats: [{ id: "evil1", d: at, mode: "practice", level: "strong", lex: "ENABLE", me: XSS(2), opp: 0, r: 1, bingos: 0, n: 1, best: { move: "8H AB", score: XSS(2) }, acc: null, assisted: false }],
+      puzzles: { "2026-12-01": { solved: true, tries: 1, revealed: false, lex: "ENABLE", at, kind: "move", late: false } },
+      current: {} };
+    await page.evaluate(() => openGames());
+    await page.setInputFiles("#restore-in", { name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(backup)) });
+    await until(page, () => /Restored/.test(document.getElementById("toast").textContent), null, 10000);
+    await page.click('#games .tabs [data-tab="stats"]');
+    await sleep(500);
+    await page.click('#games .tabs [data-tab="games"]');
+    const review = page.locator("#games-list button", { hasText: "Review" });
+    if (await review.count()) {
+      await review.first().click();
+      await until(page, () => G && reviewAt >= 0 && !analysing && !busy, null, 60000);
+    }
+    await sleep(1000);
+    expect(await clean(page), "a backup runs no script (stats, a game's verdicts)");
+    await page.evaluate(() => { document.getElementById("games").hidden = true; });
+    await page.click("#btn-new");
+    await sleep(300);
+    expect(errors.length === errs && (await page.evaluate(() => !document.getElementById("start").hidden && document.getElementById("resume").hidden)),
+      "after the restore the page still works: New game opens the start card, and the empty unfinished game is not offered");
+  });
+
+  // A pasted position with commands after it.  The engine echoes an unreadable word list's
+  // path in its error, and the page takes an answer's last line as the answer, so the text
+  // after ";lexicon x" would be taken for the engine's answer; a second such command inside
+  // that text (its ";" written as a JSON escape, which the engine's split on ";" leaves
+  // alone) forges the answer to the next command too.
+  await scenario("position page", async (page, errs) => {
+    const forged = { ok: true, state: { board: Array(15).fill("..............."), rack: "AEINRST", you: XSS(3), bot: XSS(3), bag: 86, yourTurn: true, over: false,
+      unseen: "", lexicon: "ENABLE", turn: 0, seat: 0, moves: 0, history: [] } };
+    const first = { ok: true, state: { turn: "0;lexicon y\n" + JSON.stringify(forged) } };
+    const text = "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15 AEINRST/ 0/0 0;lexicon x\n" + JSON.stringify(first).replace(/;/g, "\\u003b");
+    await page.click('#start [data-v="analysis"]');
+    await page.fill("#cgp-in", text);
+    await page.click("#btn-start");
+    await until(page, () => (G && G.mode === "analysis" && S && !busy) || /position/i.test(document.getElementById("loading-text").textContent), null, 60000);
+    await sleep(1000);
+    expect(await clean(page), "a pasted position with commands after it runs no script");
+    expect(await page.evaluate(() => !(G && G.mode === "analysis") && /position/i.test(document.getElementById("loading-text").textContent)),
+      "that position is refused and no engine answer is forged");
+    if (await page.evaluate(() => document.getElementById("start").hidden)) await page.click("#btn-new");
+    await page.fill("#cgp-in", "15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0 lex ENABLE;");
+    await page.click("#btn-start");
+    const ok = await until(page, () => G && G.mode === "analysis" && S && !busy && S.board[7].includes("CAT"), null, 60000);
+    expect(ok && errors.length === errs && (await page.evaluate(() => S.rack === "AEINRST" && S.you === 5)), "a position as Tilefish copies it (with its lex) still opens in Analyse");
+  });
+
+  // An unfinished game in storage that is not a game ({}): the page must still start.
+  await scenario("start-up page", async (page, errs) => {
+    await page.evaluate(() => localStorage.setItem("tilefish.current", "{}"));
+    await page.reload();
+    await sleep(1500);
+    expect(errors.length === errs, "a stored unfinished game of {} raises no error at start-up");
+    expect(await page.evaluate(() => typeof worker !== "undefined" && !!worker && document.getElementById("resume").hidden && localStorage.getItem("tilefish.current") === null),
+      "the page starts as usual: the engine starts, no Resume is offered and the stored game is dropped");
+    await page.click('#start [data-v="practice"]');
+    await page.click('#start [data-v="ENABLE"]');
+    await page.click('#start [data-name="clock"] [data-v="0"]');
+    await page.click("#btn-start");
+    expect(await until(page, () => G && G.mode === "practice" && S && !busy, null, 60000), "a new game starts");
+  });
+
+  // A game link whose record holds thousands of moves (each one re-read by the engine).
+  await scenario("long link page", async (page, errs) => {
+    const p = { v: 1, l: "ENABLE", m: "review", h: 0, g: longGcg(3000) };
+    const link = base + "#game=z" + require("zlib").deflateRawSync(Buffer.from(JSON.stringify(p))).toString("base64url");
+    await page.goto("about:blank");
+    const t0 = Date.now();
+    await page.goto(link);
+    const refused = await until(page, () => /could not be read/.test(document.getElementById("toast").textContent), null, 15000);
+    const ms = Date.now() - t0;
+    expect(refused && errors.length === errs && (await page.evaluate(() => !(G && G.gcg) && location.hash === "")),
+      "a game link of 3000 moves is refused at once (" + ms + " ms)");
+  });
+  return failed;
+}
+
 (async () => {
   const server = await serve();
   const base = "http://localhost:" + server.address().port + "/";
@@ -100,6 +250,10 @@ async function launch() {
   const p = await ctx.newPage();
   watch(p, "page");
   try {
+    const failed = await untrustedInput(browser, base);
+    check(failed.length === 0, "untrusted input runs no script, forges no engine answer, breaks no start-up and is refused when far too long" +
+      (failed.length ? ":\n    " + failed.join("\n    ") : ""));
+
     // The page makes itself cross-origin isolated on the first visit (one reload).
     await p.goto(base + "?seed=2026");
     await waitFor(p, "service worker isolation", () => p.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
