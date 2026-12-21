@@ -95,6 +95,16 @@ jobs:
           ./selfplay features ENABLE.txt smoke.tsv smoke.feat
           /tmp/venv/bin/python tools/train.py --data smoke.feat --out smoke-run --layers 1 --width 32 --heads 4 --batch 64 --epochs 6 --lr 0.003 --threads 2 --seed 7
           /tmp/venv/bin/python -c "import json; r = json.load(open('smoke-run/train.json')); l = [e['train_loss'] for e in r['epochs']]; print(r['positions'], 'losses', l); assert l[-1] < 0.9 * l[0]"
+          # The engine's own forward pass must give PyTorch's numbers; then its speed at the two planned sizes.
+          /tmp/venv/bin/python -m pytest -q -s tools/test_nn_engine.py
+          /tmp/venv/bin/python tools/test_nn_engine.py nets
+          grep -m1 'model name' /proc/cpuinfo
+          position=$(sed -n 14p smoke.tsv | cut -f4)
+          for net in lines squares; do
+            for plain in 0 1; do
+              TILEFISH_NO_SIMD=$plain ./tilefish --quiet --threads 1 --lexicon ENABLE.txt "cgp $position; nn load nets/$net.nn; nn bench 40"
+            done
+          done
       - name: Game history reaches the engine (opponent-rack inference in matches)
         if: runner.os == 'Linux'
         run: |
