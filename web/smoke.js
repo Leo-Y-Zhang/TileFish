@@ -88,8 +88,10 @@ Tilefish().then((m) => {
     // The commands behind the easier levels, the word preview and the analysis board.
     const ms = ui("moves 5");
     check(!ms.ok && /over/.test(ms.error), "no move list once the game is over");
-    const j = ui("judge 0 " + ui("record").moves[0] + " 0");
-    check(j.ok && j.score > 0 && j.words.length > 0 && j.words.every((w) => w.ok), "judge checks the first move again: " + JSON.stringify(j));
+    // The first word played: the engine, searching against the clock, sometimes opens with an exchange.
+    const moves = ui("record").moves, word = moves.findIndex((m) => !/^(exch|pass)/.test(m));
+    const j = ui("judge " + word + " " + moves[word] + " 0");
+    check(j.ok && j.score > 0 && j.words.length > 0 && j.words.every((w) => w.ok), "judge checks the first word again: " + moves[word] + " " + JSON.stringify(j));
     // The game review's verdicts: the move's own estimate, the scores and the alternatives,
     // in the simulated middle game and in the solved endgame alike.
     for (const n of [0, s.history.length - 1]) {
