@@ -115,6 +115,17 @@
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
+// 64-bit x86 gets a second version of the neural evaluator's inner loops (§8b), compiled for AVX2 and FMA
+// whatever the compiler's options and used only where the processor has them.  Not with GCC on Windows, which
+// may keep such registers on a stack that is not aligned for them (GCC bug 54412).
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC) && (!defined(__MINGW32__) || defined(__clang__))
+#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#define TILEFISH_AVX2
+#else
+#define TILEFISH_AVX2 __attribute__((target("avx2,fma")))
+#endif
+#endif
 
 namespace tf {
 
@@ -2016,6 +2027,639 @@ struct WinModel {
     out << "# Tilefish win model: UNSEEN a b   (P(win) = 1/(1+exp(-(a + b*spread))))\n";
     for (int t = 0; t <= MAX_UNSEEN; ++t) out << t << ' ' << std::setprecision(6) << a[t] << ' ' << b[t] << '\n';
     return (bool)out;
+  }
+};
+
+// =====================================================================================
+// §8b  Neural evaluator
+// =====================================================================================
+//
+//  The network of docs/NEURAL.md: tools/train.py trains it and tools/export_net.py writes the
+//  file (and describes it).  A transformer encoder looks at the board with the letters that fit
+//  on it, the rack of the side to move, the unseen tiles and the scores, and says how the game
+//  is likely to end.  NeuralNet::eval gives the numbers of Net.forward in tools/train.py.
+//  Nothing in the search uses it yet.
+//
+//  How it is made fast:
+//    * The board's inputs are zeros and ones, so the first layer adds up rows of weights.
+//    * Everywhere else rows of numbers, one for each token, meet a matrix kept in panels of
+//      16 columns.  Six rows at a time meet a piece of a panel small enough to stay in the
+//      first-level cache until all the rows have met it.
+//    * Only the last token is read at the end, so the last layer works out only that
+//      token's attention and feed-forward.
+//  The inner loops exist twice: for AVX2 and FMA, used where the processor has them, and in
+//  plain C++ that compilers can turn into vector code.  TILEFISH_NO_SIMD=1 in the
+//  environment forces the plain ones.
+
+// Zeroed floats on a 64-byte boundary, a whole number of blocks of 16.
+struct alignas(64) FloatBlock {
+  float v[16];
+};
+struct FloatArray {
+  std::vector<FloatBlock> blocks;
+  void reset(size_t n) { blocks.assign((n + 15) / 16, FloatBlock()); }
+  float* data() { return reinterpret_cast<float*>(blocks.data()); }
+  const float* data() const { return reinterpret_cast<const float*>(blocks.data()); }
+};
+
+// The inner loops.  The lengths n are multiples of 16.
+struct NetKernels {
+  const char* name;
+  // For each of up to six rows r and for j < 16:
+  //   out[r][j] = start[r][j] + the sum over i < depth of a[r][i] * b[i][j].
+  // The steps are the distances from one row to the next; with a start_step of 0 all rows start alike.
+  void (*tile)(int rows, const float* a, size_t a_step, const float* b, int depth, const float* start, size_t start_step,
+               float* out, size_t out_step);
+  void (*norm)(const float* x, const float* gain, float* out, int n);  // LayerNorm; the n biases follow the n gains
+  void (*softmax)(float* x, int n);
+  void (*gelu)(float* x, int n);
+};
+
+// exp(x) for -80 <= x <= 80 to 1e-7 of its value: 2^k times a polynomial (the one of Cephes).
+inline float net_exp(float x) {
+  const float shifted = x * 1.44269504f + 12582912.f;  // + 1.5 * 2^23, so that the lowest bits hold k
+  const float k = shifted - 12582912.f;
+  const float r = (x - k * 0.693359375f) + k * 2.12194440e-4f;  // x - k ln 2
+  float y = 1.9875691500e-4f;
+  y = y * r + 1.3981999507e-3f;
+  y = y * r + 8.3334519073e-3f;
+  y = y * r + 4.1665795894e-2f;
+  y = y * r + 1.6666665459e-1f;
+  y = y * r + 5.0000001201e-1f;
+  y = y * r + 1.f;
+  y = y * r + 1.f;
+  u32 bits, power;
+  std::memcpy(&bits, &y, sizeof bits);
+  std::memcpy(&power, &shifted, sizeof power);
+  bits += power << 23;
+  std::memcpy(&y, &bits, sizeof y);
+  return y;
+}
+
+// The exact GELU, x times the normal distribution function, to 4e-7 (Abramowitz and Stegun 7.1.26 for erf).
+inline float net_gelu(float x) {
+  const float z = std::fabs(x), t = 1.f / (1.f + 0.2316419f * z);
+  const float y = ((((1.061405429f * t - 1.453152027f) * t + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t;
+  return std::max(x, 0.f) - 0.5f * z * (y * net_exp(std::max(-0.5f * x * x, -80.f)));
+}
+
+// The plain versions work in loops of exactly 16, which compilers turn into vector code.
+inline void net_tile_plain(int rows, const float* a, size_t a_step, const float* b, int depth, const float* start,
+                           size_t start_step, float* out, size_t out_step) {
+  for (int r = 0; r < rows; ++r) {
+    const float* x = a + r * a_step;
+    float sum[16];
+    std::memcpy(sum, start + r * start_step, sizeof sum);
+    int i = 0;
+    for (; i + 4 <= depth; i += 4) {
+      const float x0 = x[i], x1 = x[i + 1], x2 = x[i + 2], x3 = x[i + 3];
+      const float *b0 = b + i * 16, *b1 = b0 + 16, *b2 = b1 + 16, *b3 = b2 + 16;
+      for (int j = 0; j < 16; ++j) sum[j] += x0 * b0[j] + x1 * b1[j] + x2 * b2[j] + x3 * b3[j];
+    }
+    for (; i < depth; ++i)
+      for (int j = 0; j < 16; ++j) sum[j] += x[i] * b[i * 16 + j];
+    std::memcpy(out + r * out_step, sum, sizeof sum);
+  }
+}
+
+inline void net_norm_plain(const float* __restrict x, const float* __restrict gain, float* __restrict out, int n) {
+  float sum[16] = {0}, square[16] = {0};
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) sum[j] += x[i + j];
+  const float mean = std::accumulate(sum, sum + 16, 0.f) / (float)n;
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) square[j] += (x[i + j] - mean) * (x[i + j] - mean);
+  const float scale = 1.f / std::sqrt(std::accumulate(square, square + 16, 0.f) / (float)n + 1e-5f);
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) out[i + j] = (x[i + j] - mean) * scale * gain[i + j] + gain[n + i + j];
+}
+
+inline void net_softmax_plain(float* x, int n) {
+  float most[16], sum[16] = {0};
+  std::memcpy(most, x, sizeof most);
+  for (int i = 16; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) most[j] = std::max(most[j], x[i + j]);
+  const float top = *std::max_element(most, most + 16);
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) {
+      x[i + j] = net_exp(std::max(x[i + j] - top, -80.f));
+      sum[j] += x[i + j];
+    }
+  const float scale = 1.f / std::accumulate(sum, sum + 16, 0.f);
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) x[i + j] *= scale;
+}
+
+inline void net_gelu_plain(float* x, int n) {
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) x[i + j] = net_gelu(x[i + j]);
+}
+
+inline constexpr NetKernels NET_PLAIN{"plain", net_tile_plain, net_norm_plain, net_softmax_plain, net_gelu_plain};
+
+#ifdef TILEFISH_AVX2
+// True if the processor has AVX2 and FMA and the system keeps their registers.
+inline bool cpu_has_avx2() {
+#if defined(_MSC_VER)
+  int r[4];
+  __cpuid(r, 0);
+  if (r[0] < 7) return false;
+  __cpuid(r, 1);
+  const int need = (1 << 12) | (1 << 27) | (1 << 28);  // FMA, OSXSAVE, AVX
+  if ((r[2] & need) != need || (_xgetbv(0) & 6) != 6) return false;
+  __cpuidex(r, 7, 0);
+  return (r[1] & (1 << 5)) != 0;
+#else
+  return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+#endif
+}
+
+// s and t, 16 sums, plus the number at a times the 16 numbers in b0 and b1.
+TILEFISH_AVX2 inline void net_row_avx2(__m256& s, __m256& t, const float* a, __m256 b0, __m256 b1) {
+  const __m256 x = _mm256_broadcast_ss(a);
+  s = _mm256_fmadd_ps(x, b0, s);
+  t = _mm256_fmadd_ps(x, b1, t);
+}
+
+// NetKernels::tile for R rows.  Six rows add to twelve registers of sums in turn, enough to keep a processor
+// busy that starts two multiply-adds a cycle and needs four or five cycles for each.
+template <int R>
+TILEFISH_AVX2 inline void net_rows_avx2(const float* a, size_t a_step, const float* b, int depth, const float* start,
+                                        size_t start_step, float* out, size_t out_step) {
+  const float *a1 = a + (R > 1 ? 1 : 0) * a_step, *a2 = a + (R > 2 ? 2 : 0) * a_step, *a3 = a + (R > 3 ? 3 : 0) * a_step;
+  const float *a4 = a + (R > 4 ? 4 : 0) * a_step, *a5 = a + (R > 5 ? 5 : 0) * a_step;
+  __m256 s0 = _mm256_loadu_ps(start), t0 = _mm256_loadu_ps(start + 8);
+  __m256 s1 = s0, t1 = t0, s2 = s0, t2 = t0, s3 = s0, t3 = t0, s4 = s0, t4 = t0, s5 = s0, t5 = t0;
+  if (start_step) {
+    if (R > 1) s1 = _mm256_loadu_ps(start + start_step), t1 = _mm256_loadu_ps(start + start_step + 8);
+    if (R > 2) s2 = _mm256_loadu_ps(start + 2 * start_step), t2 = _mm256_loadu_ps(start + 2 * start_step + 8);
+    if (R > 3) s3 = _mm256_loadu_ps(start + 3 * start_step), t3 = _mm256_loadu_ps(start + 3 * start_step + 8);
+    if (R > 4) s4 = _mm256_loadu_ps(start + 4 * start_step), t4 = _mm256_loadu_ps(start + 4 * start_step + 8);
+    if (R > 5) s5 = _mm256_loadu_ps(start + 5 * start_step), t5 = _mm256_loadu_ps(start + 5 * start_step + 8);
+  }
+  for (int i = 0; i < depth; ++i, b += 16) {
+    const __m256 b0 = _mm256_load_ps(b), b1 = _mm256_load_ps(b + 8);
+    net_row_avx2(s0, t0, a + i, b0, b1);
+    if (R > 1) net_row_avx2(s1, t1, a1 + i, b0, b1);
+    if (R > 2) net_row_avx2(s2, t2, a2 + i, b0, b1);
+    if (R > 3) net_row_avx2(s3, t3, a3 + i, b0, b1);
+    if (R > 4) net_row_avx2(s4, t4, a4 + i, b0, b1);
+    if (R > 5) net_row_avx2(s5, t5, a5 + i, b0, b1);
+  }
+  _mm256_storeu_ps(out, s0), _mm256_storeu_ps(out + 8, t0);
+  if (R > 1) _mm256_storeu_ps(out + out_step, s1), _mm256_storeu_ps(out + out_step + 8, t1);
+  if (R > 2) _mm256_storeu_ps(out + 2 * out_step, s2), _mm256_storeu_ps(out + 2 * out_step + 8, t2);
+  if (R > 3) _mm256_storeu_ps(out + 3 * out_step, s3), _mm256_storeu_ps(out + 3 * out_step + 8, t3);
+  if (R > 4) _mm256_storeu_ps(out + 4 * out_step, s4), _mm256_storeu_ps(out + 4 * out_step + 8, t4);
+  if (R > 5) _mm256_storeu_ps(out + 5 * out_step, s5), _mm256_storeu_ps(out + 5 * out_step + 8, t5);
+  _mm256_zeroupper();
+}
+
+TILEFISH_AVX2 inline void net_tile_avx2(int rows, const float* a, size_t a_step, const float* b, int depth,
+                                        const float* start, size_t start_step, float* out, size_t out_step) {
+  switch (rows) {
+    case 6: return net_rows_avx2<6>(a, a_step, b, depth, start, start_step, out, out_step);
+    case 5: return net_rows_avx2<5>(a, a_step, b, depth, start, start_step, out, out_step);
+    case 4: return net_rows_avx2<4>(a, a_step, b, depth, start, start_step, out, out_step);
+    case 3: return net_rows_avx2<3>(a, a_step, b, depth, start, start_step, out, out_step);
+    case 2: return net_rows_avx2<2>(a, a_step, b, depth, start, start_step, out, out_step);
+    default: return net_rows_avx2<1>(a, a_step, b, depth, start, start_step, out, out_step);
+  }
+}
+
+// The sum of the eight numbers, in all eight places.
+TILEFISH_AVX2 inline __m256 net_sum_avx2(__m256 v) {
+  v = _mm256_hadd_ps(v, v);
+  v = _mm256_hadd_ps(v, v);
+  return _mm256_add_ps(v, _mm256_permute2f128_ps(v, v, 1));
+}
+
+// As net_exp.
+TILEFISH_AVX2 inline __m256 net_exp_avx2(__m256 x) {
+  const __m256 k = _mm256_round_ps(_mm256_mul_ps(x, _mm256_set1_ps(1.44269504f)),
+                                   _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  const __m256 r = _mm256_fmadd_ps(k, _mm256_set1_ps(2.12194440e-4f), _mm256_fnmadd_ps(k, _mm256_set1_ps(0.693359375f), x));
+  __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.3981999507e-3f));
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(8.3334519073e-3f));
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(4.1665795894e-2f));
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.6666665459e-1f));
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(5.0000001201e-1f));
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.f));
+  y = _mm256_fmadd_ps(y, r, _mm256_set1_ps(1.f));
+  return _mm256_castsi256_ps(_mm256_add_epi32(_mm256_castps_si256(y), _mm256_slli_epi32(_mm256_cvtps_epi32(k), 23)));
+}
+
+TILEFISH_AVX2 inline void net_norm_avx2(const float* x, const float* gain, float* out, int n) {
+  const __m256 one = _mm256_set1_ps(1.f), share = _mm256_div_ps(one, _mm256_set1_ps((float)n));
+  __m256 a = _mm256_setzero_ps(), b = a;
+  for (int i = 0; i < n; i += 16) {
+    a = _mm256_add_ps(a, _mm256_loadu_ps(x + i));
+    b = _mm256_add_ps(b, _mm256_loadu_ps(x + i + 8));
+  }
+  const __m256 mean = _mm256_mul_ps(net_sum_avx2(_mm256_add_ps(a, b)), share);
+  a = b = _mm256_setzero_ps();
+  for (int i = 0; i < n; i += 16) {
+    const __m256 u = _mm256_sub_ps(_mm256_loadu_ps(x + i), mean), v = _mm256_sub_ps(_mm256_loadu_ps(x + i + 8), mean);
+    a = _mm256_fmadd_ps(u, u, a);
+    b = _mm256_fmadd_ps(v, v, b);
+  }
+  const __m256 variance = _mm256_mul_ps(net_sum_avx2(_mm256_add_ps(a, b)), share);
+  const __m256 scale = _mm256_div_ps(one, _mm256_sqrt_ps(_mm256_add_ps(variance, _mm256_set1_ps(1e-5f))));
+  for (int i = 0; i < n; i += 8) {
+    const __m256 u = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), mean), scale);
+    _mm256_storeu_ps(out + i, _mm256_fmadd_ps(u, _mm256_loadu_ps(gain + i), _mm256_loadu_ps(gain + n + i)));
+  }
+  _mm256_zeroupper();
+}
+
+TILEFISH_AVX2 inline void net_softmax_avx2(float* x, int n) {
+  __m256 a = _mm256_loadu_ps(x), b = _mm256_loadu_ps(x + 8);
+  for (int i = 16; i < n; i += 16) {
+    a = _mm256_max_ps(a, _mm256_loadu_ps(x + i));
+    b = _mm256_max_ps(b, _mm256_loadu_ps(x + i + 8));
+  }
+  a = _mm256_max_ps(a, b);  // and now the largest of its eight numbers to all eight places
+  a = _mm256_max_ps(a, _mm256_permute2f128_ps(a, a, 1));
+  a = _mm256_max_ps(a, _mm256_permute_ps(a, _MM_SHUFFLE(1, 0, 3, 2)));
+  const __m256 top = _mm256_max_ps(a, _mm256_permute_ps(a, _MM_SHUFFLE(2, 3, 0, 1))), lowest = _mm256_set1_ps(-80.f);
+  __m256 sum = _mm256_setzero_ps();
+  for (int i = 0; i < n; i += 8) {
+    const __m256 e = net_exp_avx2(_mm256_max_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), top), lowest));
+    _mm256_storeu_ps(x + i, e);
+    sum = _mm256_add_ps(sum, e);
+  }
+  const __m256 scale = _mm256_div_ps(_mm256_set1_ps(1.f), net_sum_avx2(sum));
+  for (int i = 0; i < n; i += 8) _mm256_storeu_ps(x + i, _mm256_mul_ps(_mm256_loadu_ps(x + i), scale));
+  _mm256_zeroupper();
+}
+
+// As net_gelu.
+TILEFISH_AVX2 inline void net_gelu_avx2(float* x, int n) {
+  const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.f), minus_half = _mm256_set1_ps(-0.5f);
+  for (int i = 0; i < n; i += 8) {
+    const __m256 v = _mm256_loadu_ps(x + i), z = _mm256_max_ps(v, _mm256_sub_ps(zero, v));
+    const __m256 t = _mm256_div_ps(one, _mm256_fmadd_ps(z, _mm256_set1_ps(0.2316419f), one));
+    __m256 y = _mm256_fmadd_ps(t, _mm256_set1_ps(1.061405429f), _mm256_set1_ps(-1.453152027f));
+    y = _mm256_fmadd_ps(y, t, _mm256_set1_ps(1.421413741f));
+    y = _mm256_fmadd_ps(y, t, _mm256_set1_ps(-0.284496736f));
+    y = _mm256_fmadd_ps(y, t, _mm256_set1_ps(0.254829592f));
+    const __m256 e = net_exp_avx2(_mm256_max_ps(_mm256_mul_ps(_mm256_mul_ps(v, v), minus_half), _mm256_set1_ps(-80.f)));
+    const __m256 tail = _mm256_mul_ps(_mm256_mul_ps(y, t), _mm256_mul_ps(e, z));
+    _mm256_storeu_ps(x + i, _mm256_fmadd_ps(tail, minus_half, _mm256_max_ps(v, zero)));
+  }
+  _mm256_zeroupper();
+}
+
+inline constexpr NetKernels NET_AVX2{"avx2", net_tile_avx2, net_norm_avx2, net_softmax_avx2, net_gelu_avx2};
+#endif
+
+// The loops for this processor.
+inline const NetKernels& net_kernels() {
+#ifdef TILEFISH_AVX2
+  const char* off = std::getenv("TILEFISH_NO_SIMD");
+  if ((!off || !*off || *off == '0') && cpu_has_avx2()) return NET_AVX2;
+#endif
+  return NET_PLAIN;
+}
+
+// y += times * x, for n numbers.
+inline void net_add(float* __restrict y, const float* __restrict x, int n, float times = 1.f) {
+  for (int i = 0; i < n; i += 16)
+    for (int j = 0; j < 16; ++j) y[i + j] += times * x[i + j];
+}
+
+// out = start + a * b.  a has `rows` rows of `depth` numbers.  b is `panels` panels of 16 columns, one
+// after the other, each with its `depth` rows of 16 numbers together.  `start` holds 16 numbers a
+// panel, the same for every row (null: zeros).  In `out` the 16 results for a row and a panel are
+// `row_step` from the next row's and `panel_step` from the next panel's.
+inline void net_multiply(const NetKernels& kn, const float* a, size_t a_step, int rows, const float* b, int depth,
+                         int panels, const float* start, float* out, size_t row_step, size_t panel_step = 16) {
+  constexpr int PIECE = 256;  // rows of a panel at a time: 16 KB, half of a first-level cache
+  static const float zeros[16] = {0};
+  for (int i = 0; i < depth; i += PIECE)
+    for (int p = 0; p < panels; ++p) {
+      const float* piece = b + ((size_t)p * depth + i) * 16;
+      const float* from = start ? start + p * 16 : zeros;
+      for (int r = 0; r < rows; r += 6) {
+        float* o = out + p * panel_step + r * row_step;
+        kn.tile(std::min(6, rows - r), a + r * a_step + i, a_step, piece, std::min(PIECE, depth - i), i ? o : from,
+                i ? row_step : 0, o, row_step);
+      }
+    }
+}
+
+// A linear layer, its weights in panels of 16 outputs.
+struct NetLinear {
+  int in = 0, panels = 0;
+  FloatArray weight, bias;
+
+  // From weights [out, in], row by row.  Every `group` outputs start a new panel, and zeros fill up a group's last one.
+  void set(const float* w, const float* b, int inputs, int outputs, int group) {
+    const int group_panels = (group + 15) / 16;
+    in = inputs;
+    panels = outputs / group * group_panels;
+    weight.reset((size_t)panels * in * 16);
+    bias.reset((size_t)panels * 16);
+    for (int o = 0; o < outputs; ++o) {
+      const int column = o / group * group_panels * 16 + o % group;
+      float* to = weight.data() + (size_t)(column / 16) * in * 16 + column % 16;
+      for (int i = 0; i < in; ++i) to[(size_t)i * 16] = w[(size_t)o * in + i];
+      bias.data()[column] = b[o];
+    }
+  }
+  void apply(const NetKernels& kn, const float* x, size_t x_step, int rows, float* out, size_t row_step,
+             size_t panel_step = 16) const {
+    net_multiply(kn, x, x_step, rows, weight.data(), in, panels, bias.data(), out, row_step, panel_step);
+  }
+};
+
+// How the net expects the game to end for the side to move.
+struct NetEval {
+  float loss = 0, draw = 0, win = 0;  // probabilities
+  float spread = 0;                   // final spread, in points
+  float score() const { return win + 0.5f * draw; }
+};
+
+struct NeuralNet {
+  // One thread's scratch memory: `eval` makes it fit the net, so one may serve several nets in turn.
+  struct Workspace {
+    std::array<int, 4> shape{{0, 0, 0, 0}};
+    FloatArray x, y, normed, queries, keys, key_panels, values, attention, mixed, hidden;
+  };
+
+  bool lines = false;  // a token for each row and each column of the board; if false, one for each square
+  int layers = 0, width = 0, heads = 0, ff = 0, tokens = 0;
+  std::string lexicon;                     // the word list it was trained with
+  std::string sha256;                      // of the model.pt it was made from
+  const NetKernels* kernels = &NET_PLAIN;  // chosen when it is loaded
+
+  bool loaded() const { return tokens > 0; }
+
+  // Reads a file written by tools/export_net.py.  On failure `err` says why, and a net loaded before stays.
+  bool load(const std::string& path, std::string& err) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+      err = "cannot open " + path;
+      return false;
+    }
+    std::ostringstream bytes;
+    bytes << in.rdbuf();
+    if (parse(bytes.str(), err)) return true;
+    err = path + ": " + err;
+    return false;
+  }
+
+  // As load, from the contents of the file.
+  bool parse(const std::string& bytes, std::string& err) {
+    const size_t body = bytes.find('\n') + 1;  // 0 if there is no line
+    const std::string head = body ? bytes.substr(0, body - 1) : std::string();
+    if (!starts_with(head, "tilefish-nn v1 ")) {
+      err = "not a net this version can read (tools/export_net.py writes them)";
+      return false;
+    }
+    std::map<std::string, std::string> field = parse_kv(head, ' ');
+    auto number = [&](const char* name) { return std::atoi(field[name].c_str()); };
+    NeuralNet n;
+    n.lines = field["tokens"] == "lines";
+    n.layers = number("layers");
+    n.width = number("width");
+    n.heads = number("heads");
+    n.ff = number("ff");
+    n.lexicon = field["lexicon"];
+    n.sha256 = field["sha256"];
+    if ((!n.lines && field["tokens"] != "squares") || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
+        n.width % 16 || n.heads < 1 || n.width % n.heads || n.ff < 1 || n.ff > 16) {
+      err = "a net of a shape this engine does not run: " + head;
+      return false;
+    }
+    n.tokens = (n.lines ? 2 * N : NSQ) + NLET + 2;
+    const size_t W = (size_t)n.width, F = W * n.ff, T = (size_t)n.tokens, D = W / n.heads;
+    const size_t inputs = n.lines ? N * LINE_INPUTS : SQUARE_INPUTS;
+    // The file's tensors one by one, added up: what does not grow with the width, what lies outside the layers, the layers.
+    const size_t total = 13 + W * (inputs + T + 19) + n.layers * (4 * W * W + 2 * F * W + F + 9 * W);
+    if (bytes.size() - body != 4 * total) {
+      err = fmt("%zu bytes of weights, not the %zu of its shape (cut short?)", bytes.size() - body, 4 * total);
+      return false;
+    }
+    std::vector<float> weights(total);
+    for (size_t i = 0; i < total; ++i) {
+      const unsigned char* p = reinterpret_cast<const unsigned char*>(bytes.data()) + body + 4 * i;
+      const u32 v = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+      std::memcpy(&weights[i], &v, sizeof v);
+      if (!std::isfinite(weights[i])) {
+        err = "a weight that is not a number";
+        return false;
+      }
+    }
+
+    float* at = weights.data();  // the next tensor of the file
+    auto take = [&](size_t count) { return (at += count) - count; };
+    auto copy = [&](FloatArray& to, size_t count) {
+      to.reset(count);
+      std::memcpy(to.data(), take(count), count * sizeof(float));
+    };
+    // First-layer weights [width, count] turned over, so that a row is what one input adds; `scale` divides the inputs.
+    auto by_input = [&](FloatArray& to, size_t count, const float* scale) {
+      const float* w = take(W * count);
+      to.reset(W * count);
+      for (size_t o = 0; o < W; ++o)
+        for (size_t c = 0; c < count; ++c) to.data()[c * W + o] = w[o * count + c] / (scale ? scale[c] : 1.f);
+      return take(W);  // the bias
+    };
+    const float *tile_scale = take(3), *state_scale = take(6);
+    const float* board_bias = by_input(n.board, inputs, nullptr);
+    const float* tile_bias = by_input(n.tiles, 3, tile_scale);
+    const float* state_bias = by_input(n.state, 6, state_scale);
+    const float* summary = take(W);
+    copy(n.base, T * W);
+    // What does not depend on the position: a token's place and bias, and the premium squares.
+    for (size_t t = 0; t < T; ++t)
+      net_add(n.base.data() + t * W,
+              t == T - 1 ? summary : t == T - 2 ? state_bias : t + NLET + 2 < T ? board_bias : tile_bias, (int)W);
+    for (int s = 0; s < NSQ; ++s) {
+      const int premium = NLET + 1 + (PREM.wm[s] > 1 ? PREM.wm[s] + 1 : PREM.lm[s] - 1);  // as in `selfplay features`
+      const int row = s / N, col = s % N;
+      if (n.lines) {
+        net_add(n.base.data() + row * W, n.board.data() + (col * LINE_INPUTS + premium) * W, (int)W);
+        net_add(n.base.data() + (N + col) * W, n.board.data() + (row * LINE_INPUTS + premium) * W, (int)W);
+      } else {
+        net_add(n.base.data() + s * W, n.board.data() + premium * W, (int)W);
+      }
+    }
+    // Most empty squares take any letter: the 26 letters' rows added up, for each set of them.
+    const int sets = n.lines ? N : 2;
+    n.any_letter.reset(sets * W);
+    for (int k = 0; k < sets; ++k)
+      for (int L = 0; L < 26; ++L) net_add(n.any_letter.data() + k * W, n.board.data() + (n.letters_at(k) + L) * W, (int)W);
+
+    n.layer.resize((size_t)n.layers);
+    const float unit = 1.f / std::sqrt((float)D);  // attention scores are divided by this root: the queries bring it along
+    for (Layer& L : n.layer) {
+      copy(L.norm1, 2 * W);
+      float *in = take(3 * W * W), *in_bias = take(3 * W);
+      for (size_t i = 0; i < W * W; ++i) in[i] *= unit;
+      for (size_t i = 0; i < W; ++i) in_bias[i] *= unit;
+      L.query.set(in, in_bias, (int)W, (int)W, (int)W);
+      L.key.set(in + W * W, in_bias + W, (int)W, (int)W, (int)W);
+      L.value.set(in + 2 * W * W, in_bias + 2 * W, (int)W, (int)W, (int)D);
+      const float* w = take(W * W);
+      L.out.set(w, take(W), (int)W, (int)W, (int)W);
+      copy(L.norm2, 2 * W);
+      w = take(F * W);
+      L.up.set(w, take(F), (int)W, (int)F, (int)F);
+      w = take(W * F);
+      L.down.set(w, take(W), (int)F, (int)W, (int)W);
+    }
+    copy(n.norm, 2 * W);
+    copy(n.wdl, 3 * W + 3);
+    copy(n.spread, W + 1);
+    n.kernels = &net_kernels();
+    *this = std::move(n);
+    return true;
+  }
+
+  // One pass.  `rack` is the side to move's, `unseen` the bag and the opponent's rack together, `opp_n`
+  // the number of tiles on that rack and `zeros` the scoreless turns so far (as in Position).  Any number
+  // of threads may call this at once, each with a workspace of its own.  A net must be loaded.
+  NetEval eval(const Board& b, const Rack& rack, const Rack& unseen, int my_score, int opp_score, int bag_n, int opp_n,
+               int zeros, Workspace& ws) const {
+    const NetKernels& kn = *kernels;
+    const int T = tokens, W = width, D = W / heads, F = W * ff;
+    const int columns = up16(T), D16 = up16(D);  // tokens and a head's values in whole panels
+    const size_t mixed_step = mixed_row(), hidden_step = hidden_row();
+    fit(ws);
+    float *x = ws.x.data(), *y = ws.y.data(), *normed = ws.normed.data(), *hidden = ws.hidden.data();
+    float *queries = ws.queries.data(), *keys = ws.keys.data(), *values = ws.values.data();
+    float *attention = ws.attention.data(), *mixed = ws.mixed.data();
+    embed(b, rack, unseen, {{my_score, opp_score, my_score - opp_score, bag_n, opp_n, zeros}}, x);
+
+    for (int l = 0; l < layers; ++l) {
+      const Layer& L = layer[(size_t)l];
+      const int first = l + 1 < layers ? 0 : T - 1, rows = T - first;  // the tokens whose new values are needed
+      float* changed = x + (size_t)first * W;
+
+      // Attention.  The keys go into panels of 16 tokens and the values into panels of a head's own.
+      for (int t = 0; t < T; ++t) kn.norm(x + (size_t)t * W, L.norm1.data(), normed + (size_t)t * W, W);
+      L.query.apply(kn, normed + (size_t)first * W, W, rows, queries, W);
+      L.key.apply(kn, normed, W, T, keys, W);
+      L.value.apply(kn, normed, W, T, values, 16, (size_t)T * 16);
+      for (int h = 0; h < heads; ++h) {
+        float* panels = ws.key_panels.data() + (size_t)h * columns * D;
+        for (int t = 0; t < T; t += 16)
+          for (int i = 0, m = std::min(16, T - t); i < D; ++i)
+            for (int j = 0; j < m; ++j) panels[(size_t)t * D + i * 16 + j] = keys[(size_t)(t + j) * W + h * D + i];
+        for (int r = 0; r < rows; r += 6) {
+          const int m = std::min(6, rows - r);
+          net_multiply(kn, queries + (size_t)r * W + h * D, W, m, panels, D, columns / 16, nullptr, attention, columns);
+          for (int j = 0; j < m; ++j) {
+            float* scores = attention + (size_t)j * columns;
+            std::fill(scores + T, scores + columns, -1e30f);  // no attention to what fills the last panel
+            kn.softmax(scores, columns);
+          }
+          // Whole panels may run past a head's D numbers: onto the next head's, which come later, or the row's spare ones.
+          net_multiply(kn, attention, columns, m, values + (size_t)h * D16 * T, T, D16 / 16, nullptr,
+                       mixed + r * mixed_step + h * D, mixed_step);
+        }
+      }
+      L.out.apply(kn, mixed, mixed_step, rows, y, W);
+      net_add(changed, y, rows * W);
+
+      // Feed-forward.
+      for (int t = 0; t < rows; ++t) kn.norm(changed + (size_t)t * W, L.norm2.data(), normed + (size_t)t * W, W);
+      L.up.apply(kn, normed, W, rows, hidden, hidden_step);
+      for (int t = 0; t < rows; ++t) kn.gelu(hidden + t * hidden_step, F);
+      L.down.apply(kn, hidden, hidden_step, rows, y, W);
+      net_add(changed, y, rows * W);
+    }
+
+    kn.norm(x + (size_t)(T - 1) * W, norm.data(), normed, W);
+    auto output = [&](const FloatArray& a, int out, int outs) {
+      double z = a.data()[(size_t)outs * W + out];
+      for (int i = 0; i < W; ++i) z += (double)a.data()[(size_t)out * W + i] * normed[i];
+      return z;
+    };
+    const double z[3] = {output(wdl, 0, 3), output(wdl, 1, 3), output(wdl, 2, 3)}, top = std::max({z[0], z[1], z[2]});
+    const double p[3] = {std::exp(z[0] - top), std::exp(z[1] - top), std::exp(z[2] - top)}, sum = p[0] + p[1] + p[2];
+    NetEval e;
+    e.loss = (float)(p[0] / sum);
+    e.draw = (float)(p[1] / sum);
+    e.win = (float)(p[2] / sum);
+    e.spread = (float)(100 * output(spread, 0, 1));  // trained in hundreds of points
+    return e;
+  }
+
+ private:
+  // A square's inputs: the tile (none, A to Z), whether it is a blank, the premium (five kinds), the letters
+  // that fit there for a play across and those for one down.  A line has, for each of its 15 squares, the
+  // same but only the letters that fit along the line.
+  static constexpr int SQUARE_INPUTS = NLET + 1 + 5 + 26 + 26, LINE_INPUTS = NLET + 1 + 5 + 26;
+
+  struct Layer {
+    FloatArray norm1, norm2;  // gains, then biases
+    NetLinear query, key, value, out, up, down;
+  };
+  FloatArray board, any_letter, tiles, state, base;
+  std::vector<Layer> layer;
+  FloatArray norm, wdl, spread;  // the last two: weights, then biases
+
+  static int up16(int n) { return (n + 15) / 16 * 16; }
+  // Where the letters of set k start among the inputs: a line has a set a square, a square one across and one down.
+  int letters_at(int k) const { return NLET + 6 + k * (lines ? LINE_INPUTS : 26); }
+  // Distances from row to row.  The first leaves room for the last head's spare numbers.  The second adds a
+  // quarter of 4 KB, so that six rows do not all compete for the same sets of the first-level cache.
+  size_t mixed_row() const { return (size_t)width + 16; }
+  size_t hidden_row() const { return (size_t)width * ff + 256; }
+
+  void fit(Workspace& ws) const {
+    const std::array<int, 4> shape{{tokens, width, heads, ff}};
+    if (ws.shape == shape) return;
+    ws.shape = shape;
+    const size_t T = (size_t)tokens, W = (size_t)width, columns = (size_t)up16(tokens);
+    for (FloatArray* a : {&ws.x, &ws.y, &ws.normed, &ws.queries, &ws.keys}) a->reset(T * W);
+    ws.key_panels.reset(columns * W);
+    ws.values.reset(T * heads * up16(width / heads));
+    ws.attention.reset(6 * columns);
+    ws.mixed.reset(T * mixed_row());
+    ws.hidden.reset(T * hidden_row());
+  }
+
+  // The first layer: a position's tokens.  `about` holds the two scores, the spread, the tiles in the bag and on
+  // the opponent's rack, and the scoreless turns.
+  void embed(const Board& b, const Rack& rack, const Rack& unseen, const std::array<int, 6>& about, float* x) const {
+    const int W = width;
+    std::memcpy(x, base.data(), sizeof(float) * tokens * W);
+    auto add = [&](int token, const FloatArray& from, int input, float times) {
+      net_add(x + (size_t)token * W, from.data() + (size_t)input * W, W, times);
+    };
+    auto add_tile = [&](int token, u8 tile, int at) {
+      add(token, board, at + tile_letter(tile), 1);
+      if (tile_blank(tile)) add(token, board, at + NLET, 1);
+    };
+    auto add_letters = [&](int token, u32 fitting, int set) {
+      if (fitting == ALL_LETTERS) return add(token, any_letter, set, 1);
+      for (u32 m = fitting >> 1; m; m &= m - 1) add(token, board, letters_at(set) + lowest_bit64(m), 1);
+    };
+    for (int s = 0; s < NSQ; ++s) {
+      const int row = s / N, col = s % N;
+      if (lines) {
+        add_tile(row, b.sq[s], col * LINE_INPUTS);
+        add_letters(row, b.xchk[0][s], col);
+        add_tile(N + col, b.sq[s], row * LINE_INPUTS);
+        add_letters(N + col, b.xchk[1][s], row);
+      } else {
+        add_tile(s, b.sq[s], 0);
+        add_letters(s, b.xchk[0][s], 0);
+        add_letters(s, b.xchk[1][s], 1);
+      }
+    }
+    for (int L = 0; L < NLET; ++L) {
+      const int token = tokens - NLET - 2 + L;
+      add(token, tiles, 0, (float)rack.c[L]);
+      add(token, tiles, 1, (float)unseen.c[L]);
+      add(token, tiles, 2, (float)unseen.c[L] / (float)std::max(1, unseen.n));
+    }
+    for (int i = 0; i < 6; ++i) add(tokens - 2, state, i, (float)about[(size_t)i]);
   }
 };
 
@@ -6642,6 +7286,7 @@ struct App {
   std::string pending_history;  // engine protocol: "history <GCG>" for the next position
   int exit_code = 0;   // non-zero after a failed selftest (for scripts and CI)
   std::unique_ptr<Engine> engine;
+  NeuralNet nn;  // `nn load`; nothing plays by it yet
 
   App() {
     std::string e;
@@ -6796,6 +7441,9 @@ struct App {
     benchgen [G] [R]      best-move generation speed on fixed positions
     benchsim [SECS [THREADS [ITERS]]]  simulation throughput (fixed ITERS: deterministic)
     benchendgame [N] [S]  N self-play endgames, S seconds each
+    nn load FILE          load a neural net written by tools/export_net.py (docs/NEURAL.md)
+    nn eval               how it expects the game to end from the current position (JSON)
+    nn bench [N]          time N passes of it on one thread
     quit
 Player SPECs: static (no search), static+ (static + endgame solvers), sim (fast search),
 champion (full strength).  Options: time=S iters=N plies=N cands=N threads=N win=0|1
@@ -6840,6 +7488,54 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     o << std::fixed << std::setprecision(prec) << v;
     return o.str();
   }
+  // The neural evaluator on the current position: nn load FILE, nn eval, nn bench [N].
+  void cmd_nn(const std::vector<std::string>& args, const std::string& rest) {
+    const std::string what = args.empty() ? std::string() : to_lower(args[0]);
+    if (what == "load" && args.size() > 1) {
+      std::string err;
+      if (!nn.load(trim(rest.substr(args[0].size())), err)) {
+        std::cout << "error: " << err << "\n";
+        return;
+      }
+      std::cout << fmt("neural net: %d layers of width %d with %d heads, a token a %s, trained with %s%s; %s\n", nn.layers,
+                       nn.width, nn.heads, nn.lines ? "line" : "square", nn.lexicon.c_str(),
+                       lex.loaded() && lex.name != nn.lexicon ? " (not the word list in use)" : "", nn.kernels->name);
+      return;
+    }
+    if (what != "eval" && what != "bench") {
+      std::cout << "usage: nn load FILE | nn eval | nn bench [N]\n";
+      return;
+    }
+    if (!need_lex()) return;
+    if (!nn.loaded()) {
+      std::cout << "No neural net loaded. Use: nn load FILE   (tools/export_net.py writes one)\n";
+      return;
+    }
+    const Position P = Position::from_game(game);
+    NeuralNet::Workspace ws;
+    auto pass = [&]() {
+      return nn.eval(P.board, P.rack, P.unseen, P.my_score, P.opp_score, P.bag_n, P.opp_n, P.zeros, ws);
+    };
+    const NetEval e = pass();
+    if (what == "eval") {
+      std::cout << "{\"p_win\":" << json_num(e.win, 7) << ",\"p_draw\":" << json_num(e.draw, 7) << ",\"p_loss\":"
+                << json_num(e.loss, 7) << ",\"score\":" << json_num(e.score(), 7) << ",\"spread\":" << json_num(e.spread, 4)
+                << "}\n";
+      return;
+    }
+    const int n = std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 100);
+    double total = 0, fastest = 1e9;
+    for (int i = 0; i < n; ++i) {
+      const double t0 = now_s();
+      pass();
+      const double t = now_s() - t0;
+      total += t;
+      fastest = std::min(fastest, t);
+    }
+    std::cout << fmt("nn bench: %.2f ms a pass (fastest %.2f) over %d passes on one thread, %s\n", 1e3 * total / n,
+                     1e3 * fastest, n, nn.kernels->name);
+  }
+
   // One-line JSON description of an analysis (for GUIs, broadcast overlays, scripts).
   std::string decision_json(const Position& P, const Decision& D) {
     std::ostringstream o;
@@ -8267,6 +8963,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     } else if (cmd == "benchgen") {
       cmd_benchgen(args.empty() ? 30 : std::atoi(args[0].c_str()), args.size() > 1 ? std::atoi(args[1].c_str()) : 3,
                    args.size() > 2 ? args[2] : "");
+    } else if (cmd == "nn") {
+      cmd_nn(args, rest);
     } else {
       std::cout << "unknown command '" << cmd << "' (type help)\n";
     }
@@ -8791,6 +9489,56 @@ inline void App::cmd_selftest(bool quick) {
     }
     check(parsed && full_n > 100 && cut_n == full_n * 2 / 5 && worst < 0.06 && tiny_empty,
           fmt("inference cut short weighs a fair sample (%zu of %zu leaves; worst letter off by %.3f)", cut_n, full_n, worst));
+  }
+  // 9. The neural evaluator: two small nets of random weights on a made-up position, on the plain path and on
+  //    this processor's, against numbers worked out apart from this program in double precision.
+  //    (tools/test_nn_engine.py compares larger nets with PyTorch; this runs wherever the engine is built.)
+  {
+    const struct {
+      const char* shape;
+      size_t weights;
+      u64 seed;
+      float loss, draw, win, spread;
+    } nets[] = {{"tokens=lines layers=2 width=48 heads=2 ff=8", 140029, 5, 0.665336f, 0.157639f, 0.177025f, 266.7304f},
+                {"tokens=squares layers=2 width=32 heads=4 ff=4", 36877, 6, 0.683587f, 0.172011f, 0.144402f, 234.2966f}};
+    bool ok = true;
+    double worst = 0, worst_spread = 0;
+    for (const auto& c : nets) {
+      Rng r(c.seed);
+      Board b;
+      for (int s = 0; s < NSQ; ++s) {
+        const u32 kind = r.below(4);  // a tile, an empty square that takes some letters, or one that takes any
+        if (kind == 0) {
+          b.sq[s] = (u8)(1 + r.below(26));
+          if (r.below(8) == 0) b.sq[s] |= BLANK_BIT;
+          b.xchk[0][s] = b.xchk[1][s] = 0;
+        } else if (kind == 1) {
+          for (int d = 0; d < 2; ++d) b.xchk[d][s] = (u32)r.next() & ALL_LETTERS;
+        }
+      }
+      Rack rack, unseen;
+      Rack::parse("AEINRS?", rack);
+      for (int L = 0; L < NLET; ++L) unseen.add(L, (int)r.below(5));
+      std::vector<float> weights{7, 12, 1, 500, 500, 200, 100, 7, 6};  // the input scales come first
+      while (weights.size() < c.weights) weights.push_back((float)(2 * r.uniform() - 1));
+      std::string file = std::string("tilefish-nn v1 ") + c.shape + " lexicon=none sha256=none\n", err;
+      file.append(reinterpret_cast<const char*>(weights.data()), weights.size() * sizeof(float));
+      NeuralNet net;
+      ok = ok && !net.parse(file.substr(0, file.size() - 1), err) && !net.loaded() && net.parse(file, err);
+      if (!ok) break;
+      NeuralNet::Workspace ws;
+      for (const NetKernels* path : {&NET_PLAIN, &net_kernels()}) {
+        net.kernels = path;
+        const NetEval e = net.eval(b, rack, unseen, 213, 187, unseen.n - RACK_SIZE, RACK_SIZE, 1, ws);
+        const double off = std::max({std::fabs(e.loss - c.loss), std::fabs(e.draw - c.draw), std::fabs(e.win - c.win)});
+        const double off_spread = std::fabs(e.spread - c.spread);
+        ok = ok && off < 1e-5 && off_spread < 0.01;  // (false for a NaN as well)
+        worst = std::max(worst, off);
+        worst_spread = std::max(worst_spread, off_spread);
+      }
+    }
+    check(ok, fmt("neural evaluator: two small nets, plain and %s, off by at most %.1e and %.4f points", net_kernels().name,
+                  worst, worst_spread));
   }
   std::cout << (failures ? fmt("SELF-TEST FAILED (%d problem(s))\n", failures) : std::string("All self-tests passed.\n"));
   if (failures) exit_code = 1;

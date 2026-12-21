@@ -1,0 +1,106 @@
+name: nn-lab
+# Temporary, for this branch alone: does the test notice a broken evaluator, and how fast is it on
+# the machines at hand?  Goes before the branch is offered for merging.
+on:
+  push:
+    branches: [nn-engine]
+permissions:
+  contents: read
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every broken engine must fail the comparison with PyTorch
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest numpy
+          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
+          g++ -O2 -std=c++17 -pthread tools/selfplay.cpp -o selfplay
+          cat > mutants.txt <<'EOF'
+          columns see the letters for across plays|s/b.xchk\[1\]\[s\], row)/b.xchk[0][s], row)/
+          squares see across letters twice|s/b.xchk\[1\]\[s\], 1)/b.xchk[0][s], 1)/
+          blanks forgotten|s/if (tile_blank(tile)) add(token, board, at + NLET, 1);//
+          letter and word premiums mixed up|s/PREM.wm\[s\] > 1 ? PREM.wm\[s\] + 1 : PREM.lm\[s\] - 1/PREM.lm[s] > 1 ? PREM.lm[s] + 1 : PREM.wm[s] - 1/
+          share of the unseen tiles a little off|s/(float)std::max(1, unseen.n)/(float)(unseen.n + 1)/
+          gelu a little off|s/0\.2316419f/0.2326419f/
+          LayerNorm eps 0.01|s/1e-5f/1e-2f/
+          scoreless turns ignored|s/bag_n, opp_n, zeros}}/bag_n, opp_n, 0}}/
+          opponent always holds seven|s/bag_n, opp_n, zeros}}/bag_n, 7, zeros}}/
+          attention to the empty places|s/std::fill(scores + T, scores + columns, -1e30f);/std::fill(scores + T, scores + columns, 0.f);/
+          softmax cut off at -8|s/-80\.f/-8.f/
+          EOF
+          one() {  # number, name, edit
+            sed "$3" tilefish.cpp > "mutant$1.cpp"
+            if cmp -s "mutant$1.cpp" tilefish.cpp; then echo "NO CHANGE  $2"; return; fi
+            g++ -O1 -std=c++17 -pthread "mutant$1.cpp" -o "mutant$1" || { echo "NO BUILD   $2"; return; }
+            if TILEFISH_BIN=$PWD/mutant$1 /tmp/venv/bin/python -m pytest -q -s tools/test_nn_engine.py -k pytorchs_numbers > "log$1" 2>&1; then
+              echo "SURVIVED   $2"
+            else
+              echo "caught     $2: $(tail -1 "log$1")"
+            fi
+            grep "off by at most" "log$1" | sed 's/^/             /'
+            ./"mutant$1" --threads 1 --lexicon ENABLE.txt "selftest quick" | grep "neural evaluator" | sed 's/^/             self-test: /'
+          }
+          export OMP_NUM_THREADS=1
+          i=0
+          while IFS='|' read -r name edit; do
+            i=$((i + 1))
+            one "$i" "$name" "$edit" > "result$i" &
+            if [ $((i % 4)) = 0 ]; then wait; fi
+          done < mutants.txt
+          wait
+          cat result?  result??
+          ! grep -q "SURVIVED\|NO CHANGE\|NO BUILD" result*
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, copy: 1 }
+          - { os: ubuntu-latest, copy: 2 }
+          - { os: ubuntu-latest, copy: 3 }
+          - { os: ubuntu-24.04, copy: 1 }
+          - { os: windows-latest, copy: 1 }
+          - { os: macos-latest, copy: 1 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        if: runner.os == 'Windows'
+      - name: Build (Windows, Visual Studio)
+        if: runner.os == 'Windows'
+        run: cl /nologo /O2 /std:c++17 /EHsc /Fe:tilefish.exe tilefish.cpp
+      - name: Time a pass
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) g++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish; lscpu | grep -E "Model name|L1d|L2|L3"; g++ --version | head -1 ;;
+            macOS) clang++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish; sysctl -n machdep.cpu.brand_string ;;
+            Windows) echo "$PROCESSOR_IDENTIFIER" ;;
+          esac
+          PY=$(command -v python3 || command -v python)
+          "$PY" - <<'EOF'
+          import array, random
+          for tokens, width in (("lines", 256), ("squares", 128)):
+              T, inputs = (59, 885) if tokens == "lines" else (254, 85)
+              F, r = 4 * width, random.Random(1)
+              total = 13 + width * (inputs + T + 19) + 6 * (4 * width * width + 2 * F * width + F + 9 * width)
+              w = array.array("f", [7, 12, 1, 500, 500, 200, 100, 7, 6] + [r.uniform(-0.1, 0.1) for _ in range(total - 9)])
+              with open(tokens + ".nn", "wb") as f:
+                  f.write(f"tilefish-nn v1 tokens={tokens} layers=6 width={width} heads=8 ff=4 lexicon=ENABLE sha256=none\n".encode() + w.tobytes())
+          EOF
+          P="cgp 15/15/5V9/5O9/3JAUNT7/5L9/5T2C6/5E1TROWEL2/8A6/7GROVES2/15/15/15/15/15 AEINRST/ 113/97 0"
+          bench() {
+            for net in lines squares; do
+              for plain in 0 1; do
+                echo "$1 $net: $(TILEFISH_NO_SIMD=$plain "./$2" --quiet --threads 1 --lexicon ENABLE.txt "$P; nn load $net.nn; nn bench 60" | tail -1)"
+              done
+            done
+          }
+          bench "as committed," tilefish
+          if [ "$RUNNER_OS" = Linux ]; then
+            g++ -O3 -std=c++17 -pthread tilefish.cpp -o t3 && bench "-O3," t3
+            for piece in 128 192 384; do
+              sed "s/PIECE = 256/PIECE = $piece/" tilefish.cpp > v.cpp && g++ -O2 -std=c++17 -pthread v.cpp -o v && bench "pieces of $piece," v
+            done
+          fi
