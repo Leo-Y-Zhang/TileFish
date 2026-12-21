@@ -12,9 +12,9 @@ matches: 49.6% and 49.8% (both +/- 0.5), level; registered matches still use MAG
 `get-lexicon` scripts and their Windows CI job are gone; the strength tests fetch the lists
 and MAGPIE's leave values with `tools/research-lexicon.sh`, so registered matches keep their
 conditions. The board's bonus squares have Tilefish's own colours. The default list for new
-visitors is ENABLE. The owner then renamed the repository to TileFish; the site is at
-https://leo-y-zhang.github.io/TileFish/ and every address was changed (PR #57). A lawyer reviews
-any paid or app-store version first.
+visitors is ENABLE. The owner then renamed the repository to TileFish and every address was
+changed (PR #57); since 21 December 2026 the repository is TilefishDev/TileFish and the site is
+at https://tilefishdev.github.io/TileFish/. A lawyer reviews any paid or app-store version first.
 
 **13 October: word lists, trademarks and tournament rules (PRs #54 and #55).** No
 registered experiment ran, and **the default search is unchanged** (checksum `349.2837`).
@@ -150,13 +150,13 @@ at the end of `experiments/README.md`, and sections 9, 10, 12 and 14 now carry t
 
 | Run | What | Outcome |
 |---|---|---|
-| [37208427774](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/37208427774) `tournament-60s-4t` | default (`iters=100000000`) vs Macondo `simming 5`, 60 s, 4 threads, 416 pairs, seed 9300 | 416 of 416 pairs (job 36 re-run): 48.62% (45.79% to 51.44%), +3.2: **level within the interval** (section 9) |
-| [37209468373](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/37209468373) `deep-screen-frozen` | `deep=3,deepplies=4,deepfrac=0.5` vs frozen `v2.2.1`, 20 s, 200 pairs | 51.38%, +5.3: leg met |
-| [37209469683](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/37209469683) `deep-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 50.12% < 52.25%: **section 10's screen fails** |
-| [37219855057](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/37219855057) `infer-screen-frozen` | inference with the game's history vs frozen `v2.2.1`, 20 s, 200 pairs | 49.12%: leg not met |
-| [37219857657](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/37219857657) `infer-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 49.88% < 52.25%: **section 12's screen fails** |
-| [38309759460](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/38309759460) `playout-screen-frozen` | `deep=3,deepplies=40,deepfrac=0.25` vs frozen `v2.2.1`, 20 s, 200 pairs, seed 9600 (12 October) | 47.88%, −1.8: leg not met |
-| [38309764633](https://github.com/Leo-Y-Zhang/ScrabbleEngine/actions/runs/38309764633) `playout-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 54.12% ≥ 52.25%: leg met; **section 14's screen fails** |
+| [37208427774](https://github.com/TilefishDev/TileFish/actions/runs/37208427774) `tournament-60s-4t` | default (`iters=100000000`) vs Macondo `simming 5`, 60 s, 4 threads, 416 pairs, seed 9300 | 416 of 416 pairs (job 36 re-run): 48.62% (45.79% to 51.44%), +3.2: **level within the interval** (section 9) |
+| [37209468373](https://github.com/TilefishDev/TileFish/actions/runs/37209468373) `deep-screen-frozen` | `deep=3,deepplies=4,deepfrac=0.5` vs frozen `v2.2.1`, 20 s, 200 pairs | 51.38%, +5.3: leg met |
+| [37209469683](https://github.com/TilefishDev/TileFish/actions/runs/37209469683) `deep-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 50.12% < 52.25%: **section 10's screen fails** |
+| [37219855057](https://github.com/TilefishDev/TileFish/actions/runs/37219855057) `infer-screen-frozen` | inference with the game's history vs frozen `v2.2.1`, 20 s, 200 pairs | 49.12%: leg not met |
+| [37219857657](https://github.com/TilefishDev/TileFish/actions/runs/37219857657) `infer-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 49.88% < 52.25%: **section 12's screen fails** |
+| [38309759460](https://github.com/TilefishDev/TileFish/actions/runs/38309759460) `playout-screen-frozen` | `deep=3,deepplies=40,deepfrac=0.25` vs frozen `v2.2.1`, 20 s, 200 pairs, seed 9600 (12 October) | 47.88%, −1.8: leg not met |
+| [38309764633](https://github.com/TilefishDev/TileFish/actions/runs/38309764633) `playout-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 54.12% ≥ 52.25%: leg met; **section 14's screen fails** |
 
 ## Exact next steps
 1. Section 13's first proposal, a different evaluation of the finalists, has failed two
