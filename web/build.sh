@@ -20,7 +20,7 @@ em++ $EM -pthread -sEXPORT_NAME=TilefishMT -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMO
   -sPTHREAD_POOL_SIZE='Math.min(8,(typeof navigator!="undefined"&&navigator.hardwareConcurrency)||2)+1'
 # (the engine never starts more search threads at once than worker.js gives it, one per
 # core up to 8, so a pool that size plus one never has to start a worker mid-search)
-cp web/index.html web/style.css web/app.js web/worker.js web/coi-sw.js web/manifest.webmanifest "$OUT/"
+cp web/index.html web/style.css web/app.js web/boot.js web/worker.js web/coi-sw.js web/manifest.webmanifest "$OUT/"
 # The app's icons and manifest, so a browser can install the page as an app.
 mkdir -p "$OUT/icons" && cp web/icons/* "$OUT/icons/"
 # The fonts are served from the site itself, never from a third-party font server.
@@ -47,10 +47,10 @@ for f in ENABLE.kwg ENABLE.klv2 OXENDICT.kwg OXENDICT.klv2 CEL.kwg CEL.klv2 CSW2
 # minutes, so without them a browser could mix files from two releases): CODE changes
 # with the engine or the page, DATA with the files the site serves.
 hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-12; }
-CODE=$(cat tilefish.cpp web/index.html web/style.css web/app.js web/worker.js web/build.sh | hash)
+CODE=$(cat tilefish.cpp web/index.html web/style.css web/app.js web/boot.js web/worker.js web/build.sh | hash)
 DATA=$(cd "$OUT/data" && cat ENABLE.kwg ENABLE.klv2 ENABLE.win OXENDICT.kwg OXENDICT.klv2 OXENDICT.win CEL.kwg CEL.klv2 CEL.win CSW24.klv2 CSW24.win NWL23.klv2 NWL23.win | hash)
-sed -e "s|href=\"style.css\"|href=\"style.css?v=$CODE\"|" -e "s|src=\"app.js\"|src=\"app.js?v=$CODE\"|" web/index.html > "$OUT/index.html"
+sed -e "s|href=\"style.css\"|href=\"style.css?v=$CODE\"|" -e "s|src=\"app.js\"|src=\"app.js?v=$CODE\"|" -e "s|src=\"boot.js\"|src=\"boot.js?v=$CODE\"|" web/index.html > "$OUT/index.html"
 sed -e "s|^const VERSION = \"\";|const VERSION = \"?v=$CODE\&d=$DATA\";|" web/app.js > "$OUT/app.js"
-grep -q "style.css?v=$CODE" "$OUT/index.html" && grep -q "app.js?v=$CODE" "$OUT/index.html" &&
+grep -q "style.css?v=$CODE" "$OUT/index.html" && grep -q "app.js?v=$CODE" "$OUT/index.html" && grep -q "boot.js?v=$CODE" "$OUT/index.html" &&
   grep -q "^const VERSION = \"?v=$CODE&d=$DATA\";" "$OUT/app.js" || { echo "error: could not set the version"; exit 1; }
 echo "built $OUT (version $CODE, data $DATA)"

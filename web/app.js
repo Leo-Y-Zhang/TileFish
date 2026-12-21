@@ -9,6 +9,7 @@ const N = 15;
 const COLS = "ABCDEFGHIJKLMNO";
 const VALUES = { A: 1, B: 3, C: 3, D: 2, E: 1, F: 4, G: 2, H: 4, I: 1, J: 8, K: 5, L: 1, M: 3, N: 1, O: 1, P: 3, Q: 10, R: 1, S: 1, T: 1, U: 1, V: 4, W: 4, X: 8, Y: 4, Z: 10 };
 const LEVEL_TIME = { beginner: 0, easy: 0, casual: 0, strong: 3, champion: 10 };
+const LEVELS = Object.keys(LEVEL_TIME);
 const WEAK = new Set(["beginner", "easy"]);  // levels that choose among the static best moves in the page
 const LEX_NAME = { CSW24: "Collins 2024", NWL23: "NWL 2023", CEL: "Common English", ENABLE: "ENABLE", OXENDICT: "Oxford spelling" };
 const BUNDLED = new Set(["CEL", "ENABLE", "OXENDICT"]);  // free lists that come with the page
@@ -77,18 +78,30 @@ const store = {
   put(k, v) { try { localStorage.setItem("tilefish." + k, JSON.stringify(v)); } catch (e) { /* full or private */ } },
   del(k) { try { localStorage.removeItem("tilefish." + k); } catch (e) { /* */ } },
 };
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// What goes into HTML: text through esc(), numbers through int() (or toFixed on a number),
+// wherever they come from (a file, a link, storage, the engine).
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const int = (x) => { const v = Math.round(+x); return Number.isFinite(v) ? v : 0; };
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const pretty = (t) => t.replace(/\./g, "·");
 const pct = (x) => Math.round(100 * x) + "%";
 
 // ---------- settings ----------
+// As kept in this browser, each one of the values the start card offers (else its default).
+const pick = (k, list, d) => { const v = store.get(k, d); return list.includes(v) ? v : d; };
+// Tilefish's thinking limit per move (Advanced): blank for the level's own, else 0.5 to 60
+// seconds, the range the page offers, wherever the number comes from.
+function thinkSecs(x) {
+  const v = +x;
+  return x == null || x === "" || !Number.isFinite(v) || v <= 0 ? "" : String(Math.min(60, Math.max(0.5, v)));
+}
 const settings = {
-  mode: store.get("mode", "play"), level: store.get("level", "strong"), lexicon: store.get("lexicon", "ENABLE"),
-  clock: store.get("clock", "0"), customMin: store.get("customMin", "20"), first: store.get("first", "first"),
-  overtime: store.get("overtime", "naspa"), think: store.get("think", ""), theme: store.get("theme", "system"),
-  rules: store.get("rules", "checked"), wpen: store.get("wpen", "5"),
-  sound: store.get("sound", "0"), sfx: store.get("sfx", "0"), rate: store.get("rate", "1"),
+  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, "strong"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
+  clock: pick("clock", ["0", "5", "10", "15", "25", "custom"], "0"), customMin: String(Math.max(1, Math.min(120, +store.get("customMin", "20") || 20))),
+  first: pick("first", ["first", "second", "alternate"], "first"), overtime: pick("overtime", ["naspa", "wespa", "flag"], "naspa"),
+  think: thinkSecs(store.get("think", "")), theme: pick("theme", ["system", "light", "dark"], "system"),
+  rules: pick("rules", ["checked", "naspa", "wespa"], "checked"), wpen: pick("wpen", ["5", "10", "0"], "5"),
+  sound: pick("sound", ["0", "1"], "0"), sfx: pick("sfx", ["0", "1"], "0"), rate: pick("rate", ["0", "1"], "1"),
 };
 function applyTheme() {
   if (settings.theme === "system") delete document.documentElement.dataset.theme;
@@ -125,8 +138,13 @@ function startWorker() {
     engineFailed("The engine stopped unexpectedly.");
   };
 }
+// A command for the engine is one command on one line: the engine takes ';' between
+// commands, and ui() reads the last line of an answer as the answer, so text with either
+// (or any other control character) never goes in, whatever built it.
+const ONE_COMMAND = /^[^;\x00-\x1f\x7f]*$/;
 function call(msg, progress) {
   return new Promise((resolve, reject) => {
+    if (msg.run != null && (typeof msg.run !== "string" || !ONE_COMMAND.test(msg.run))) { reject(new Error("not a command the engine takes")); return; }
     const id = nextId++;
     waiting.set(id, { resolve, reject, progress });
     worker.postMessage(Object.assign({ id }, msg));
@@ -216,6 +234,7 @@ async function replay() {
     r = await ui("new " + (G.firstSide === 0 ? "first" : "second") + " " + G.seed);
   }
   if (!r.ok) throw new Error(r.error);
+  // (the record's moves, seed and position were checked when the game came in: cleanGame)
   for (const e of G.record) {
     r = await ui("force " + e.move);
     if (!r.ok) throw new Error("could not replay " + e.move + ": " + r.error);
@@ -237,8 +256,8 @@ const isBotGame = () => G && (G.mode === "play" || G.mode === "practice" || G.mo
 const sideToMove = () => (S ? S.turn : 0);
 function viewSeat(state) {
   if (!G) return 0;
-  if (G.mode === "duo") return state ? state.turn : 0;
-  return G.human;
+  if (G.mode === "duo") return state && state.turn === 1 ? 1 : 0;
+  return G.human === 1 ? 1 : 0;
 }
 const humanTurn = () => S && !S.over && !G.over && reviewAt < 0 && !puzzleDone() && (G.mode === "duo" || S.turn === G.human);
 // Tiles can be set out while Tilefish thinks, as a plan for your next move; they are
@@ -279,7 +298,7 @@ function newGameObject() {
   };
 }
 // ?seed=N replays one deal (tests, and sharing a deal); otherwise every game is new.
-const URL_SEED = /^\d+$/.test(new URLSearchParams(location.search).get("seed") || "") ? +new URLSearchParams(location.search).get("seed") : null;
+const URL_SEED = (() => { const s = new URLSearchParams(location.search).get("seed") || ""; return /^\d{1,15}$/.test(s) ? +s : null; })();
 const newSeed = () => (URL_SEED != null ? URL_SEED : Math.floor(Math.random() * 2 ** 31));
 function clockMinutes() {
   if (settings.clock === "custom") return Math.max(1, Math.min(120, +settings.customMin || 20));
@@ -584,7 +603,7 @@ function renderSide() {
   }
   const mini = $("mini");
   mini.hidden = false;
-  mini.innerHTML = '<span class="y">' + sideScore(cardSide(0)) + '</span><span class="sep">–</span><span class="b">' + sideScore(cardSide(1)) + '</span><span class="mclock" id="mclock"></span>';
+  mini.innerHTML = '<span class="y">' + int(sideScore(cardSide(0))) + '</span><span class="sep">–</span><span class="b">' + int(sideScore(cardSide(1))) + '</span><span class="mclock" id="mclock"></span>';
   $("config").textContent = describe(G) + (G.assisted ? " · assisted" : "") + (G.paused ? " · paused" + (G.pauseNote ? " (" + G.pauseNote + ")" : "") : "");
   $("bag").textContent = S.bag ? S.bag + " in the bag" : "bag empty";
   if (S.win != null && isBotGame() && reviewAt < 0) {
@@ -622,8 +641,8 @@ function renderSide() {
   const counts = {};
   for (const ch of S.unseen) counts[ch] = (counts[ch] || 0) + 1;
   const tr = tracker(counts);
-  $("unseen-notes").innerHTML = '<div class="tr-sum"><span><b>' + tr.vowels + "</b> vowels</span><span><b>" + tr.cons + "</b> consonants</span>" +
-    (tr.blanks ? "<span><b>" + tr.blanks + "</b> blank" + (tr.blanks > 1 ? "s" : "") + "</span>" : "") + "</div>" +
+  $("unseen-notes").innerHTML = '<div class="tr-sum"><span><b>' + int(tr.vowels) + "</b> vowels</span><span><b>" + int(tr.cons) + "</b> consonants</span>" +
+    (tr.blanks ? "<span><b>" + int(tr.blanks) + "</b> blank" + (tr.blanks > 1 ? "s" : "") + "</span>" : "") + "</div>" +
     (tr.notes.length ? '<ul class="tr-notes">' + tr.notes.map((n) => "<li>" + esc(n) + "</li>").join("") + "</ul>" : "") + inferHtml();
   if ($("btn-infer")) $("btn-infer").onclick = estimateRack;
   const un = $("unseen");
@@ -668,10 +687,10 @@ function inferHtml() {
     const r = st.r;
     if (!r.ok) return '<div class="infer dim">' + esc(capital(r.error)) + ".</div>";
     const name = (t) => (t === "?" ? "blank" : t);
-    const list = (ts) => ts.map((t) => "<b>" + name(t.tile) + "</b> " + pct(t.p) + ' <span class="dim">(' + pct(t.base) + ")</span>").join(", ");
+    const list = (ts) => ts.map((t) => "<b>" + esc(name(t.tile)) + "</b> " + pct(t.p) + ' <span class="dim">(' + pct(t.base) + ")</span>").join(", ");
     const up = r.tiles.filter((t) => t.p - t.base >= 0.04).sort((a, b) => b.p - b.base - (a.p - a.base)).slice(0, 4);
     const down = r.tiles.filter((t) => t.base - t.p >= 0.04).sort((a, b) => b.base - b.p - (a.base - a.p)).slice(0, 4);
-    let h = '<div class="infer"><div class="infer-head">' + esc(opp) + " kept " + r.kept + " tile" + (r.kept === 1 ? "" : "s") + " after " + esc(pretty(r.move)) + ".</div>";
+    let h = '<div class="infer"><div class="infer-head">' + esc(opp) + " kept " + int(r.kept) + " tile" + (r.kept === 1 ? "" : "s") + " after " + esc(pretty(r.move)) + ".</div>";
     if (up.length) h += '<div class="infer-row"><span class="dim">Likelier than by chance:</span> ' + list(up) + "</div>";
     if (down.length) h += '<div class="infer-row"><span class="dim">Less likely:</span> ' + list(down) + "</div>";
     if (!up.length && !down.length) h += '<div class="infer-row">Its play says little about the tiles it kept.</div>';
@@ -762,7 +781,7 @@ function statusForTurn() {
   if (G.paused) return setStatus("The clock is paused.");
   if (!humanTurn()) return setStatus("&nbsp;");
   if (exchanging) return setStatus("Pick the tiles to put back in the bag (click them, or type their letters).");
-  const who = G.mode === "duo" ? sideName(S.turn) + " to move." : "Your move.";
+  const who = G.mode === "duo" ? esc(sideName(S.turn)) + " to move." : "Your move.";
   if (!pending.size) return setStatus(who + (G.mode === "puzzle" ? ' <span class="dim">Find the best move.</span>' : lastMoveNote()));
   setStatus(pendingStatus());
 }
@@ -772,8 +791,8 @@ function pendingStatus() {
   const bd = breakdown();
   if (!checked || !mv || checked.text !== mv.text) return bd ? wordChips(bd, null) : "&nbsp;";
   if (checked.words && checked.words.length && bd && (checked.ok || /lexicon/.test(checked.error || ""))) return wordChips(bd, checked);
-  if (checked.ok) return "<b>" + esc(pretty(mv.text)) + "</b> scores " + checked.score + ".";
-  if (tournament() && isPhonyError(checked)) return "<b>" + esc(pretty(mv.text)) + "</b>" + (bd ? " scores " + bd.total : "") + ".";
+  if (checked.ok) return "<b>" + esc(pretty(mv.text)) + "</b> scores " + int(checked.score) + ".";
+  if (tournament() && isPhonyError(checked)) return "<b>" + esc(pretty(mv.text)) + "</b>" + (bd ? " scores " + int(bd.total) : "") + ".";
   return '<span class="bad">' + esc(capital(checked.error)) + "</span>";
 }
 // The words a move forms, each with its points and the bonus squares it uses, worked out
@@ -825,12 +844,12 @@ function wordValidity(bd, chk) {
 function wordChips(bd, chk) {
   const valid = wordValidity(bd, chk);
   const chips = bd.words.map((w, i) => '<span class="wchip' + (valid[i] === false ? " bad" : valid[i] ? " ok" : "") + '" title="' +
-    esc(w.tags.length ? w.tags.join(" ") : "no bonus squares") + '">' + (valid[i] === false ? "✗ " : "") + esc(w.word) + " <b>" + w.score + "</b>" +
-    (w.tags.length ? '<span class="wtags">' + w.tags.join(" ") + "</span>" : "") + "</span>");
+    esc(w.tags.length ? w.tags.join(" ") : "no bonus squares") + '">' + (valid[i] === false ? "✗ " : "") + esc(w.word) + " <b>" + int(w.score) + "</b>" +
+    (w.tags.length ? '<span class="wtags">' + esc(w.tags.join(" ")) + "</span>" : "") + "</span>");
   if (bd.bingo) chips.push('<span class="wchip bingo">Bingo <b>+50</b></span>');
   const total = chk && chk.ok ? chk.score : bd.total;  // (a phony scores what the board says, until challenged)
   const bad = valid.some((v) => v === false);
-  return '<span class="wchips">' + chips.join("") + (bd.words.length > 1 || bd.bingo ? '<span class="wsum">= ' + total + "</span>" : "") + "</span>" +
+  return '<span class="wchips">' + chips.join("") + (bd.words.length > 1 || bd.bingo ? '<span class="wsum">= ' + int(total) + "</span>" : "") + "</span>" +
     (bad ? ' <span class="bad">not in ' + esc(LEX_NAME[G.lexicon] || G.lexicon) + "</span>" : "");
 }
 // Squares of the words the engine rejected, outlined in red on the board.
@@ -854,7 +873,7 @@ function lastMoveNote() {
   const h = S.history[S.history.length - 1];
   if (!h || h.who === "you" && G.mode !== "duo") return "";
   const name = G.mode === "duo" ? sideName(1 - S.turn) : "Tilefish";
-  return ' <span class="dim">' + esc(name) + " " + (h.type === "play" ? "played <b>" + esc(pretty(h.move)) + "</b> for " + h.score
+  return ' <span class="dim">' + esc(name) + " " + (h.type === "play" ? "played <b>" + esc(pretty(h.move)) + "</b> for " + int(h.score)
     : h.type === "exchange" ? "exchanged " + esc(h.move.replace(/^exch\s*/i, "")) + " tiles" : "passed") + ".</span>";
 }
 let toastTimer = 0;
@@ -1113,7 +1132,7 @@ async function challenge(only) {
   // Points a word: with several words, the player picks the ones to challenge.
   if (!only && words.length > 1 && rule !== "double" && rule !== "free") {
     setStatus("Challenge which word? " + words.map((w) => '<button class="wchip pick" data-w="' + esc(w.word) + '">' + esc(w.word) + "</button>").join("") +
-      ' <button class="link" data-w="*">All ' + words.length + '</button> <button class="link" data-w="">Cancel</button>');
+      ' <button class="link" data-w="*">All ' + int(words.length) + '</button> <button class="link" data-w="">Cancel</button>');
     $("status").querySelectorAll("[data-w]").forEach((b) => {
       b.onclick = () => { const w = b.dataset.w; if (!w) return render(); challenge(w === "*" ? "*all" : w); };
     });
@@ -1173,12 +1192,13 @@ function nextTurn() {
   if (S.turn !== G.human) botTurn();
 }
 function botSpec() {
-  let t = G.think ? +G.think : LEVEL_TIME[G.level] * speed();
+  const think = +thinkSecs(G.think);  // (0.5 to 60 s, or 0: the level's own)
+  let t = think || LEVEL_TIME[G.level] * speed();
   if (G.clockMin) {
     const left = (G.clockMin * 60000 - clockUsed()[1 - G.human]) / 1000;
     t = Math.max(0.5, Math.min(t || 1, left / 12));
   }
-  if (G.level === "casual" && !G.think) return "static+";
+  if (G.level === "casual" && !think) return "static+";
   if (WEAK.has(G.level)) return "static+";
   return (G.level === "champion" ? "champion" : "sim") + ":time=" + (+t).toFixed(1);
 }
@@ -1242,7 +1262,7 @@ function handover() {
 }
 $("btn-handover").onclick = async () => {
   $("handover").hidden = true;
-  const r = await ui("seat " + S.turn);
+  const r = await ui("seat " + (S.turn === 1 ? 1 : 0));
   concealed = false;
   rack = [];
   S = null;
@@ -1303,7 +1323,7 @@ function showEnd() {
   setTimeout(() => { if (G !== g || !$("start").hidden) return; $("end").hidden = false; $("btn-review").focus(); }, 500);
 }
 function archive() {
-  const list = store.json("games", []);
+  const list = loadGames();
   list.unshift({ id: G.id, date: G.result.endedAt, title: describe(G), names: [sideName(0), sideName(1)], final: G.result.final, game: snapshotForSave() });
   store.put("games", list.slice(0, 30));
 }
@@ -1365,7 +1385,7 @@ function renderHint() {
   const box = $("hints"), hs = hintState;
   if (!hs) return;
   const h = hs.h;
-  let html = '<div class="panel-head"><span>Hint <span class="dim">' + hs.step + " of 3</span></span><span class=\"dim\">" +
+  let html = '<div class="panel-head"><span>Hint <span class="dim">' + int(hs.step) + " of 3</span></span><span class=\"dim\">" +
     esc(h.exact ? h.method + ", solved" : h.method + ", " + h.seconds + " s") + "</span></div>";
   html += '<div class="hint-steps"><p class="hint-step">' + esc(hintNudge(h)) + "</p>";
   if (hs.step >= 2) html += '<p class="hint-step where">' + esc(hintWhere(h) || "It is not a play on the board.") + "</p>";
@@ -1376,7 +1396,7 @@ function renderHint() {
       const close = top != null && isFinite(m.win) && top - m.win < 0.01 && m !== h.moves[0];
       const wp = isFinite(m.win) ? (close ? "≈ " : "") + pct(m.win) : "";
       html += '<button class="hint-row" data-move="' + esc(m.move) + '" title="Put this move on the board"><span>' + esc(moveLabel(m.move)) + '</span><span class="sc">' +
-        (m.score ? "+" + m.score : "") + '</span><span class="wp">' + wp + '</span><span class="sub">keeps ' + esc(m.leave || "nothing") +
+        (m.score ? "+" + int(m.score) : "") + '</span><span class="wp">' + wp + '</span><span class="sub">keeps ' + esc(m.leave || "nothing") +
         " · value " + (+m.value).toFixed(1) + (m.pruned ? " · dropped early" : "") + "</span></button>";
     }
   }
@@ -1423,7 +1443,7 @@ function showRating(k) {
   const cls = classify(v), info = CLASS_INFO[cls];
   let why = "";
   if (v.same) why = cls === "best" ? "Tilefish's choice too." : info.tip;
-  else why = "Best was <b>" + esc(moveLabel(v.best)) + "</b>" + (v.bestScore ? " (+" + v.bestScore + ")" : "") +
+  else why = "Best was <b>" + esc(moveLabel(v.best)) + "</b>" + (v.bestScore ? " (+" + int(v.bestScore) + ")" : "") +
     (v.exact ? "." : ": " + pp(Math.max(0, v.bestWin - playedWin(v))) + " more winning chance.");
   box.className = "panel rating " + cls;
   box.innerHTML = '<div class="rating-row">' + badge(cls, "lg") + '<div class="rating-text"><div><b>' + esc(moveLabel(v.played)) + "</b> is " + info.say +
@@ -1540,6 +1560,7 @@ const ICON = {
   check: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.6l3 3L12.8 4.8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 function badge(cls, extra) {
+  if (!Object.prototype.hasOwnProperty.call(CLASS_INFO, cls)) return "";
   const info = CLASS_INFO[cls];
   return '<span class="cls ' + cls + (extra ? " " + extra : "") + '" role="img" title="' + info.name + '" aria-label="' + info.name + '">' + (ICON[info.sym] || esc(info.sym)) + "</span>";
 }
@@ -1637,7 +1658,8 @@ const moverOf = (k) => (S.history[k].who === "you" ? S.seat : 1 - S.seat);
 const verdictAt = (k) => (G && G.verdicts ? G.verdicts[k] : null);
 const shownVerdict = () => (reviewAt > 0 ? verdictAt(reviewAt - 1) : null);
 function judgedSides() { return G.over || G.mode === "review" || G.mode === "duo" ? [0, 1] : [G.human]; }
-function reviewSecs() { return +store.get("reviewSecs", "1") || 1; }
+// The review's depth (Quick, Standard or Deep: 0.3 to 3 s a move), however it was kept.
+function reviewSecs() { return Math.min(3, Math.max(0.3, +store.get("reviewSecs", "1") || 1)); }
 
 async function reviewBoards() {
   const key = G.id + ":" + S.history.length + ":" + (G.gcg ? G.gcg.length : 0);
@@ -1704,7 +1726,7 @@ function reviewStatus() {
   const h = S.history[reviewAt - 1];
   const v = verdictAt(reviewAt - 1), cls = classify(v);
   const text = h.type === "play" ? pretty(h.move) : historyLabel(h, reviewAt - 1);
-  let s = (cls ? badge(cls, "sm") + " " : "") + "<b>" + esc(sideName(moverOf(reviewAt - 1))) + "</b>: " + esc(text) + (h.type === "play" ? ", +" + h.score : "");
+  let s = (cls ? badge(cls, "sm") + " " : "") + "<b>" + esc(sideName(moverOf(reviewAt - 1))) + "</b>: " + esc(text) + (h.type === "play" ? ", +" + int(h.score) : "");
   if (preview) s += ' <span class="dim">· showing ' + esc(moveLabel(preview.move)) + " instead</span>";
   return s;
 }
@@ -1806,7 +1828,7 @@ function winSeries() {
   if (R && G.over) pts[n] = R.winner < 0 ? 0.5 : R.winner === A ? 1 : 0;
   else if (S.over) { const a = sideScore(A), b = sideScore(1 - A); pts[n] = a > b ? 1 : a < b ? 0 : 0.5; }
   if (pts[0] == null && ks.length) pts[0] = 0.5;
-  return pts.map((p) => (p == null ? null : Math.max(0, Math.min(1, p))));
+  return pts.map((p) => (p == null || !Number.isFinite(p) ? null : Math.max(0, Math.min(1, p))));
 }
 function seriesAt(pts, k) {
   for (let i = k; i >= 0; i--) if (pts[i] != null) return pts[i];
@@ -1841,7 +1863,7 @@ function graphSvg(pts) {
     if (!cls || !KEY_CLASSES.has(cls)) continue;
     const p = seriesAt(pts, k + 1);
     if (p == null) continue;
-    svg += '<circle class="wg-dot" style="fill:var(--c-' + cls + ')" cx="' + x(k + 1).toFixed(1) + '" cy="' + y(p).toFixed(1) + '" r="3.6"><title>' +
+    svg += '<circle class="wg-dot ' + cls + '" cx="' + x(k + 1).toFixed(1) + '" cy="' + y(p).toFixed(1) + '" r="3.6"><title>' +
       esc(k + 1 + ". " + sideName(moverOf(k)) + ": " + historyLabel(S.history[k], k) + " (" + CLASS_INFO[cls].name + ")") + "</title></circle>";
   }
   return svg + "</svg>";
@@ -1865,8 +1887,8 @@ function renderReviewPanel() {
   else if (k >= 0 && judged) html += '<div class="coach pending">This move was not judged' + (judgedSides().includes(moverOf(k)) ? "." : " (only your own moves are judged until the game is over).") + "</div>";
   // the analysis
   if (analysing) {
-    html += '<div class="rv-progress"><div class="loading-bar"><div class="loading-fill" style="width:' + (100 * analysing.done / Math.max(1, analysing.total)).toFixed(1) +
-      '%"></div></div><div class="rv-progress-row"><span>Analysing move ' + Math.min(analysing.done + 1, analysing.total) + " of " + analysing.total + '</span><button class="link strong" id="rv-stop">Stop</button></div></div>';
+    html += '<div class="rv-progress"><div class="loading-bar"><div class="loading-fill" id="rv-fill"></div></div><div class="rv-progress-row"><span>Analysing move ' +
+      int(Math.min(analysing.done + 1, analysing.total)) + " of " + int(analysing.total) + '</span><button class="link strong" id="rv-stop">Stop</button></div></div>';
   } else if (!judged && G.noVerdict && Object.keys(G.noVerdict).length) {
     const why = Object.values(G.noVerdict);
     html += '<p class="rv-intro">No move could be judged: ' + (why.every((w) => /rack/.test(w)) ? "the record does not give the racks the moves were played from" : esc(why[0])) + ".</p>";
@@ -1883,6 +1905,8 @@ function renderReviewPanel() {
   }
   html += "</div>";
   box.innerHTML = html;
+  // (set here, not in a style attribute, which the page's Content-Security-Policy refuses)
+  if (analysing) $("rv-fill").style.width = (100 * analysing.done / Math.max(1, analysing.total)).toFixed(1) + "%";
   $("rv-close").onclick = leaveReview;
   if ($("rv-stop")) $("rv-stop").onclick = stopAnalysis;
   if ($("rv-go")) $("rv-go").onclick = () => analyseGame(reviewSecs());
@@ -1900,12 +1924,12 @@ function renderReviewPanel() {
 const possessive = (side) => (sideName(side) === "You" ? "Your" : sideName(side) + "'s");
 function coachHtml(v, k, opts) {
   const cls = classify(v), info = CLASS_INFO[cls], side = moverOf(k);
-  const lines = [];
-  const bs = v.bestScore || 0, ps = v.playedScore || 0;
-  const lb = leaveOf(v.rack, v.best), lp = leaveOf(v.rack, v.played);
+  const lines = [];  // (HTML: every value in them goes through esc() or int())
+  const bs = int(v.bestScore), ps = int(v.playedScore);
+  const lb = esc(leaveOf(v.rack, v.best)), lp = esc(leaveOf(v.rack, v.played));
   const keeps = (a, b) => "keeps " + (a || "nothing") + " instead of " + (b || "nothing");
   if (cls === "brilliant") {
-    lines.push("It scores " + (v.top.score - ps) + " less than " + esc(moveLabel(v.top.move)) + " (+" + v.top.score + ") but keeps a better game: " +
+    lines.push("It scores " + int(v.top.score - ps) + " less than " + esc(moveLabel(v.top.move)) + " (+" + int(v.top.score) + ") but keeps a better game: " +
       (v.exact ? sgn(v.playedValue - v.top.value) + " points by the end." : pp(playedWin(v) - v.top.win) + " more winning chance."));
   } else if (cls === "great") {
     lines.push("The only strong move here: the next best gives up " + (v.exact ? "the result." : pp(v.bestWin - runnerUp(v)) + " winning chance."));
@@ -1934,7 +1958,7 @@ function coachHtml(v, k, opts) {
       (+v.valueLoss >= 0.5 ? " (" + (+v.valueLoss).toFixed(1) + " points of value)" : "") + ".";
   }
   let html = '<div class="coach ' + cls + '"><div class="coach-head">' + badge(cls, "lg") + "<div><b>" + esc(moveLabel(v.played)) + "</b> is " + info.say +
-    '<div class="coach-sub">' + (opts && opts.explore ? "your try" : esc(sideName(side)) + " · move " + (k + 1) + " · rack " + esc(v.rack.replace(/\?/g, "·"))) + "</div></div></div>";
+    '<div class="coach-sub">' + (opts && opts.explore ? "your try" : esc(sideName(side)) + " · move " + int(k + 1) + " · rack " + esc(v.rack.replace(/\?/g, "·"))) + "</div></div></div>";
   html += '<p class="coach-text">' + lines.join(" ") + '</p><p class="coach-chance">' + esc(chance) + "</p>";
   if (v.exact && v.line && v.line.length) {
     html += '<p class="coach-line"><span class="lbl">Best play to the end:</span> ' + lineHtml(v.line, side) + "</p>";
@@ -1950,7 +1974,7 @@ function coachHtml(v, k, opts) {
     const acls = a.move === v.best ? "best" : played ? cls : STEP_CLASSES[v.exact ? (a.win < v.bestWin ? 4 : stepOf(Math.max(0, bestValue - a.value), POINT_STEPS)) : stepOf(Math.max(0, v.bestWin - a.win), WIN_STEPS)];
     const on = preview && preview.move === a.move;
     html += '<li class="' + (played ? "played" : "") + (extra ? " extra" : "") + (on ? " on" : "") + '"><button data-alt="' + esc(a.move) + '" title="Show this move on the board">' + badge(acls, "sm") +
-      '<span class="mv">' + esc(moveLabel(a.move)) + "</span>" + '<span class="sc">' + (a.score ? "+" + a.score : "") + "</span>" +
+      '<span class="mv">' + esc(moveLabel(a.move)) + "</span>" + '<span class="sc">' + (a.score ? "+" + int(a.score) : "") + "</span>" +
       '<span class="wp">' + (v.exact ? sgn(a.value) : num(a.win) != null ? pct(a.win) : "") + "</span>" +
       '<span class="sub">' + (played ? "played · " : "") + "keeps " + esc(leaveOf(v.rack, a.move).replace(/\?/g, "·") || "nothing") + "</span></button></li>";
   }
@@ -2035,7 +2059,7 @@ async function judgeTry() {
 function exploreHtml() {
   const ex = exploring, v = verdictAt(ex.k);
   let html = '<div class="coach explore"><div class="coach-head"><span class="explore-ico" aria-hidden="true">✎</span><div><b>Try a move</b>' +
-    '<div class="coach-sub">' + esc(sideName(moverOf(ex.k))) + "'s position before move " + (ex.k + 1) + " · rack " + esc(v.rack.replace(/\?/g, "·")) + "</div></div></div>";
+    '<div class="coach-sub">' + esc(sideName(moverOf(ex.k))) + "'s position before move " + int(ex.k + 1) + " · rack " + esc(v.rack.replace(/\?/g, "·")) + "</div></div></div>";
   if (ex.judging) html += '<p class="coach-text">Judging…</p>';
   else if (!ex.result) html += '<p class="coach-text">Set out tiles from the rack below, then press <b>Judge</b> (or Enter). Played in the game: <b>' + esc(moveLabel(v.played)) + "</b> (" + CLASS_INFO[classify(v)].name.toLowerCase() + ").</p>";
   html += '<div class="coach-acts"><button class="ctl" id="ex-back">Back to the review</button></div></div>';
@@ -2096,8 +2120,8 @@ function summaryHtml() {
   let html = '<div class="acc-row">';
   for (const s of stats) {
     html += '<div class="acc ' + (s.side === cardSide(0) ? "a" : "b") + '"><span class="who">' + esc(sideName(s.side)) + '</span><span class="acc-n">' +
-      (s.acc == null ? "–" : s.acc.toFixed(1)) + '</span><span class="acc-sub">accuracy · ' + s.bingos + " bingo" + (s.bingos === 1 ? "" : "s") + " · " +
-      s.avg.toFixed(1) + " a move" + (s.value != null ? " · " + s.value.toFixed(1) + " value lost a move" : "") + "</span></div>";
+      (s.acc == null ? "–" : (+s.acc).toFixed(1)) + '</span><span class="acc-sub">accuracy · ' + int(s.bingos) + " bingo" + (s.bingos === 1 ? "" : "s") + " · " +
+      (+s.avg).toFixed(1) + " a move" + (s.value != null ? " · " + (+s.value).toFixed(1) + " value lost a move" : "") + "</span></div>";
   }
   html += "</div>";
   html += '<details class="classes" id="rv-classes"' + (classesOpen ? " open" : "") + '><summary>Move classes</summary><table class="cls-table"><thead><tr>' +
@@ -2106,7 +2130,7 @@ function summaryHtml() {
     html += '<tr title="' + esc(CLASS_INFO[c].tip) + '">';
     stats.forEach((s, i) => {
       const n = s.counts[c] || 0;
-      const cell = '<td class="cnt ' + (i ? "r" : "l") + '">' + (n ? '<button class="link" data-jump="' + c + '" data-side="' + s.side + '" title="Show ' + esc(possessive(s.side)) + " " + esc(CLASS_INFO[c].name.toLowerCase()) + ' moves">' + n + "</button>" : '<span class="zero">0</span>') + "</td>";
+      const cell = '<td class="cnt ' + (i ? "r" : "l") + '">' + (n ? '<button class="link" data-jump="' + c + '" data-side="' + int(s.side) + '" title="Show ' + esc(possessive(s.side)) + " " + esc(CLASS_INFO[c].name.toLowerCase()) + ' moves">' + int(n) + "</button>" : '<span class="zero">0</span>') + "</td>";
       if (i === 0) html += cell + '<td class="cname">' + badge(c, "sm") + " " + CLASS_INFO[c].name + "</td>";
       else html += cell;
     });
@@ -2153,7 +2177,7 @@ async function stopAnalysis() {
   if (at >= 0) enterReview(at); else render();
 }
 function archiveUpdate() {
-  const list = store.json("games", []);
+  const list = loadGames();
   const i = list.findIndex((g) => g.id === G.id);
   if (i >= 0) { list[i].game = snapshotForSave(); store.put("games", list); }
 }
@@ -2207,7 +2231,7 @@ const egDaySeed = (key) => 9000000 + Math.round(Date.parse(key + "T00:00:00Z") /
 // The log keeps a day's move puzzle under its date and its endgame under "eg:" and the date.
 const dailyKey = (day, kind) => (kind === "endgame" ? "eg:" + day : day);
 const SOLVED = new Set(["brilliant", "great", "best", "excellent"]);
-function puzzleLog() { return store.json("puzzles", {}); }
+function puzzleLog() { return cleanPuzzleLog(store.json("puzzles", {})); }
 function puzzleStreak(kind) {
   const log = puzzleLog();
   const solved = (d) => { const e = log[dailyKey(dayKey(d), kind)]; return e && e.solved && !e.late; };  // an earlier day's puzzle solved later does not count
@@ -2258,12 +2282,19 @@ async function findPuzzle(base) {
 // those values alone.  Once chosen it is kept on the device (DAILY_EG_VERSION names the
 // rule, so a puzzle chosen by an older one is not mixed with a newer one's).
 const DAILY_EG_TILES = 10, DAILY_EG_NODES = 100000, DAILY_EG_VERSION = 1;
+// A day's endgame as kept here (its seed, the moves to its position, the solver's answer),
+// checked as a game file is: anything else is chosen again.
 function savedDailyEndgame(lex, day) {
-  const e = store.json("dailyEndgames", {})[DAILY_EG_VERSION + " " + lex + " " + day];
-  return e && e.seed != null && Array.isArray(e.moves) && e.hint && Array.isArray(e.hint.moves) && e.hint.moves.length ? e : null;
+  const all = store.json("dailyEndgames", {});
+  const e = isObj(all) ? all[DAILY_EG_VERSION + " " + lex + " " + day] : null;
+  if (!isObj(e) || !Number.isSafeInteger(e.seed) || e.seed < 0 || (e.turn !== 0 && e.turn !== 1) || !Array.isArray(e.moves) || e.moves.length > MAX_MOVES ||
+    !e.moves.every((m) => typeof m === "string" && MOVE_RE.test(m)) || !isObj(e.hint) || !Array.isArray(e.hint.moves)) return null;
+  const moves = e.hint.moves.slice(0, 5).map(cleanAlt), line = e.hint.line;
+  if (!moves.length || moves.includes(null) || (line != null && !shownLine(line))) return null;
+  return { seed: e.seed, turn: e.turn, moves: e.moves.slice(), hint: { exact: e.hint.exact === true, line: line == null ? undefined : line.slice(), moves } };
 }
 function saveDailyEndgame(lex, day, pz) {
-  const all = store.json("dailyEndgames", {}), old = dayKey(new Date(Date.now() - 40 * 86400000));
+  const kept = store.json("dailyEndgames", {}), all = isObj(kept) ? kept : {}, old = dayKey(new Date(Date.now() - 40 * 86400000));
   for (const k of Object.keys(all)) if (!k.startsWith(DAILY_EG_VERSION + " ") || k.split(" ").pop() < old) delete all[k];
   all[DAILY_EG_VERSION + " " + lex + " " + day] = { seed: pz.seed, turn: pz.turn, moves: pz.moves,
     hint: { exact: pz.hint.exact, line: pz.hint.line, moves: pz.hint.moves.slice(0, 5).map((m) => ({ move: m.move, score: m.score, value: m.value, win: m.win })) } };
@@ -2318,7 +2349,7 @@ function puzzleName(daily, kind) {
   return daily ? (kind === "endgame" ? "Daily endgame" : "Daily puzzle") : kind === "endgame" ? "Endgame puzzle" : "Puzzle";
 }
 async function openPuzzle(daily, kind, day) {
-  kind = kind || (daily ? "move" : store.get("puzzleKind", "move"));
+  kind = kind || (daily ? "move" : pick("puzzleKind", ["move", "endgame"], "move"));
   if (!daily) store.set("puzzleKind", kind);
   const lex = settings.lexicon, key = daily ? day || dayKey(new Date()) : null;
   const base = daily ? (kind === "endgame" ? egDaySeed(key) : daySeed(key)) : 1000 + Math.floor(Math.random() * 2 ** 29) * 8;
@@ -2438,13 +2469,13 @@ function renderPuzzle() {
   const eg = pz.kind === "endgame";
   const streak = puzzleStreak(pz.kind);
   const opp = S && S.bag === 0 ? S.unseen.split("").sort().join("") : "";
-  let html = '<div class="panel-head"><span>' + puzzleName(!!pz.daily, pz.kind) + (pz.daily ? " · " + new Date(pz.daily + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "long" }) : "") +
-    "</span>" + (streak ? '<span class="streak" title="' + (eg ? "Daily endgames" : "Daily puzzles") + ' solved in a row">' + streak + " day streak</span>" : "") + "</div><div class=\"puzzle-body\">";
+  let html = '<div class="panel-head"><span>' + puzzleName(!!pz.daily, pz.kind) + (pz.daily ? " · " + esc(new Date(pz.daily + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "long" })) : "") +
+    "</span>" + (streak ? '<span class="streak" title="' + (eg ? "Daily endgames" : "Daily puzzles") + ' solved in a row">' + int(streak) + " day streak</span>" : "") + "</div><div class=\"puzzle-body\">";
   // the line a move ends with, in an endgame: points ahead by the end from here
   const ends = (v) => (num(v.playedValue) != null ? sgn(v.playedValue) : "");
   if (pz.solved) {
     const v = pz.last, cls = classify(v);
-    html += '<div class="pz-result ok">' + badge(cls, "lg") + "<div><b>Solved" + (pz.tries > 1 ? " in " + pz.tries + " tries" : " first time") + ".</b> " +
+    html += '<div class="pz-result ok">' + badge(cls, "lg") + "<div><b>Solved" + (pz.tries > 1 ? " in " + int(pz.tries) + " tries" : " first time") + ".</b> " +
       esc(moveLabel(v.played)) + (eg && v.exact ? " is the best play: " + ends(v) + " by the end of the game, with both sides at their best." :
         " is " + CLASS_INFO[cls].say + (v.same ? ": Tilefish's choice too." : ", within 1% of " + esc(moveLabel(v.best)) + ".")) + "</div></div>";
   } else if (pz.revealed) {
@@ -2466,13 +2497,13 @@ function renderPuzzle() {
             (v.bestScore || 0) > (v.playedScore || 0) ? "The best move scores more." : "Think about what you keep.") + "</div></div>";
       }
     }
-    html += '<div class="pz-tries">' + [0, 1, 2].map((i) => '<span class="' + (i < pz.tries ? "used" : "") + '"></span>').join("") + "<em>" + (3 - pz.tries) + " tr" + (3 - pz.tries === 1 ? "y" : "ies") + " left</em></div>";
+    html += '<div class="pz-tries">' + [0, 1, 2].map((i) => '<span class="' + (i < pz.tries ? "used" : "") + '"></span>').join("") + "<em>" + int(3 - pz.tries) + " tr" + (3 - pz.tries === 1 ? "y" : "ies") + " left</em></div>";
   }
   if ((pz.solved || pz.revealed) && pz.alts.length) {
     const top = pz.alts[0];
     html += '<ol class="alts2 pz-alts">' + pz.alts.slice(0, 4).map((a, i) => '<li><button data-pzmove="' + esc(a.move) + '">' +
       badge(i ? STEP_CLASSES[eg ? stepOf(Math.max(0, top.value - a.value), POINT_STEPS) : stepOf(Math.max(0, top.win - a.win), WIN_STEPS)] : "best", "sm") +
-      '<span class="mv">' + esc(moveLabel(a.move)) + '</span><span class="sc">' + (a.score ? "+" + a.score : "") + '</span><span class="wp">' +
+      '<span class="mv">' + esc(moveLabel(a.move)) + '</span><span class="sc">' + (a.score ? "+" + int(a.score) : "") + '</span><span class="wp">' +
       (eg ? sgn(a.value) : isFinite(a.win) ? pct(a.win) : "") + "</span></button></li>").join("") + "</ol>";
     const best = pz.last && pz.last.exact && pz.last.line && pz.last.line.length ? pz.last.line : pz.line;
     if (eg && best && best.length) html += '<p class="coach-line"><span class="lbl">Best play to the end:</span> ' + lineHtml(best, G.human) + "</p>";
@@ -2487,8 +2518,8 @@ function renderPuzzle() {
     for (let i = 1; i <= 14; i++) { const d = new Date(); d.setDate(d.getDate() - i); days.push(d); }
     html += '<details class="pz-past"' + (pastOpen ? " open" : "") + '><summary>' + (eg ? "Earlier daily endgames" : "Earlier daily puzzles") + '</summary><div class="pz-days">' + days.map((d) => {
       const k = dayKey(d), e = log[dailyKey(k, pz.kind)], mark = e ? (e.solved ? "✓" : e.revealed ? "✗" : "·") : "";
-      return '<button data-day="' + k + '" class="' + (k === pz.daily ? "on " : "") + (e && e.solved ? "ok" : e && e.revealed ? "no" : "") + '" title="' +
-        esc(d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })) + '">' + d.getDate() + '<span>' + mark + "</span></button>";
+      return '<button data-day="' + esc(k) + '" class="' + (k === pz.daily ? "on " : "") + (e && e.solved ? "ok" : e && e.revealed ? "no" : "") + '" title="' +
+        esc(d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" })) + '">' + int(d.getDate()) + '<span>' + mark + "</span></button>";
     }).join("") + "</div></details>";
   }
   html += '<div class="pz-kind"><span class="dim">' + (pz.daily ? "Daily:" : "Puzzles:") + '</span><div class="seg" role="radiogroup" aria-label="Kind of puzzle">' +
@@ -2523,7 +2554,7 @@ function recordStats() {
   const me = G.human, R = G.result;
   const mine = S.history.filter((h) => (h.who === "you" ? S.seat : 1 - S.seat) === me);
   const top = mine.reduce((a, h) => (h.type === "play" && (!a || h.score > a.score) ? h : a), null);
-  const list = store.json("stats", []);
+  const list = loadStats();
   list.push({ id: G.id, d: R.endedAt, mode: G.mode, level: G.level, lex: G.lexicon, me: R.final[me], opp: R.final[1 - me],
     r: R.winner < 0 ? 0.5 : R.winner === me ? 1 : 0, bingos: mine.filter((h) => h.tiles === 7).length, n: mine.length,
     best: top ? { move: top.move, score: top.score } : null, acc: null, assisted: !!G.assisted });
@@ -2533,20 +2564,20 @@ function statsAccuracy() {
   if (!G || (G.mode !== "play" && G.mode !== "practice")) return;
   const vs = S.history.map((h, k) => k).filter((k) => moverOf(k) === G.human).map(verdictAt).filter(Boolean);
   if (!vs.length) return;
-  const list = store.json("stats", []), e = list.find((x) => x.id === G.id);
+  const list = loadStats(), e = list.find((x) => x.id === G.id);
   if (!e) return;
   e.acc = vs.reduce((a, v) => a + accuracyOf(v), 0) / vs.length;
   store.put("stats", list);
 }
 function renderStats() {
-  const list = store.json("stats", []), box = $("stats-view");
+  const list = loadStats(), box = $("stats-view");
   const log = puzzleLog(), pz = Object.values(log);
   if (!list.length && !pz.length) { box.innerHTML = '<p class="dim">Finish a game against Tilefish, or solve a puzzle, and your stats appear here.</p>'; return; }
   const n = list.length, wins = list.reduce((a, g) => a + g.r, 0);
   const avg = (f) => (n ? list.reduce((a, g) => a + f(g), 0) / n : 0);
-  const tile = (v, l) => '<div class="stat"><span class="stat-n">' + v + '</span><span class="stat-l">' + l + "</span></div>";
-  let html = '<div class="stat-row">' + tile(n, "games") + tile(n ? Math.round((100 * wins) / n) + "%" : "–", "won") + tile(n ? Math.round(avg((g) => g.me)) : "–", "average score") +
-    tile(n ? avg((g) => g.bingos).toFixed(1) : "–", "bingos a game") + "</div>";
+  const tile = (v, l) => '<div class="stat"><span class="stat-n">' + esc(v) + '</span><span class="stat-l">' + l + "</span></div>";
+  let html = '<div class="stat-row">' + tile(n, "games") + tile(n ? int((100 * wins) / n) + "%" : "–", "won") + tile(n ? int(avg((g) => g.me)) : "–", "average score") +
+    tile(n ? (+avg((g) => g.bingos)).toFixed(1) : "–", "bingos a game") + "</div>";
   const levels = ["beginner", "easy", "casual", "strong", "champion"].filter((l) => list.some((g) => g.level === l));
   if (levels.length) {
     html += '<table class="stat-table"><thead><tr><th>Against</th><th>Won</th><th>Lost</th><th>Drawn</th><th>Average</th></tr></thead><tbody>';
@@ -2563,10 +2594,10 @@ function renderStats() {
     const pts = acc.map((g, i) => xs(i).toFixed(1) + "," + ys(Math.max(40, g.acc)).toFixed(1)).join(" ");
     html += '<div class="stat-acc"><div class="stat-acc-head"><span>Accuracy, last ' + acc.length + ' reviewed games</span><b>' + (acc.reduce((a, g) => a + g.acc, 0) / acc.length).toFixed(1) +
       '</b></div><svg viewBox="0 0 ' + W + " " + H + '" class="spark" role="img" aria-label="Accuracy over recent games"><polyline points="' + pts + '"/>' +
-      acc.map((g, i) => '<circle cx="' + xs(i).toFixed(1) + '" cy="' + ys(Math.max(40, g.acc)).toFixed(1) + '" r="2.6"><title>' + g.acc.toFixed(1) + "</title></circle>").join("") + "</svg></div>";
+      acc.map((g, i) => '<circle cx="' + xs(i).toFixed(1) + '" cy="' + ys(Math.max(40, g.acc)).toFixed(1) + '" r="2.6"><title>' + (+g.acc).toFixed(1) + "</title></circle>").join("") + "</svg></div>";
   }
   const bestGame = list.reduce((a, g) => (!a || g.me > a.me ? g : a), null), bestMove = list.reduce((a, g) => (g.best && (!a || g.best.score > a.score) ? g.best : a), null);
-  if (bestGame) html += '<p class="stat-line">Highest score <b>' + bestGame.me + "</b>" + (bestMove ? " · best move <b>" + esc(pretty(bestMove.move)) + "</b> for " + bestMove.score : "") + "</p>";
+  if (bestGame) html += '<p class="stat-line">Highest score <b>' + int(bestGame.me) + "</b>" + (bestMove ? " · best move <b>" + esc(pretty(bestMove.move)) + "</b> for " + int(bestMove.score) : "") + "</p>";
   if (pz.length) {
     const solved = pz.filter((e) => e.solved).length;
     const egs = pz.filter((e) => e.kind === "endgame");
@@ -2663,12 +2694,13 @@ async function unpackGame(text) {
   if (text[0] === "z") bytes = await readCapped(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")));
   else if (text[0] !== "j" || bytes.length > LINK_MAX) throw new Error("not a game link");
   const p = JSON.parse(new TextDecoder().decode(bytes));
-  if (!p || p.v !== 1 || !LEX_NAME[p.l]) throw new Error("not a game link");
+  if (!isObj(p) || p.v !== 1 || !isLex(p.l)) throw new Error("not a game link");
   const g = { id: Date.now().toString(36), version: 1, mode: "review", from: ["play", "practice", "duo", "review"].includes(p.m) ? p.m : "review",
     lexicon: p.l, level: "strong", clockMin: 0, overtime: "naspa", think: "", seed: 0, firstSide: 0, human: p.h === 1 ? 1 : 0, record: [],
     used: [0, 0], running: -1, since: 0, paused: false, pauseNote: "", assisted: false, over: true, result: null,
     startedAt: new Date().toISOString(), verdicts: {}, shared: true };
   if (typeof p.g === "string") {
+    if (!gcgOk(p.g)) throw new Error("not a game link");  // (far too many moves: the engine reads the record again for each)
     g.gcg = p.g;
     g.from = "review";
   } else {
@@ -2712,6 +2744,180 @@ async function openLink() {
   clear();
 }
 window.addEventListener("hashchange", openLink);
+
+// ---------- data from outside the page ----------
+// A game file, a backup, a game link and this browser's own storage (which a backup fills,
+// and an older version of the page may have filled) are checked field by field before use.
+// What the page itself writes passes.  Anything else is set back to its default, left out
+// (a verdict, a list entry, a stored game) or refused (a file or link that holds no game), so
+// it can neither stop the page nor reach the engine as more than the move or position it
+// claims to be: moves must have the forms the engine writes.
+const MAX_MOVES = 300;                // moves in a record from a file, a backup or a link (a real game has under 100)
+const FILE_MAX = 4 * 1024 * 1024;     // bytes: a game file
+const BACKUP_MAX = 32 * 1024 * 1024;  // bytes: a backup
+const CLOCK_MAX = 1e9;                // ms on a clock
+const SHOWN_RE = /^(pass|exch [A-Z?]{1,7}|(\d{1,2}[A-O]|[A-O]\d{1,2}) [A-Za-z()]{1,30})$/;  // a move as the engine shows it
+const RACK_RE = /^[A-Z?]{0,7}$/;
+const ID_RE = /^[0-9a-z]{1,16}$/;
+const isObj = (x) => !!x && typeof x === "object" && !Array.isArray(x);
+const isLex = (x) => typeof x === "string" && Object.prototype.hasOwnProperty.call(LEX_NAME, x);
+const oneOf = (x, list, d) => (list.includes(x) ? x : d);
+const numIn = (x, lo, hi) => typeof x === "number" && x >= lo && x <= hi;  // (never NaN or infinite)
+const intIn = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
+const optNum = (x, lo, hi) => x == null || numIn(x, lo, hi);
+const isText = (x, max) => typeof x === "string" && x.length <= max && !/[\x00-\x1f\x7f]/.test(x);
+const shown = (x) => typeof x === "string" && SHOWN_RE.test(x);
+const shownLine = (x) => Array.isArray(x) && x.length <= 60 && x.every(shown);
+const dateStr = (x) => (isText(x, 40) && !isNaN(Date.parse(x)) ? x : "");
+const pair = (x, lo, hi) => (Array.isArray(x) && x.length === 2 && numIn(x[0], lo, hi) && numIn(x[1], lo, hi) ? [x[0], x[1]] : null);
+const cleanList = (x, clean, max) => (Array.isArray(x) ? x.slice(0, max).map(clean).filter(Boolean) : []);
+
+// A GCG record the engine may read: the engine reads the whole record again for each move
+// (`ui import`), so the moves are limited as well as the size.  (A move is a line that starts
+// with ">" once the engine has trimmed its white space; this counts at least as many.)
+function gcgOk(text) {
+  return typeof text === "string" && text.length <= LINK_MAX && !text.includes("\0") && (text.match(/^[^\S\n]*>/gm) || []).length <= MAX_MOVES;
+}
+// A position (CGP) as Tilefish and other programs write it: the board's 15 rows, both racks,
+// both scores, then the count of scoreless turns and options such as "lex NAME;".  The
+// engine gets only the first four parts, rebuilt from what was checked; null if not a CGP.
+function cleanCgp(text) {
+  if (typeof text !== "string" || text.length > 2000) return null;
+  const m = text.trim().match(/^(\S+)\s+([A-Za-z?]{0,7}\/[A-Za-z?]{0,7})\s+(-?\d{1,4}\/-?\d{1,4})(?:\s+(\d{1,2}))?(?:\s+[A-Za-z][A-Za-z0-9_]*(?:[ \t][^;\x00-\x1f\x7f]*)?;)*$/);
+  if (!m) return null;
+  const rows = m[1].split("/");
+  if (rows.length !== N) return null;
+  for (const row of rows) {
+    const parts = row.match(/\d+|[A-Za-z]/g) || [];
+    if (parts.join("") !== row || parts.some((p) => /\d/.test(p) && (+p < 1 || +p > N))) return null;
+    if (parts.reduce((a, p) => a + (/\d/.test(p) ? +p : 1), 0) !== N) return null;
+  }
+  return m[1] + " " + m[2] + " " + m[3] + " " + (m[4] || "0");
+}
+// One of the moves a verdict or a hint lists.
+function cleanAlt(a) {
+  if (!isObj(a) || !shown(a.move) || !(a.score == null || intIn(a.score, 0, 2000)) || !optNum(a.win, 0, 1) || !optNum(a.value, -1e5, 1e5)) return null;
+  return { move: a.move, score: a.score || 0, win: a.win == null ? null : a.win, value: a.value == null ? null : a.value };
+}
+// A verdict on a move (`ui review` or `ui judge`) as kept with its game: the fields the page
+// reads, each of the kind the engine writes, or no verdict at all.
+const VERDICT_NUMS = { winLoss: [-1, 1], valueLoss: [-1e5, 1e5], bestWin: [0, 1], playedWin: [0, 1], playedValue: [-1e5, 1e5] };
+function cleanVerdict(v) {
+  if (!isObj(v) || typeof v.rack !== "string" || !RACK_RE.test(v.rack) || !shown(v.played) || !shown(v.best)) return null;
+  const out = { ok: true, rack: v.rack, played: v.played, best: v.best, same: v.same === true, exact: v.exact === true, alts: [] };
+  for (const [k, [lo, hi]] of Object.entries(VERDICT_NUMS)) {
+    if (!optNum(v[k], lo, hi)) return null;
+    out[k] = v[k] == null ? null : v[k];
+  }
+  for (const k of ["bestScore", "playedScore"]) {
+    if (!(v[k] == null || intIn(v[k], 0, 2000))) return null;
+    out[k] = v[k] || 0;
+  }
+  if (v.top != null && !(out.top = cleanAlt(v.top))) return null;
+  if (v.alts != null) {
+    if (!Array.isArray(v.alts) || v.alts.length > 20) return null;
+    out.alts = v.alts.map(cleanAlt);
+    if (out.alts.includes(null)) return null;
+  }
+  for (const k of ["line", "playedLine"]) {
+    if (v[k] == null) continue;
+    if (!shownLine(v[k])) return null;
+    out[k] = v[k].slice();
+  }
+  return out;
+}
+// Verdicts, and notes on moves that could not be judged, keyed by the move's number.
+function cleanVerdicts(x, n) {
+  const out = {};
+  if (isObj(x)) for (const k of Object.keys(x)) { const v = /^\d{1,3}$/.test(k) && +k < n ? cleanVerdict(x[k]) : null; if (v) out[+k] = v; }
+  return out;
+}
+function cleanNotes(x, n) {
+  const out = {};
+  if (isObj(x)) for (const k of Object.keys(x)) if (/^\d{1,3}$/.test(k) && +k < n && isText(x[k], 200)) out[+k] = x[k];
+  return out;
+}
+function cleanResult(r) {
+  const final = isObj(r) ? pair(r.final, -1e4, 1e4) : null;
+  if (!final || ![-1, 0, 1].includes(r.winner)) return null;
+  return { final, winner: r.winner, reason: oneOf(r.reason, ["out", "resign", "time"], "out"), penalties: pair(r.penalties, 0, 1e4) || [0, 0], endedAt: dateStr(r.endedAt) };
+}
+// A game (G) from a file, a backup, a link or storage: the same object with every field
+// checked, or null if it is not a game the page can replay.
+function cleanGame(g) {
+  if (!isObj(g) || g.version !== 1 || !["play", "practice", "duo", "analysis", "review"].includes(g.mode) || !isLex(g.lexicon) ||
+    !Number.isSafeInteger(g.seed) || g.seed < 0 || !Array.isArray(g.record) || g.record.length > MAX_MOVES) return null;
+  const record = [];
+  for (const e of g.record) {
+    if (!isObj(e) || typeof e.move !== "string" || !MOVE_RE.test(e.move) || (e.side !== 0 && e.side !== 1)) return null;
+    const r = { move: e.move, side: e.side, used: pair(e.used, 0, CLOCK_MAX) || [0, 0] };
+    if (e.chal === 1) r.chal = 1;
+    record.push(r);
+  }
+  if (g.gcg != null && !gcgOk(g.gcg)) return null;
+  const cgp = g.cgp == null ? null : cleanCgp(g.cgp);
+  if (g.cgp != null && !cgp) return null;
+  const n = g.gcg != null ? MAX_MOVES : record.length;
+  const out = {
+    id: typeof g.id === "string" && ID_RE.test(g.id) ? g.id : Date.now().toString(36), version: 1, mode: g.mode, lexicon: g.lexicon,
+    level: oneOf(g.level, LEVELS, "strong"), clockMin: numIn(g.clockMin, 0, 120) ? g.clockMin : 0, overtime: oneOf(g.overtime, ["naspa", "wespa", "flag"], "naspa"),
+    think: thinkSecs(g.think), seed: g.seed, firstSide: g.firstSide === 1 ? 1 : 0, human: g.human === 1 ? 1 : 0, record,
+    used: pair(g.used, 0, CLOCK_MAX) || [0, 0], running: g.running === 0 || g.running === 1 ? g.running : -1, since: 0, paused: g.paused === true,
+    pauseNote: oneOf(g.pauseNote, ["restored", "engine restarting"], ""), assisted: g.assisted === true, over: g.over === true,
+    result: cleanResult(g.result), startedAt: dateStr(g.startedAt) || new Date().toISOString(), verdicts: cleanVerdicts(g.verdicts, n),
+  };
+  if (g.rules != null) out.rules = oneOf(g.rules, ["checked", "naspa", "wespa"], "checked");
+  if (g.wpen != null) out.wpen = oneOf(String(g.wpen), ["5", "10", "0"], "5");
+  if (g.challenged != null) out.challenged = intIn(g.challenged, -1, MAX_MOVES) ? g.challenged : -1;
+  if (g.from != null) out.from = oneOf(g.from, ["play", "practice", "duo", "review"], "review");
+  if (g.shared === true) out.shared = true;
+  if (g.gcg != null) out.gcg = g.gcg;
+  if (cgp) out.cgp = cgp;
+  if (g.noVerdict != null) out.noVerdict = cleanNotes(g.noVerdict, n);
+  return out;
+}
+// An entry of the finished games (Games), with its game.
+function cleanArchived(e) {
+  const game = isObj(e) ? cleanGame(e.game) : null;
+  if (!game || !game.over) return null;
+  return { id: game.id, date: dateStr(e.date) || (game.result ? game.result.endedAt : ""), title: isText(e.title, 200) ? e.title : describe(game),
+    names: Array.isArray(e.names) && e.names.length === 2 && e.names.every((s) => isText(s, 40)) ? e.names.slice() : ["Player 1", "Player 2"],
+    final: pair(e.final, -1e4, 1e4) || (game.result ? game.result.final.slice() : [0, 0]), game };
+}
+// A game's result under Stats.
+function cleanStat(e) {
+  if (!isObj(e) || typeof e.id !== "string" || !ID_RE.test(e.id) || !["play", "practice"].includes(e.mode) || !LEVELS.includes(e.level) || !isLex(e.lex) ||
+    !intIn(e.me, -1e4, 1e4) || !intIn(e.opp, -1e4, 1e4) || ![0, 0.5, 1].includes(e.r) || !intIn(e.bingos, 0, 1000) || !intIn(e.n, 0, 1000) ||
+    !optNum(e.acc, 0, 100) || (e.best != null && !(isObj(e.best) && shown(e.best.move) && intIn(e.best.score, 0, 2000)))) return null;
+  return { id: e.id, d: dateStr(e.d), mode: e.mode, level: e.level, lex: e.lex, me: e.me, opp: e.opp, r: e.r, bingos: e.bingos, n: e.n,
+    best: e.best == null ? null : { move: e.best.move, score: e.best.score }, acc: e.acc == null ? null : e.acc, assisted: e.assisted === true };
+}
+// The puzzle results: daily ones under their date (endgames under "eg:" and the date), the
+// others under "free:" and the puzzle's id.
+function cleanPuzzleLog(log) {
+  const out = {};
+  if (!isObj(log)) return out;
+  for (const k of Object.keys(log).slice(0, 5000)) {
+    const e = log[k];
+    if (!/^((eg:)?\d{4}-\d{2}-\d{2}|free:[0-9a-z]{1,16})$/.test(k) || !isObj(e)) continue;
+    out[k] = { solved: e.solved === true, tries: intIn(e.tries, 0, 99) ? e.tries : 0, revealed: e.revealed === true, lex: isLex(e.lex) ? e.lex : "ENABLE",
+      at: dateStr(e.at), kind: e.kind === "endgame" ? "endgame" : "move", late: e.late === true };
+  }
+  return out;
+}
+// What this browser keeps, read back through the same checks.
+const loadGames = () => cleanList(store.json("games", []), cleanArchived, 100);
+const loadStats = () => cleanList(store.json("stats", []), cleanStat, 1000);
+// The unfinished game, if there is one to resume.  One that is not a game is dropped, so a
+// bad copy can never keep the page from starting.
+function loadCurrent() {
+  const raw = store.get("current", null);
+  if (raw == null) return null;
+  let g = null;
+  try { g = cleanGame(JSON.parse(raw)); } catch (e) { g = null; }
+  if (!g || g.over || g.mode === "review") { store.del("current"); return null; }
+  return g;
+}
 
 // ---------- pointer: tap, drag and drop ----------
 let drag = null;
@@ -2804,7 +3010,7 @@ async function tap(from) {
     else if (cursor && !occupied(cursor.sq) && canArrange()) { if (await place(i, cursor.sq)) { advanceCursor(); checkPending(); } }
     else selected = selected === i ? -1 : i;
     render();
-    if (selected >= 0 && canArrange()) setStatus("Now click a square for " + (rack[i].ch === "?" ? "the blank" : rack[i].ch) + ".");
+    if (selected >= 0 && canArrange()) setStatus("Now click a square for " + (rack[i].ch === "?" ? "the blank" : esc(rack[i].ch)) + ".");
     return;
   }
   unplace(from.sq);
@@ -3047,29 +3253,31 @@ function stopClocksForFailure() {
 
 // ---------- backup ----------
 // Everything the page keeps (finished games, stats, puzzle results, the unfinished game) in
-// one file, and back: a restore adds what the file has to what this browser has.
-const BACKUP_KEYS = ["games", "stats", "puzzles", "current"];
+// one file, and back: a restore adds what the file has to what this browser has, through the
+// same checks as a game file (what does not pass is left out).
 $("btn-backup").onclick = () => {
-  const data = { app: "tilefish", version: 1, saved: new Date().toISOString() };
-  for (const k of BACKUP_KEYS) data[k] = store.json(k, null);
+  const data = { app: "tilefish", version: 1, saved: new Date().toISOString(), games: loadGames(), stats: loadStats(), puzzles: puzzleLog(), current: loadCurrent() };
   download("tilefish-backup-" + dayKey(new Date()) + ".json", JSON.stringify(data), "application/json");
 };
 $("restore-in").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
   if (!f) return;
-  let d;
-  try { d = JSON.parse(await f.text()); } catch (err) { d = null; }
-  if (!d || d.app !== "tilefish" || d.version !== 1) { toast("That file is not a Tilefish backup."); return; }
-  const byId = (a, b) => { const m = new Map(); for (const x of [...(a || []), ...(b || [])]) if (x && x.id != null && !m.has(x.id)) m.set(x.id, x); return [...m.values()]; };
-  const games = byId(store.json("games", []), Array.isArray(d.games) ? d.games : []).sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 30);
-  const stats = byId(store.json("stats", []), Array.isArray(d.stats) ? d.stats : []).sort((a, b) => String(a.d).localeCompare(String(b.d))).slice(-500);
-  const pz = store.json("puzzles", {});
-  if (d.puzzles && typeof d.puzzles === "object") for (const [k, v] of Object.entries(d.puzzles)) if (v && typeof v === "object") pz[k] = pz[k] ? Object.assign({}, v, pz[k], { solved: !!(pz[k].solved || v.solved) }) : v;
+  let d = null;
+  if (f.size <= BACKUP_MAX) {
+    try { d = JSON.parse(await f.text()); } catch (err) { d = null; }
+  }
+  if (!isObj(d) || d.app !== "tilefish" || d.version !== 1) { toast("That file is not a Tilefish backup."); return; }
+  const byId = (a, b) => { const m = new Map(); for (const x of [...a, ...b]) if (!m.has(x.id)) m.set(x.id, x); return [...m.values()]; };
+  const games = byId(loadGames(), cleanList(d.games, cleanArchived, 100)).sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 30);
+  const stats = byId(loadStats(), cleanList(d.stats, cleanStat, 1000)).sort((a, b) => String(a.d).localeCompare(String(b.d))).slice(-500);
+  const pz = puzzleLog();
+  for (const [k, v] of Object.entries(cleanPuzzleLog(d.puzzles))) pz[k] = pz[k] ? Object.assign({}, v, pz[k], { solved: pz[k].solved || v.solved }) : v;
   store.put("games", games);
   store.put("stats", stats);
   store.put("puzzles", pz);
-  if (d.current && !store.json("current", null)) store.put("current", d.current);
+  const cur = cleanGame(d.current);
+  if (cur && !cur.over && cur.mode !== "review" && !loadCurrent()) store.put("current", cur);
   const count = (n, one, many) => n + " " + (n === 1 ? one : many);
   toast("Restored. Here now: " + count(games.length, "game", "games") + ", " + count(stats.length, "result", "results") + ", " + count(Object.keys(pz).length, "puzzle", "puzzles") + ".", true);
   openGames($("stats-view").hidden ? "games" : "stats");
@@ -3085,7 +3293,7 @@ function showGamesTab(tab) {
 document.querySelectorAll("#games .tabs button").forEach((b) => (b.onclick = () => showGamesTab(b.dataset.tab)));
 function openGames(tab) {
   showGamesTab(typeof tab === "string" ? tab : "games");
-  const list = store.json("games", []);
+  const list = loadGames();
   const ol = $("games-list");
   ol.textContent = "";
   if (!list.length) { const li = document.createElement("li"); li.textContent = "No finished games yet."; ol.appendChild(li); }
@@ -3103,7 +3311,7 @@ function openGames(tab) {
     const ex = document.createElement("button"); ex.className = "link"; ex.textContent = "Save file";
     ex.onclick = () => download("tilefish-" + g.id + ".json", JSON.stringify(g.game, null, 1), "application/json");
     const del = document.createElement("button"); del.className = "link"; del.textContent = "Delete";
-    del.onclick = () => { const l = store.json("games", []); l.splice(i, 1); store.put("games", l); openGames(); };
+    del.onclick = () => { const l = loadGames(); l.splice(i, 1); store.put("games", l); openGames(); };
     acts.append(rv, ln, ex, del);
     li.append(info, acts);
     ol.appendChild(li);
@@ -3115,9 +3323,9 @@ function openGames(tab) {
 // ---------- start, resume, import ----------
 function openStart() {
   $("btn-start-close").hidden = !G && !setup;  // something to go back to
-  const cur = store.json("current", null);
-  $("resume").hidden = !cur || cur.over;
-  if (cur && !cur.over) $("resume-text").textContent = describe(cur) + ", " + cur.record.length + " moves";
+  const cur = loadCurrent();
+  $("resume").hidden = !cur;
+  if (cur) $("resume-text").textContent = describe(cur) + ", " + cur.record.length + " moves";
   $("start").hidden = false;
   syncStart();
   refreshOnDevice();
@@ -3194,7 +3402,7 @@ document.querySelectorAll(".seg").forEach((seg) => {
   });
 });
 $("custom-min").onchange = () => { settings.customMin = $("custom-min").value; store.set("customMin", settings.customMin); syncStart(); };
-$("think").onchange = () => { settings.think = $("think").value; store.set("think", settings.think); syncStart(); };
+$("think").onchange = () => { settings.think = thinkSecs($("think").value); store.set("think", settings.think); syncStart(); };
 $("sfx").onchange = () => { settings.sfx = $("sfx").checked ? "1" : "0"; store.set("sfx", settings.sfx); sfx.place(); };
 $("rate").onchange = () => { settings.rate = $("rate").checked ? "1" : "0"; store.set("rate", settings.rate); };
 $("sound").onchange = () => { settings.sound = $("sound").checked ? "1" : "0"; store.set("sound", settings.sound); if (settings.sound === "1") beep(); };
@@ -3281,9 +3489,13 @@ async function startGame() {
     if (G.mode === "duo") handover(); else nextTurn();
   });
 }
+// A game from a file, a link, the Games list or storage: checked (cleanGame) before any of it
+// is shown or replayed.
 async function openSaved(g, review) {
+  const game = cleanGame(g);
+  if (!game) { toast("That game could not be read."); return; }
   const wasBusy = busy;
-  G = Object.assign({ verdicts: {} }, g);
+  G = game;
   resetView();
   await withLoading(G.lexicon, async () => {
     const st = wasBusy ? await restartEngine() : await resumeEngine();
@@ -3304,12 +3516,19 @@ async function openSaved(g, review) {
     if (G.mode === "duo") handover(); else nextTurn();
   });
 }
-$("btn-resume").onclick = () => { const cur = store.json("current", null); if (cur) openSaved(cur, false); };
+$("btn-resume").onclick = () => { const cur = loadCurrent(); if (cur) openSaved(cur, false); };
 async function openAnalysis() {
   const text = $("cgp-in").value.trim();
   if (!text) { $("loading").hidden = false; $("loading-text").textContent = "Paste a position, or open a file."; return; }
+  // Only a position the page has checked goes to the engine (cleanCgp), never the text itself.
+  const cgp = cleanCgp(text);
+  if (!cgp) {
+    $("loading").hidden = false;
+    $("loading-text").textContent = "That is not a position Tilefish can read. A position (CGP) gives the board's 15 rows, both racks and both scores, as in the example.";
+    return;
+  }
   const wasBusy = busy;
-  G = Object.assign(newGameObject(), { mode: "analysis", cgp: text.replace(/\s+lex\s+\S+;?\s*$/i, ""), clockMin: 0, assisted: true });
+  G = Object.assign(newGameObject(), { mode: "analysis", cgp, clockMin: 0, assisted: true });
   resetView();
   await withLoading(G.lexicon, async () => {
     if (wasBusy) await restartEngine();  // as in startGame: nothing still running for the old game carries on
@@ -3320,7 +3539,7 @@ async function openAnalysis() {
   });
 }
 async function analysisFrom(state) {
-  G.human = state.turn;
+  G.human = state.turn === 1 ? 1 : 0;
   const st = (await ui("seat " + G.human)).state;
   showState(st, null);
   render();
@@ -3455,10 +3674,11 @@ function setupKey(e) {
 }
 async function setupGo() {
   if (!setup || setupProblem() || !rackText("setup-rack").length) return;
-  const cgp = setupCgp(), lex = loadedLex || settings.lexicon;
+  const cgp = cleanCgp(setupCgp()), lex = loadedLex || settings.lexicon;
   $("setup-go").disabled = true;
   $("setup-check").textContent = "Checking the position…";
   try {
+    if (!cgp) throw new Error("that is not a position Tilefish can read");
     if (!worker) startWorker();
     await loadLexicon(lex);
     epoch++;
@@ -3490,16 +3710,21 @@ $("btn-setup").onclick = async () => {
 };
 $("file-in").onchange = async (e) => {
   const f = e.target.files[0];
-  if (!f) return;
-  const text = await f.text();
   e.target.value = "";
+  if (!f) return;
+  const refuse = (why) => { $("loading").hidden = false; $("loading-text").textContent = why; };
+  if (f.size > FILE_MAX) return refuse("That file is too large to be a game record.");
+  const text = await f.text();
   let saved = null;
   try { saved = JSON.parse(text); } catch (err) { saved = null; }
-  if (saved && saved.version && saved.seed != null && Array.isArray(saved.record)) {
-    settings.lexicon = saved.lexicon;
-    return openSaved(saved, !!saved.over);
+  if (saved && typeof saved === "object") {  // a Tilefish file, checked before anything in it is used
+    const g = cleanGame(saved);
+    if (!g) return refuse("That file could not be read as a Tilefish game.");
+    settings.lexicon = g.lexicon;
+    return openSaved(g, g.over);
   }
-  if (!/^\s*[#>]/m.test(text)) { $("loading").hidden = false; $("loading-text").textContent = "That file is neither a GCG record nor a Tilefish file."; return; }
+  if (!/^\s*[#>]/m.test(text)) return refuse("That file is neither a GCG record nor a Tilefish file.");
+  if (!gcgOk(text)) return refuse("That record is too long to be a game (over " + MAX_MOVES + " moves, or " + LINK_MAX / 1024 + " KB), so it is not opened.");
   const wasBusy = busy;
   G = Object.assign(newGameObject(), { mode: "review", gcg: text, clockMin: 0, record: [], over: true });
   const lexLine = text.match(/^#lexicon\s+(\S+)/m);

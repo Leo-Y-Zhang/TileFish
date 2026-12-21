@@ -41,6 +41,7 @@ body {
   background-repeat: no-repeat;
   font: 15px/1.45 "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased;
 }
+.noscript { padding: 16px; font: 16px system-ui, sans-serif; }
 button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: inherit; }
@@ -417,6 +418,8 @@ textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
 .wg-mid { stroke: var(--ink-3); stroke-dasharray: 3 3; stroke-width: 1; opacity: .7; }
 .wg-at { stroke: var(--ink); stroke-width: 1.5; }
 .wg-dot { stroke: var(--paper); stroke-width: 1.5; }
+.wg-dot.brilliant { fill: var(--c-brilliant); } .wg-dot.great { fill: var(--c-great); } .wg-dot.inaccuracy { fill: var(--c-inaccuracy); }
+.wg-dot.mistake { fill: var(--c-mistake); } .wg-dot.blunder { fill: var(--c-blunder); }
 .acc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .acc { display: flex; flex-direction: column; padding: 8px 10px; border-radius: 8px; background: var(--paper); border-top: 3px solid var(--you); }
 .acc.b { border-top-color: var(--bot); }
