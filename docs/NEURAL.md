@@ -3,8 +3,10 @@
 This is the plan for Tilefish's next strength step and the rules its tests will follow. The
 rules in "Registered evaluation" are fixed now, before any network is trained and before any
 game is played with one, and will not be relaxed after seeing data (the house rule in
-`experiments/README.md`). Built so far: the training data (stage 0), and the network's
-inputs and its trainer (stage 1, tested on a CPU only); no network has been trained.
+`experiments/README.md`). Built so far: the training data (stage 0), the network's inputs
+and its trainer (stage 1), and the trained net inside the engine (stage 2, off by default). The
+first net passed the offline check on 22 December 2026 ("Results" below). No match has been
+played with a net.
 
 ## Why the evaluation, not the search
 
@@ -119,8 +121,25 @@ the account's settings). A 6-layer, width-128 transformer over 254 tokens (about
 parameters) costs roughly 2.4 GFLOP a position for a training step; at an effective 8 TFLOPS
 that is about 3,000 positions a second, so 10 million positions for three passes take about
 three hours. `macondo-tf`'s size (8 layers, width 192) costs about 2.8 times as much, about
-seven hours, still inside one session. These are estimates to be replaced by the first run's
-measurements.
+seven hours, still inside one session. These were estimates; the measurements follow.
+
+**Measured on Kaggle's two T4s (21 and 22 December 2026).** The first net trained at about 455
+positions a second, a seventh of the estimate: its inputs were made on the CPU, in full
+precision, for one GPU. The trainer now sends the raw records to the GPUs and makes the inputs
+there, trains in half precision and uses both. To choose the shape of the second net, three nets
+were trained on the same 1,800,000 positions (300,000 games, six positions a game, base seed
+200000, two passes, batch 1024, learning rate 5e-4) and measured on the same 50,000 held-out
+positions (base seed 900000; the offline check's positions were not touched):
+
+| net | parameters | held-out loss, pass 1 | pass 2 | positions a second |
+| --- | ---: | ---: | ---: | ---: |
+| a token a square, width 128 | 1,235,460 | 0.5547 | 0.5486 | 2,594 |
+| a token a row and a column, width 128 | 1,312,900 | 0.5510 | 0.5474 | 11,820 |
+| a token a row and a column, width 256 | 4,985,092 | 0.5507 | 0.5473 | 6,522 |
+
+A token a line is both better and faster, so the second net has that form. The two widths are
+level here (one run each, so 0.0001 means nothing); both are being trained on 126 million
+positions (21 million games, six positions a game), where the wider one has more to gain.
 
 **Data:** 10 to 20 million positions, one per game, so 10 to 20 million games, first for
 ENABLE. A net for CSW24 (the lexicon of section 9's match, and the only way to compare with
@@ -129,7 +148,10 @@ CSW24 positions are made only in the owner's own environment from the player's o
 list (for example a private Kaggle notebook), never as a public artifact, and a net trained
 on them stays private too (the owner's decision of 14 December 2026, below).
 
-**The trainer, built (14 December 2026).** `tools/train.py` builds the network above: 254
+**The trainer, built (14 December 2026; two GPUs, half precision and `--tokens lines` added on
+21 December).** `tools/train.py` builds the network above (`--tokens squares`) or the same with
+a token for each row and each column in place of the squares (`--tokens lines`: 59 tokens, each
+line's holding its 15 squares and the letters that fit along it). The first form has 254
 tokens (225 squares, 27 tile types, the game state and a summary token), each projected to the
 model width and given a learned embedding for its place, then a 6-layer pre-norm transformer
 encoder (width 128, 8 heads, feed-forward 512, no dropout), 1,235,460 parameters in all. From
@@ -143,15 +165,16 @@ named. It accepts only ENABLE shards unless another word list is named, and neve
 The same data, seed and thread count give the same losses and weights. Each pass rewrites
 `model.pt` and `train.json` (settings, each shard's SHA-256, the losses before training and
 after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on a Kaggle
-GPU; it has not been run yet, since it needs the account under "What needs the owner".
+GPU; it trained the first net.
 `tools/test_train.py` (CI, `selftest.yml`) trains tiny nets on a few hundred positions made in
 the job: the loss falls, the same seed repeats a run exactly, and other word lists are refused
-unless named. The speeds under "Size and compute" stay estimates until the first GPU run.
+unless named.
 
 ## Stage 2: how the net plugs into the search
 
-Inside the play-outs a transformer is far too slow on a CPU: one forward pass of the 6-layer
-net is about 0.8 GFLOP, tens of milliseconds on one core, where a play-out takes microseconds.
+Inside the play-outs a transformer is far too slow on a CPU: one forward pass takes the engine
+about 5 ms (a token a line, width 256) or 8 ms (a token a square, width 128) on one core of a
+GitHub runner with AVX2, and 14 or 21 ms without, where a play-out takes microseconds.
 So the first uses touch only the candidates, a few dozen passes a move. Every option is off by
 default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
 
@@ -208,6 +231,27 @@ its full size and reported whatever the outcome. Screens never promote an option
    the score interval lies entirely above 50%, "behind" only if entirely below, otherwise "level
    within the interval". Nothing beyond that opponent, configuration, lexicon and budget follows,
    and no claim of the strongest engine follows from one match.
+
+## Results
+
+**The first net, `nets/ENABLE-1` (offline check, 22 December 2026): passes.** A token a square,
+width 128, six layers, trained for three passes on 2,000,000 positions, one a game. Held-out loss
+during training 0.5491, 0.5484 and 0.5469 after the three passes. On the 20,000 positions of
+the registered check (base seed 910000) its log-loss for the result is **0.4548 against 0.4755**
+for the win model the search uses: a difference of -0.0207, 95% interval -0.0235 to -0.0179,
+entirely below 0. By tiles left in the bag (a description, not a test):
+
+| tiles in the bag | positions | net | win model |
+| --- | ---: | ---: | ---: |
+| 0 | 2,357 | 0.1311 | 0.1741 |
+| 1 to 6 | 1,307 | 0.2668 | 0.3002 |
+| 7 to 40 | 7,049 | 0.4055 | 0.4245 |
+| 41 to 86 | 9,287 | 0.6009 | 0.6155 |
+
+This says that the net predicts how static players' games end better than the win model does. It
+does not say that a search using it plays better: that is what the matches are for.
+`.github/workflows/offline-check.yml` repeats the check from the weights in the repository, then
+works it out a second time with the engine's own forward pass and separate code.
 
 ## Risks
 
