@@ -186,8 +186,12 @@ class Bot:
     def position(self, cgp, info):
         """Sets the position and waits until the engine has it; whether it took it.  Whatever
         an earlier turn still had to say is read, and dropped, here."""
-        said = self.e.ask(["position cgp " + cgp, "isready"], "readyok", 60)
-        wrong = [line[18:] for line in said if line.startswith("info string error")]
+        for _ in range(100):
+            said = self.e.ask(["position cgp " + cgp, "isready"], "readyok", 60)
+            wrong = [line[18:] for line in said if line.startswith("info string error")]
+            if not any(w.startswith("busy") for w in wrong):
+                break
+            time.sleep(0.001)  # its last search has answered, but is not over yet
         if wrong:
             info["errors"] = info.get("errors", []) + wrong
         return not wrong

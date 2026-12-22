@@ -16,12 +16,16 @@ ENGINE = r"""
 import sys
 rack = lm = ""
 searching = refused = False
+lingering = 3
 for line in sys.stdin:
     t = line.split()
     if t[0] == "siu":
         print("id name Stub 1\ncapability gen sim auto stop\nsiuok")
     elif t[0] == "isready":
         print("readyok")
+    elif t[0] == "position" and "LINGERS/" in line and lingering:  # its last search is not over yet
+        lingering -= 1
+        print("info string error busy")
     elif t[0] == "position":
         rack, lm = t[3].split("/")[0], line.partition(" -lm ")[2].strip()
         refused = rack == "BADLAST" and bool(lm)
@@ -120,6 +124,11 @@ def test_an_engine_that_played_its_static_move_is_counted(tmp_path):
 def test_lines_left_over_from_a_turn_are_not_the_next_answer(tmp_path):
     (best, _), (following, _) = play(tmp_path, "GOSSIPY", "SWAPALL")
     assert best == "bestmove 8G (CATs)UP" and following == "bestmove exch AL?"
+
+
+def test_an_engine_that_is_busy_a_moment_longer_is_asked_again(tmp_path):
+    (best, info), = play(tmp_path, "LINGERS")
+    assert best == "bestmove 8G (CATs)UP" and "refused" not in info and "errors" not in info
 
 
 def test_an_engine_past_its_time_is_stopped(tmp_path):
