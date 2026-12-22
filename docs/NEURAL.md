@@ -3,8 +3,11 @@
 This is the plan for Tilefish's next strength step and the rules its tests will follow. The
 rules in "Registered evaluation" are fixed now, before any network is trained and before any
 game is played with one, and will not be relaxed after seeing data (the house rule in
-`experiments/README.md`). Built so far: the training data (stage 0), and the network's
-inputs and its trainer (stage 1, tested on a CPU only); no network has been trained.
+`experiments/README.md`). Built so far: the training data (stage 0), the network's inputs
+and its trainer (stage 1), and the trained net inside the engine (stage 2, off by default). Two
+nets passed the offline check on 22 December 2026, and studies on development positions show
+that neither improves the choice of moves by enough to matter ("Results" below). No match has
+been played with a net.
 
 ## Why the evaluation, not the search
 
@@ -119,8 +122,25 @@ the account's settings). A 6-layer, width-128 transformer over 254 tokens (about
 parameters) costs roughly 2.4 GFLOP a position for a training step; at an effective 8 TFLOPS
 that is about 3,000 positions a second, so 10 million positions for three passes take about
 three hours. `macondo-tf`'s size (8 layers, width 192) costs about 2.8 times as much, about
-seven hours, still inside one session. These are estimates to be replaced by the first run's
-measurements.
+seven hours, still inside one session. These were estimates; the measurements follow.
+
+**Measured on Kaggle's two T4s (21 and 22 December 2026).** The first net trained at about 455
+positions a second, a seventh of the estimate: its inputs were made on the CPU, in full
+precision, for one GPU. The trainer now sends the raw records to the GPUs and makes the inputs
+there, trains in half precision and uses both. To choose the shape of the second net, three nets
+were trained on the same 1,800,000 positions (300,000 games, six positions a game, base seed
+200000, two passes, batch 1024, learning rate 5e-4) and measured on the same 50,000 held-out
+positions (base seed 900000; the offline check's positions were not touched):
+
+| net | parameters | held-out loss, pass 1 | pass 2 | positions a second |
+| --- | ---: | ---: | ---: | ---: |
+| a token a square, width 128 | 1,235,460 | 0.5547 | 0.5486 | 2,594 |
+| a token a row and a column, width 128 | 1,312,900 | 0.5510 | 0.5474 | 11,820 |
+| a token a row and a column, width 256 | 4,985,092 | 0.5507 | 0.5473 | 6,522 |
+
+A token a line is both better and faster, so the second net has that form. The two widths are
+level here (one run each, so 0.0001 means nothing); both are being trained on 126 million
+positions (21 million games, six positions a game), where the wider one has more to gain.
 
 **Data:** 10 to 20 million positions, one per game, so 10 to 20 million games, first for
 ENABLE. A net for CSW24 (the lexicon of section 9's match, and the only way to compare with
@@ -129,7 +149,10 @@ CSW24 positions are made only in the owner's own environment from the player's o
 list (for example a private Kaggle notebook), never as a public artifact, and a net trained
 on them stays private too (the owner's decision of 14 December 2026, below).
 
-**The trainer, built (14 December 2026).** `tools/train.py` builds the network above: 254
+**The trainer, built (14 December 2026; two GPUs, half precision and `--tokens lines` added on
+21 December).** `tools/train.py` builds the network above (`--tokens squares`) or the same with
+a token for each row and each column in place of the squares (`--tokens lines`: 59 tokens, each
+line's holding its 15 squares and the letters that fit along it). The first form has 254
 tokens (225 squares, 27 tile types, the game state and a summary token), each projected to the
 model width and given a learned embedding for its place, then a 6-layer pre-norm transformer
 encoder (width 128, 8 heads, feed-forward 512, no dropout), 1,235,460 parameters in all. From
@@ -142,16 +165,17 @@ split into training and validation by game unless held-out shards (seeds 900000 
 named. It accepts only ENABLE shards unless another word list is named, and never mixes lists.
 The same data, seed and thread count give the same losses and weights. Each pass rewrites
 `model.pt` and `train.json` (settings, each shard's SHA-256, the losses before training and
-after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on a Kaggle
-GPU; it has not been run yet, since it needs the account under "What needs the owner".
+after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on Kaggle's
+two GPUs; an earlier version of it trained the first net.
 `tools/test_train.py` (CI, `selftest.yml`) trains tiny nets on a few hundred positions made in
 the job: the loss falls, the same seed repeats a run exactly, and other word lists are refused
-unless named. The speeds under "Size and compute" stay estimates until the first GPU run.
+unless named.
 
 ## Stage 2: how the net plugs into the search
 
-Inside the play-outs a transformer is far too slow on a CPU: one forward pass of the 6-layer
-net is about 0.8 GFLOP, tens of milliseconds on one core, where a play-out takes microseconds.
+Inside the play-outs a transformer is far too slow on a CPU: one forward pass takes the engine
+about 5 ms (a token a line, width 256) or 8 ms (a token a square, width 128) on one core of a
+GitHub runner with AVX2, and 14 or 21 ms without, where a play-out takes microseconds.
 So the first uses touch only the candidates, a few dozen passes a move. Every option is off by
 default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
 
@@ -169,6 +193,16 @@ default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
    judgement of the same ones, and average the two as above. The exact rule (which
    candidates, how many positions, how much of the move's time) will be written here before the
    first match game, from speed measurements and development positions only.
+   *Note, 22 December 2026 (before any match).* Two findings from development positions
+   ("The first study" under Results). The first net's opinion does not improve the choice, so it
+   plays no match; and since even a perfect judge of the finalists would add only about 0.3 points
+   of winning chance a move, the net has to be a good one to be worth its time. The nets that
+   follow are therefore trained to judge the position **right after a move** (`--view after`: the
+   board with the move on it and the tiles its player kept, before drawing). Nothing in that view
+   is hidden, so one pass a candidate is enough, as this option was first written; and where a
+   play-out stops such a net is asked as the player who moved last, which takes the luck of the
+   last draw out of the answer. Which of the two uses becomes `nnblend` in the registered screen
+   will be decided by the same study on development positions and written here first.
 2. **Prior (`nnprior`).** The net's estimate replaces static equity as the prior the
    simulation shrinks towards. It matters most in short searches (the page's levels and
    hints); at 60 s the simulation's own samples swamp it. It needs its own registered section.
@@ -193,6 +227,12 @@ its full size and reported whatever the outcome. Screens never promote an option
    the net's P(win) + P(draw)/2 and the win model's probability for the spread and the unseen
    tiles. The interval comes from 10,000 resamples of the games. `tools/offline_check.py` does
    all of this and refuses any shard the net has seen; `tools/test_offline_check.py` tests it.
+   *For a net that judges positions after a move (fixed on 22 December 2026, before any such net
+   had been trained):* the same 20,000 positions, each right after the static player's move there.
+   Positions from the first four plies are left out, because the game did not go on with that
+   move, and so are positions where the move ended the game. The win model is asked as the search
+   asks it where a play-out stops: the opponent is to move, and the tiles kept count with their
+   leave value. Everything else stands.
 2. **Screen (does not promote).** `nnblend` against the frozen default (`main` at the commit
    that adds the option), in the net's lexicon, 200 deal pairs, 20 s a move, one thread each,
    seed 9701. It passes if the candidate scores above 50% with a positive spread (the
@@ -208,6 +248,112 @@ its full size and reported whatever the outcome. Screens never promote an option
    the score interval lies entirely above 50%, "behind" only if entirely below, otherwise "level
    within the interval". Nothing beyond that opponent, configuration, lexicon and budget follows,
    and no claim of the strongest engine follows from one match.
+
+## Results
+
+**The first net, `nets/ENABLE-1` (offline check, 22 December 2026): passes.** A token a square,
+width 128, six layers, trained for three passes on 2,000,000 positions, one a game. Held-out loss
+during training 0.5491, 0.5484 and 0.5469 after the three passes. On the 20,000 positions of
+the registered check (base seed 910000) its log-loss for the result is **0.4548 against 0.4755**
+for the win model the search uses: a difference of -0.0207, 95% interval -0.0235 to -0.0179,
+entirely below 0. By tiles left in the bag (a description, not a test):
+
+| tiles in the bag | positions | net | win model |
+| --- | ---: | ---: | ---: |
+| 0 | 2,357 | 0.1311 | 0.1741 |
+| 1 to 6 | 1,307 | 0.2668 | 0.3002 |
+| 7 to 40 | 7,049 | 0.4055 | 0.4245 |
+| 41 to 86 | 9,287 | 0.6009 | 0.6155 |
+
+This says that the net predicts how static players' games end better than the win model does. It
+does not say that a search using it plays better: that is what the matches are for.
+`.github/workflows/offline-check.yml` repeats the check from the weights in the repository, then
+works it out a second time with the engine's own forward pass and separate code.
+
+**The first study (22 December 2026): the first net does not choose better moves.** 480 positions
+of games between static players (`tools/nnstudy.cpp`, base seed 700001, which nothing else uses;
+383 had more than one finalist within 5 points of winning chance). For each finalist of a
+4-second simulation the study holds the net's estimate less the win model's where 128 of its
+play-outs stopped, and its winning chance when static players play the position out to the end
+1,000 times, on deals no rule has seen. Least squares gives the simulation's differences between
+moves a weight of 0.75 (95% interval 0.64 to 0.85) and the net's 0.23 (0.05 to 0.45): there is a
+signal, but a weak one. At the registered weight of 0.5 the net changed 32 of those 383 choices
+for a gain of **-0.04 points of winning chance a move** (-0.09 to 0.01), and no weight or shrinking
+tried gains anything. The first 240 positions also say what there is to gain: the finalists' true
+values stray by about 1 point from what the simulation says, and a judge without error would add
+about 0.3 points a move. A lower log-loss, then, is not enough: most of what the net knows
+better than the win model is the same for every move in a position.
+
+**A net's first look, and nets that start from the static evaluation (22 December 2026).** What is
+a net worth without any search? For 960 development positions all 30 candidate moves were played
+out to the end 500 times by static players (`experiments/nnstudy-quick-dev.jsonl.gz`), so any
+way of choosing can be scored at once: the winning chance of its choice less that of the best
+static move, in points a move. On the first 240 of them (less five
+where a play-out ended its game before the net was asked):
+
+| choice | gain a move | 95% interval |
+| --- | ---: | ---: |
+| search of 0.1 s, one thread | 0.23 | 0.02 to 0.45 |
+| search of 0.3 s | 0.31 | 0.09 to 0.54 |
+| search of 1 s | 0.51 | 0.28 to 0.76 |
+| the first net, mean over 16 racks dealt to the opponent | **-0.85** | -1.20 to -0.53 |
+
+The first net compares moves worse than the static evaluation does. It had to learn from noisy
+results what the engine knows exactly, the score and the value of the tiles kept, and an error of
+a point or two there hides everything else it learned. So a net can now start from the static
+evaluation: with `--base static` its output is added to the win model's log-odds and to the
+spread with the tiles kept at their leave value, and it only learns what they miss. Small nets of
+that kind (a token a line, width 64, 361,540 parameters, judging positions right after a move, one
+pass on a GitHub runner's processor), the same 235 positions:
+
+| net | training positions | held-out loss | first look, points a move | 95% interval |
+| --- | ---: | ---: | ---: | ---: |
+| from nothing | 995,615 | 0.4769 | -1.03 | -1.38 to -0.68 |
+| from the static evaluation, untrained | 0 | 0.4746 | | |
+| from the static evaluation | 248,673 | 0.4664 | -0.03 | -0.10 to 0.04 |
+| from the static evaluation | 995,615 | 0.4661 | -0.04 | -0.11 to 0.03 |
+
+(These losses are of positions right after a move and cannot be compared with the first net's.)
+The static start removes the harm; at this size a net does not yet add anything, and four times
+the positions did not change that.
+
+**The second net, `nets/ENABLE-2` (22 December 2026).** A token a line, width 128, six layers,
+1,312,900 parameters, from the static evaluation, judging positions right after a move: one
+pass over 104,559,887 positions of 21 million games. On the 41,433 held-out positions the loss
+fell from 0.4816 (untrained: the static evaluation) to 0.4587. A net of width 256 trained the same
+way ended at 0.4592, so width is not what is missing, and the narrower net, which takes the
+engine about 2 ms a pass, went on.
+
+- **Offline check: passes.** Of the 20,000 registered positions 15,825 remain (the opening plies
+  and finished games are left out, as fixed above). Log-loss **0.4099 against 0.4220** for the win
+  model with the tiles kept at their leave value, a difference of -0.0120, 95% interval -0.0147 to
+  -0.0094. The second computation, by the engine and separate code, gives the same numbers.
+- **First look** at the moves of 938 development positions: +0.06 points a move against the best
+  static move (-0.05 to 0.17). Better than every net before it, not clearly above zero, and less
+  than a search of 0.1 s gives on the same positions (0.18, 0.06 to 0.29; 0.3 s 0.26; 1 s 0.41).
+- **Second opinion**, the first study's 480 positions and method: least squares now gives the
+  net's differences the same weight as the simulation's (0.75, 0.53 to 1.15, and 0.75), so what
+  it says is sound. But there is little to say: at the registered weight it changed 23 of 382
+  choices for **+0.04 points a move** (-0.01 to 0.09), about a seventh of what a judge without
+  error would add. Over a game that is a few tenths of a percentage point, far below what a match
+  of 416 deal pairs can show, so this net plays no registered match either.
+
+**Why it goes slowly.** Between moves within 12 points of the best static one, the true winning
+chance strays about 2.3 points from what the static evaluation says. How much of that do nets
+learn from the results of games? (Corrections of the net to the static evaluation, against 500
+play-outs to the end of each move; 823 of the 960 positions have such moves.)
+
+| net | positions | corrections stray by | of which real (weight in least squares) |
+| --- | ---: | ---: | ---: |
+| width 64 | 995,615 | 0.2 points | no signal to be seen |
+| width 128 | 2,988,180 | 0.8 | 0.89 (0.55 to 1.16) |
+| width 64 | 9,959,468 | 1.2 | 0.69 (0.46 to 0.93) |
+| `ENABLE-2` | 104,559,887 | 1.6 | 0.85 (0.60 to 1.08) |
+
+A game's result is a very noisy label for a difference of two points: it carries the luck of
+every draw to the end. What the static evaluation says two plies later, which is what the search
+averages, carries far less. `selfplay features ... after deals K` adds that label and `train.py
+--deals K --ahead A` learns from it; small nets trained so are next.
 
 ## Risks
 

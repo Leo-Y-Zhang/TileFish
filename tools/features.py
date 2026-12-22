@@ -29,6 +29,13 @@ the network's inputs from it:
     x["game"]     uint64  [n]           the game number (keep a game's positions together)
 
 Values are raw counts and points; scaling them is the trainer's choice.
+
+A file made with `selfplay features ... after` has view=after in its header: its positions are right
+after a move, and "the side to move" above is the player who made it and has not drawn yet.  Its
+records end with what the static evaluation says there: base_spread, the spread with the tiles
+kept at their leave value, and base_logit, the win model's log-odds of winning.  With `deals K`
+two more fields follow, ahead_win and ahead_spread: the chance of winning and the spread that the
+static evaluation sees two plies later, averaged over K deals.
 """
 import numpy as np
 
@@ -51,6 +58,8 @@ RECORD = np.dtype(
         ("xchk_down", "<u4", (225,)),
     ]
 )
+RECORD_AFTER = np.dtype(RECORD.descr + [("base_spread", "<f4"), ("base_logit", "<f4")])  # view=after
+RECORD_AHEAD = np.dtype(RECORD_AFTER.descr + [("ahead_win", "<f4"), ("ahead_spread", "<f4")])  # ... deals=K
 SQUARE_FEATURES = 85
 BLANK_BIT = 128
 
@@ -60,10 +69,15 @@ def read(path):
     with open(path, "rb") as f:
         data = f.read()
     meta, premium, start = parse_header(data, path)
-    body = data[start:]
-    if len(body) % RECORD.itemsize:
+    body, kind = data[start:], record_type(meta)
+    if len(body) % kind.itemsize:
         raise ValueError(f"{path}: {len(body)} bytes of records is not a whole number of records (cut short?)")
-    return meta, premium, np.frombuffer(body, dtype=RECORD)
+    return meta, premium, np.frombuffer(body, dtype=kind)
+
+
+def record_type(meta):
+    """What a record of the file holds, from its header."""
+    return RECORD if meta.get("view") != "after" else RECORD_AHEAD if int(meta.get("deals", 0)) else RECORD_AFTER
 
 
 def parse_header(data, path):
@@ -76,8 +90,8 @@ def parse_header(data, path):
     if head[:4] != ["#", "tilefish", "features", VERSION]:
         raise ValueError(f"{path}: not a tilefish features {VERSION} file")
     meta = dict(field.split("=", 1) for field in head[4:] if "=" in field)
-    if int(meta.get("record", -1)) != RECORD.itemsize:
-        raise ValueError(f"{path}: records of {meta.get('record')} bytes, expected {RECORD.itemsize}")
+    if int(meta.get("record", -1)) != record_type(meta).itemsize:
+        raise ValueError(f"{path}: records of {meta.get('record')} bytes, expected {record_type(meta).itemsize}")
     prem = data[first + 1 : second].decode("ascii").split()
     if prem[:2] != ["#", "premium"] or len(prem) != 3 or len(prem[2]) != 225:
         raise ValueError(f"{path}: bad premium line")

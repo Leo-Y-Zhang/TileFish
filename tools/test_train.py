@@ -123,3 +123,242 @@ def test_shards_of_different_word_lists_are_not_mixed(shard, tmp_path):
     with pytest.raises(SystemExit):
         train.main(["--data", str(shard), str(ox), "--out", str(tmp_path / "m"), "--lexicon", "ENABLE",
                     "--epochs", "1"] + TINY)
+
+
+# ---- inputs made on the training device ----
+
+
+def raw_bytes(recs):
+    return torch.from_numpy(np.frombuffer(recs.tobytes(), np.uint8).reshape(len(recs), -1).copy())
+
+
+def test_expansion_on_the_device_equals_the_reader(shard):
+    _, premium, recs = ft.read(str(shard))
+    x = ft.tensors(recs, premium)
+    squares, tiles, state, wdl, spread = train.expand(raw_bytes(recs), torch.from_numpy(premium.astype(np.int64)))
+    assert np.array_equal(squares.numpy(), x["squares"])
+    assert np.array_equal(tiles.numpy(), x["tiles"])
+    assert np.array_equal(state.numpy(), x["state"])
+    assert np.array_equal(wdl.numpy(), train.wdl_class(x["result"]))
+    assert np.array_equal(spread.numpy(), x["spread"] / train.SPREAD_SCALE)
+
+
+def transposed(cgp):
+    """The same position with rows and columns swapped, in the shard's own notation."""
+    board, rest = cgp.split(" ", 1)
+    rows = []
+    for row in board.split("/"):
+        cells, empty = [], ""
+        for ch in row + " ":
+            if ch.isdigit():
+                empty += ch
+                continue
+            cells += ["."] * int(empty or 0) + [ch]
+            empty = ""
+        rows.append(cells[:15])
+    out = []
+    for c in range(15):
+        line, empty = "", 0
+        for r in range(15):
+            if rows[r][c] == ".":
+                empty += 1
+                continue
+            line += (str(empty) if empty else "") + rows[r][c]
+            empty = 0
+        out.append(line + (str(empty) if empty else ""))
+    return "/".join(out) + " " + rest
+
+
+def test_turning_the_board_matches_the_engines_own_inputs(shard, tmp_path):
+    src = tmp_path / "s.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    text = src.read_text(encoding="utf-8").splitlines()
+    turned = [text[0]] + ["\t".join(f[:3] + [transposed(f[3])] + f[4:]) for f in (line.split("\t") for line in text[1:])]
+    (tmp_path / "t.tsv").write_bytes(("\n".join(turned) + "\n").encode())
+    run("features", LEX, tmp_path / "t.tsv", tmp_path / "t.feat")
+    _, premium, recs = ft.read(str(tmp_path / "t.feat"))
+    want = ft.tensors(recs, premium)
+    _, premium, mine = ft.read(str(shard))
+    raw, prem = raw_bytes(mine), torch.from_numpy(premium.astype(np.int64))
+    got = train.expand(raw, prem, torch.ones(len(raw), dtype=torch.bool))
+    assert np.array_equal(got[0].numpy(), want["squares"])
+    assert np.array_equal(got[1].numpy(), want["tiles"]) and np.array_equal(got[2].numpy(), want["state"])
+    half = torch.arange(len(raw)) % 2 == 0  # each position is turned, or not, on its own
+    mixed, plain = train.expand(raw, prem, half)[0], train.expand(raw, prem)[0]
+    assert torch.equal(mixed[half], got[0][half]) and torch.equal(mixed[~half], plain[~half])
+
+
+# ---- a token a line instead of a token a square ----
+
+
+def test_a_net_of_lines_has_one_token_a_row_and_a_column(shard):
+    net = train.Net(layers=1, width=32, heads=4, tokens="lines")
+    assert net.place.shape == (1, 59, 32)
+    _, premium, recs = ft.read(str(shard))
+    x = ft.tensors(recs[:40], premium)
+    sq, tl, st = (torch.from_numpy(x[k]) for k in ("squares", "tiles", "state"))
+    wdl, spread = net(sq, tl, st)
+    assert wdl.shape == (40, 3) and spread.shape == (40,)
+    # A row sees the letters that fit across on its own squares, a column those that fit down on its own.
+    grid = sq.view(-1, 15, 15, 85)
+    lines = net.line_inputs(sq)
+    assert lines.shape == (40, 30, 15 * 59)
+    assert torch.equal(lines[:, 4].view(-1, 15, 59), grid[:, 4, :, :59])
+    assert torch.equal(lines[:, 15 + 9].view(-1, 15, 59), torch.cat([grid[:, :, 9, :33], grid[:, :, 9, 59:]], dim=-1))
+
+
+def test_a_net_of_lines_trains_and_its_record_rebuilds_it(shard, tmp_path):
+    rec = train_once(shard, tmp_path / "l", "--tokens", "lines", "--epochs", "6", "--lr", "0.003")
+    losses = [e["train_loss"] for e in rec["epochs"]]
+    assert losses[-1] < 0.9 * losses[0], losses
+    assert rec["config"]["tokens"] == "lines" and rec["tokens"] == 59
+    net = train.Net(**train.net_args(rec["config"]))
+    net.load_state_dict(torch.load(tmp_path / "l" / "model.pt", map_location="cpu", weights_only=True))
+
+
+def test_a_record_without_the_kind_of_token_means_squares():
+    old = {"layers": 1, "width": 32, "heads": 4, "ff": 4, "epochs": 3}  # as the first net's train.json
+    assert train.Net(**train.net_args(old)).place.shape == (1, 254, 32)
+
+
+# ---- shards read as text, two processes, stopping early ----
+
+
+def test_text_shards_train_exactly_like_their_inputs(shard, tmp_path):
+    src = tmp_path / "s100001.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    val = make_shard(tmp_path, LEX, 4, 900001)
+    extra = ["--epochs", "2", "--piece", "128", "--val", str(val), "--selfplay", BIN, "--words", LEX]
+    a = train_once(shard, tmp_path / "a", *extra)
+    b = train_once(src, tmp_path / "b", *extra)
+    assert [e["train_loss"] for e in a["epochs"]] == [e["train_loss"] for e in b["epochs"]]
+    assert a["epochs"][-1]["validation"] == b["epochs"][-1]["validation"]
+    assert b["data"][0]["positions"] == a["data"][0]["positions"] == a["positions"]["train"]
+    assert b["data"][0]["sha256"] == hashlib.sha256(src.read_bytes()).hexdigest()
+
+
+def test_a_net_can_learn_positions_right_after_a_move(shard, tmp_path):
+    src, feat, val = tmp_path / "s100001.tsv", tmp_path / "after.feat", tmp_path / "val.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    run(LEX, val, 4, 900001, "sample", "all")
+    run("features", LEX, src, feat, "after")
+    column = [int(line.split("\t")[1]) for line in src.read_text(encoding="utf-8").splitlines()[1:]]
+    assert max(column) >= 10 and list(train.plies(str(src))) == column
+    extra = ["--view", "after", "--epochs", "2", "--piece", "128", "--val", str(val), "--selfplay", BIN, "--words", LEX]
+    a = train_once(feat, tmp_path / "a", *extra)
+    b = train_once(src, tmp_path / "b", *extra)
+    assert [e["train_loss"] for e in a["epochs"]] == [e["train_loss"] for e in b["epochs"]]
+    assert a["config"]["view"] == "after" and train_once(shard, tmp_path / "m", "--epochs", "0")["config"]["view"] == "move"
+    assert a["positions"]["train"] == b["positions"]["train"] == sum(p >= 4 for p in column) < len(column)
+    for data, view in ((shard, "after"), (feat, "move")):  # inputs of the other view are refused
+        with pytest.raises(SystemExit, match="view"):
+            train_once(data, tmp_path / "x", "--view", view)
+
+
+def test_a_look_ahead_is_a_label_with_less_luck(tmp_path):
+    src, few, many, again = (tmp_path / n for n in ("s.tsv", "few.feat", "many.feat", "again.feat"))
+    run(LEX, src, 40, 100008, "sample", "all")
+    for feat, deals in ((few, 1), (many, 40), (again, 40)):
+        run("features", LEX, src, feat, "after", "deals", deals)
+    assert many.read_bytes() == again.read_bytes()
+    meta, _, a = ft.read(str(few))
+    b = ft.read(str(many))[2]
+    assert meta["deals"] == "1" and a.dtype == ft.RECORD_AHEAD and len(a) == len(b) > 400
+    # Both average to the same thing, and one deal strays far more than forty.
+    base = 1 / (1 + np.exp(-b["base_logit"].astype(float)))
+    assert abs((a["ahead_win"].astype(float) - b["ahead_win"]).mean()) < 0.02
+    assert 0.02 < (a["ahead_win"].astype(float) - b["ahead_win"]).std() < 0.3
+    assert (b["ahead_win"] - base).std() < 0.6 * (a["ahead_win"] - base).std()  # the static evaluation is near it
+    luck = (b["result"] / 2 - b["ahead_win"]).std()
+    assert (a["ahead_win"].astype(float) - b["ahead_win"]).std() < 0.6 * luck  # less luck than the game's result
+    raw = torch.from_numpy(b.view(np.uint8).reshape(len(b), -1).copy())
+    assert np.array_equal(train.look_ahead(raw).numpy(), np.stack([b["ahead_win"], b["ahead_spread"]], 1))
+    assert np.array_equal(train.static_base(raw).numpy(), np.stack([b["base_spread"], b["base_logit"]], 1))
+
+
+def test_the_look_ahead_is_what_a_net_learns_with_its_weight(tmp_path):
+    # Two positions the net tells apart, with labels against each other: the result says win, the look ahead says 0.2.
+    logits = torch.zeros(4, 3, requires_grad=True)
+    pred = torch.zeros(4, requires_grad=True)
+    inputs = (torch.zeros(4, 1), None, None, torch.full((4,), 2), torch.full((4,), 1.0))
+    ahead = torch.tensor([[0.2, -50.0]] * 4)
+
+    def loss(weight, *points):
+        return train.losses(lambda *_: (logits, pred), inputs, False, None, ahead, weight, *points)[0]
+    assert float(loss(1.0, 8.0)) == pytest.approx(np.log(2) + 8 * 0.25) and float(loss(0.0, 8.0)) == float(loss(0.0))
+    plain, seen = float(loss(0.0)), float(loss(1.0))
+    assert plain == pytest.approx(np.log(3) + 0.15 * 1.0) and seen == pytest.approx(np.log(2) + 0.15 * 0.25)
+    assert float(loss(0.3)) == pytest.approx(0.7 * plain + 0.3 * seen)
+    opt = torch.optim.Adam([logits, pred], lr=0.05)
+    for _ in range(600):
+        opt.zero_grad()
+        loss(1.0).backward()
+        opt.step()
+    p = logits.detach().softmax(1)
+    assert (p[:, 2] + p[:, 1] / 2).numpy() == pytest.approx(0.2, abs=0.01) and pred.detach().numpy() == pytest.approx(-0.5, abs=0.01)
+    src = tmp_path / "s.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    extra = ["--view", "after", "--base", "static", "--val", str(src), "--selfplay", BIN, "--words", LEX, "--epochs", "1"]
+    r = train_once(src, tmp_path / "a", "--deals", "2", "--ahead", "0.9", *extra)
+    assert (r["config"]["deals"], r["config"]["ahead"]) == (2, 0.9)
+    for bad in (["--deals", "2"], ["--ahead", "0.5"], ["--deals", "2", "--ahead", "1.5"]):
+        with pytest.raises(SystemExit, match="go together"):
+            train_once(src, tmp_path / "x", *bad, *extra)
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 5])
+def test_the_static_evaluation_is_read_from_any_number_of_records(n):
+    recs = np.zeros(n, ft.RECORD_AFTER)
+    recs["base_spread"], recs["base_logit"] = np.arange(n) + 0.5, -np.arange(n)
+    got = train.static_base(torch.from_numpy(recs.view(np.uint8).reshape(n, ft.RECORD_AFTER.itemsize).copy()))
+    assert got.shape == (n, 2) and got.tolist() == [[i + 0.5, -i] for i in range(n)]
+    assert train.static_base(torch.zeros(n, ft.RECORD.itemsize, dtype=torch.uint8)) is None
+
+
+def test_a_net_with_a_base_starts_as_the_static_evaluation_and_improves_on_it(tmp_path):
+    seen, held = tmp_path / "s.tsv", tmp_path / "v.tsv"
+    run(LEX, seen, 60, 100007, "sample", "all")
+    run(LEX, held, 30, 900007, "sample", "all")
+    feat = tmp_path / "v.feat"
+    run("features", LEX, held, feat, "after")
+    _, premium, recs = ft.read(str(feat))
+    extra = ["--view", "after", "--epochs", "3", "--lr", "0.003", "--val", str(held), "--selfplay", BIN, "--words", LEX]
+    r = train_once(seen, tmp_path / "a", "--base", "static", "--tokens", "lines", *extra)
+    plain = train_once(seen, tmp_path / "b", "--tokens", "lines", *extra)
+    # Before training: the win model's log-odds with a little left for a draw, and the static spread.
+    odds = recs["base_logit"].astype(float) / 2
+    z = np.stack([-odds, np.full(len(recs), -4.0), odds], 1)
+    model = (np.log(np.exp(z).sum(1)) - z[np.arange(len(recs)), recs["result"]]).mean()
+    first, last = r["epochs"][0]["validation"], r["epochs"][-1]["validation"]
+    assert first["wdl_ce"] == pytest.approx(model, rel=1e-4)
+    assert first["spread_mse"] == pytest.approx((((recs["final_spread"] - recs["base_spread"]) / 100) ** 2).mean(), rel=1e-3)
+    assert min(e["train_loss"] for e in r["epochs"][1:]) < r["epochs"][0]["train_loss"]
+    assert last["loss"] < plain["epochs"][-1]["validation"]["loss"]  # a few games do not teach the rest
+    assert r["config"]["base"] == "static" and plain["config"]["base"] == "none"
+    net = train.Net(**train.net_args(r["config"]))
+    net.load_state_dict(torch.load(tmp_path / "a" / "model.pt", weights_only=True))
+    with pytest.raises(SystemExit, match="view after"):
+        train_once(seen, tmp_path / "x", "--base", "static")
+
+
+def test_two_processes_train_like_one(shard, tmp_path):
+    val = make_shard(tmp_path, LEX, 4, 900001)
+    cmd = [os.path.join(ROOT, "tools", "train.py"), "--data", str(shard), "--val", str(val), "--seed", "7", "--epochs", "2",
+           "--piece", "128", "--device", "cpu"] + TINY
+    for name, launcher in (("one", []), ("two", ["-m", "torch.distributed.run", "--nproc_per_node=2"])):
+        r = subprocess.run([sys.executable] + launcher + cmd + ["--out", str(tmp_path / name)], capture_output=True,
+                           text=True, timeout=600, env={**os.environ, "OMP_NUM_THREADS": "1"})
+        assert r.returncode == 0, r.stdout + r.stderr
+    one, two = (json.load(open(tmp_path / n / "train.json", encoding="utf-8")) for n in ("one", "two"))
+    assert two["software"]["processes"] == 2
+    for a, b in zip(one["epochs"], two["epochs"], strict=True):
+        assert b["train_loss"] == pytest.approx(a["train_loss"], abs=2e-3)
+        assert b["validation"]["loss"] == pytest.approx(a["validation"]["loss"], abs=2e-3)
+
+
+def test_a_run_out_of_time_keeps_what_it_has(shard, tmp_path):
+    val = make_shard(tmp_path, LEX, 4, 900001)
+    rec = train_once(shard, tmp_path / "t", "--epochs", "50", "--piece", "64", "--val", str(val), "--max-hours", "0")
+    assert rec["stopped_early"] and len(rec["epochs"]) == 2  # before training, and the pass it stopped in
+    assert 0 < rec["epochs"][-1]["positions"] < rec["positions"]["train"]
+    assert rec["epochs"][-1]["validation"]["loss"] > 0 and (tmp_path / "t" / "model.pt").exists()

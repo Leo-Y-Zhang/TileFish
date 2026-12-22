@@ -1,0 +1,86 @@
+name: nnstudy
+# Does the net's second opinion pick better moves? A study on development positions (docs/NEURAL.md, stage 2), with
+# tools/nnstudy.cpp and tools/nnstudy.py: no match games, and none of the registered seeds. The program and the net's
+# engine file are made once; then 20 jobs share the positions out.
+on:
+  push:
+    branches-ignore: [main]
+    paths: # a study runs when its settings below change
+      - .github/workflows/nnstudy.yml
+permissions:
+  contents: read
+env:
+  NET: nets/ENABLE-2
+  SEED: 700001 # development positions only
+  FIRST: 0 # the first position's number
+  EACH: 24 # positions a job
+  # Of second opinions, the first net: the settings below, positions 0 to 479 (docs/NEURAL.md, Results).
+  # Of quick choices: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1; positions 0 to 959 are in experiments/nnstudy-quick-dev.jsonl.gz.
+  ARGS: finalists 6 margin 0.05 sim 4 deals 128 play 1000
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the study, test its reader and write the net's engine file, side by side
+        run: |
+          set -eu
+          g++ -O3 -std=c++17 -pthread -Wall -Werror tools/nnstudy.cpp -o nnstudy & build=$!
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy pytest
+          /tmp/venv/bin/python -m pytest -q tools/test_nnstudy.py
+          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
+          /tmp/venv/bin/python tools/export_net.py --model "$NET/model.pt" --record "$NET/train.json" --out net.nn
+          wait $build
+          ./nnstudy ENABLE.txt net.nn 2 1 sim 0.2 deals 4 play 20 quick 0.05,0.1 threads 2 | tee trial.jsonl | cut -c1-600
+          test "$(grep -c '^{' trial.jsonl)" = "$(grep -c '' trial.jsonl)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program
+          path: |
+            nnstudy
+            net.nn
+          retention-days: 1
+          if-no-files-found: error
+  study:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        job: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+      - name: Study
+        run: |
+          chmod +x nnstudy
+          ./nnstudy ENABLE.txt net.nn "$EACH" "$SEED" first $((FIRST + ${{ matrix.job }} * EACH)) threads 4 $ARGS > study-${{ matrix.job }}.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: study-${{ matrix.job }}
+          path: study-*.jsonl
+          retention-days: 30
+          if-no-files-found: error
+  report:
+    needs: study
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: study-*
+          merge-multiple: true
+      - name: Report
+        shell: bash
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy
+          { echo '```'; /tmp/venv/bin/python tools/nnstudy.py study-*.jsonl --json summary.json; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: summary
+          path: summary.json
+          retention-days: 30

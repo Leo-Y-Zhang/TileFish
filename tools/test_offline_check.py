@@ -21,14 +21,15 @@ pytest.importorskip("torch")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("SELFPLAY_BIN", os.path.join(ROOT, "selfplay"))
 LEX, WIN = os.path.join(ROOT, "ENABLE.txt"), os.path.join(ROOT, "ENABLE.win")
+LEAVES = os.path.join(ROOT, "ENABLE.leaves")
 sys.path.append(os.path.join(ROOT, "tools"))  # after the standard library: tools/profile.py
 import offline_check as oc  # noqa: E402
 import train  # noqa: E402
 
 
-def make_shard(d, games, seed):
+def make_shard(d, games, seed, *view):
     tsv, feat = d / f"s{seed}.tsv", d / f"s{seed}.feat"
-    for args in ([LEX, tsv, games, seed, "sample", "all"], ["features", LEX, tsv, feat]):
+    for args in ([LEX, tsv, games, seed, "sample", "all"], ["features", LEX, tsv, feat, *view]):
         r = subprocess.run([BIN] + [str(a) for a in args], capture_output=True, text=True, timeout=900)
         assert r.returncode == 0, r.stdout + r.stderr
     return tsv, feat
@@ -137,6 +138,37 @@ def test_win_model_loss_matches_the_shard_itself(trained, tmp_path):
         losses.append(-(y * math.log(p) + (1 - y) * math.log(1 - p)))
     r = oc.main(args(run, held, tmp_path / "o.json"))
     assert r["win_model_loss"] == pytest.approx(sum(losses) / len(losses), abs=1e-5)
+
+
+def test_a_net_that_judges_moves_is_checked_after_them(trained, tmp_path):
+    (tmp_path / "a").mkdir()
+    seen, held = make_shard(tmp_path / "a", 12, 100001, "after"), make_shard(tmp_path / "a", 12, 910001, "after")
+    train.main(["--data", str(seen[1]), "--out", str(tmp_path / "run"), "--seed", "7", "--layers", "1", "--width", "32",
+                "--heads", "4", "--batch", "64", "--threads", "1", "--epochs", "1", "--view", "after"])
+    r = oc.main(args(tmp_path / "run", held, tmp_path / "o.json") + ["--leaves", LEAVES])
+    late = [line for line in lines(held[0]) if int(line[1]) >= 4]
+    # A game ends with a move that empties its player's rack; the position after it has nothing left to judge.
+    recs = train.open_shard(str(held[1]))[2]
+    ended = int(((recs["bag"] == 0) & (recs["rack"].sum(axis=1) == 0)).sum())
+    assert 5 <= ended <= 12 and r["positions"] == len(late) - ended and r["view"] == "after"
+    # The record's own static evaluation (the engine's) against the check's: leave values and win model read here.
+    going = (recs["bag"] > 0) | (recs["rack"].sum(axis=1) > 0)
+    assert np.allclose(oc.after_logit(*oc.read_win(WIN), oc.read_leaves(LEAVES), recs[going]), recs["base_logit"][going], atol=1e-3)
+    assert recs["base_logit"].std() > 0.5
+    assert r["win_model_loss"] < 0.6 and r["difference"] == pytest.approx(r["net_loss"] - r["win_model_loss"], abs=2e-6)
+    with pytest.raises(SystemExit, match="leaves"):
+        oc.main(args(tmp_path / "run", held, tmp_path / "o.json"))
+    before = trained[2]
+    with pytest.raises(SystemExit, match="view"):  # inputs of the other view: both ways round
+        oc.main(args(trained[0], held, tmp_path / "o.json"))
+    with pytest.raises(SystemExit, match="view|do not match"):
+        oc.main(args(tmp_path / "run", before, tmp_path / "o.json") + ["--leaves", LEAVES])
+
+
+def test_the_second_computation_knows_when_a_move_ends_the_game():
+    import offline_recheck as again
+    assert again.played("8D WORD") == 4 and again.played("H8 W(OR)Ds") == 3
+    assert again.played("exch ABC") == again.played("pass") == 0
 
 
 def test_training_data_is_refused(trained, tmp_path):
