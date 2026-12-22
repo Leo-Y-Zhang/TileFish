@@ -51,7 +51,8 @@ and faster kernels that are not exactly repeatable.
 The output folder gets `model.pt` (the weights, a plain state dict) and `train.json` (the
 settings, the data with its SHA-256, and the losses before training and after each pass), both
 rewritten after every pass and every --save-minutes in between, so a session cut short keeps what
-it finished.  --max-hours stops a run cleanly before a session's own limit would kill it.
+it finished.  --max-hours stops a run cleanly before a session's own limit would kill it.  --init
+goes on from the weights of a net of the same shape: what one lesson taught serves the next.
 
 Only ENABLE shards are accepted unless --lexicon names the word list: a net for a list
 Tilefish has no right to publish is the owner's decision (docs/NEURAL.md).
@@ -492,6 +493,7 @@ def parse(argv):
     a.add_argument("--deals", type=int, default=0, help="deals of a look two plies ahead for each position (--view after)")
     a.add_argument("--ahead", type=float, default=0.0, help="weight of that look as a label, against 1 less it for the result")
     a.add_argument("--ahead-points", type=float, default=SPREAD_WEIGHT, help="weight of its spread's squared error")
+    a.add_argument("--init", help="weights to start from (a model.pt of the same shape) instead of random ones")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
     a.add_argument("--stem", choices=["flat", "conv"], default="flat", help="conv: a line's token looks along the line first (--tokens lines)")
     a.add_argument("--fit", action="store_true", help="tell each square how likely unseen tiles fit it, and how many held ones do")
@@ -592,7 +594,14 @@ def main(argv=None):
     config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead,
                   ahead_points=args.ahead_points, candidates=group, stem=args.stem, fit=args.fit, see_base=args.see_base,
                   last_lr=args.last_lr)
-    net = Net(**net_args(config)).to(device)
+    net = Net(**net_args(config))
+    if args.init:
+        try:
+            net.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=True))
+        except RuntimeError as e:  # it lists every tensor that is missing, unknown or of another shape
+            raise SystemExit(f"train: {args.init} is not a net of this shape\n{e}")
+        config["init"] = sha256(args.init)
+    net = net.to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)
     scaler = torch.amp.GradScaler(device.type, enabled=amp)

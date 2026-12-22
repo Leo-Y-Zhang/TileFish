@@ -10088,7 +10088,7 @@ inline void App::cmd_selftest(bool quick) {
     sp.threads = std::min(2, std::max(1, threads));
     sp.time_limit = 600;
     sp.max_iterations = 640;
-    int tested = 0, halved = 0, cut = 0;
+    int tested = 0, halved = 0, cut = 0, rounds = 0, better = 0;
     double lost = 0;
     long work = 0, uniform = 0;
     Rng rr(37);
@@ -10110,6 +10110,18 @@ inline void App::cmd_selftest(bool quick) {
         }
         ++tested;
         cut += in < (int)cands.size();
+        // Those that went on after the first round had done better in its deals than those that stopped there.
+        int first = 640, went = 0, stopped = 0;
+        for (const auto& c : sr.cands)
+          if (c.n > 0) first = std::min(first, c.n);
+        double on = 0, out = 0;
+        for (const auto& c : sr.cands) {
+          double sum = 0;
+          for (int k = 0; c.n > 0 && k < first; ++k) sum += c.win[(size_t)k] + sp.equity_tiebreak * c.eq[(size_t)k];
+          if (c.n > first) on += sum, ++went;
+          else if (c.n > 0) out += sum, ++stopped;
+        }
+        if (went && stopped) ++rounds, better += on / went > out / stopped;
         // A round's end is a share of the 640; the search's own test may also drop a candidate in between.
         halved += at[640] == 2 && sr.cands[0].n == 640 && sr.cands[1].n == 640 && at.rbegin()->first == 640;
         SimParams longer = sp;
@@ -10127,9 +10139,9 @@ inline void App::cmd_selftest(bool quick) {
       }
       g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
     }
-    check(tested >= 8 && halved == tested && cut >= 1 && work * 3 < uniform && lost / tested < 0.01,
-          fmt("short searches by halves: %d of %d end with two moves, %.0f%% of the work, %.4f a move lost", halved, tested,
-              100.0 * (double)work / (double)std::max(1L, uniform), lost / std::max(1, tested)));
+    check(tested >= 8 && halved == tested && cut >= 1 && rounds >= 5 && better == rounds && work * 3 < uniform && lost / tested < 0.01,
+          fmt("short searches by halves: %d of %d end with two moves, the better half went on in %d of %d, %.0f%% of the work, %.4f a move lost",
+              halved, tested, better, rounds, 100.0 * (double)work / (double)std::max(1L, uniform), lost / std::max(1, tested)));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).

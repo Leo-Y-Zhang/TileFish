@@ -448,3 +448,14 @@ def test_other_designs_start_as_the_static_evaluation_and_learn(extra, tmp_path)
     for bad in (["--tokens", "squares", "--stem", "conv"], ["--base", "none", "--see-base"]):
         with pytest.raises(SystemExit, match="need"):
             train_once(src, tmp_path / "x", "--view", "after", "--base", "static", "--tokens", "lines", "--val", str(src), *bad)
+
+
+def test_training_goes_on_from_the_weights_of_another_net(shard, tmp_path):
+    first = train_once(shard, tmp_path / "a", "--epochs", "3")
+    model = tmp_path / "a" / "model.pt"
+    second = train_once(shard, tmp_path / "b", "--epochs", "1", "--init", str(model), "--seed", "8")
+    fresh = train_once(shard, tmp_path / "c", "--epochs", "1", "--seed", "8")
+    assert second["epochs"][0]["validation"] == first["epochs"][-1]["validation"] != fresh["epochs"][0]["validation"]
+    assert second["config"]["init"] == train.sha256(str(model)) and "init" not in fresh["config"]
+    with pytest.raises(SystemExit, match="not a net of this shape"):
+        train_once(shard, tmp_path / "x", "--width", "48", "--init", str(model))

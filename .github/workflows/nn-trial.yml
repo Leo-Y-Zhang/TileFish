@@ -24,12 +24,13 @@ jobs:
           # Then with it: judged-1m (candidates 4 deals 8, --width 64 --heads 4 --batch 256 --lr 1e-3), judged-1m-2-deals
           # (candidates 4 deals 2), judged-1m-8-moves (candidates 8 deals 4), judged-4m, judged-2m-128 (--width 128 --heads 8).
           # Settings, one change to judged-1m at a time: again (--seed 2), lr-2e-3, batch-128, batch-512-lr-2e-3, 16-deals,
-          # 4-layers, width-128, 2-passes.  Now designs (the engine cannot run them yet, so without first looks).
-          - { id: conv, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --stem conv", looks: "no" }
-          - { id: fit, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --fit", looks: "no" }
-          - { id: see-base, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --see-base", looks: "no" }
-          - { id: last-lr, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --last-lr 0.01", looks: "no" }
-          - { id: conv-fit, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --stem conv --fit", looks: "no" }
+          # 4-layers, width-128, 2-passes.  Designs: conv (--stem conv), fit (--fit), see-base (--see-base), last-lr (--last-lr 0.01).
+          # Now on from ENABLE-2, which 105 million results have taught the board, and lower rates from nothing.
+          - { id: on-3e-4, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --init nets/ENABLE-2/model.pt --lr 3e-4" }
+          - { id: on-1e-4, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --init nets/ENABLE-2/model.pt --lr 1e-4" }
+          - { id: on-1e-3, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --init nets/ENABLE-2/model.pt" }
+          - { id: lr-5e-4, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --lr 5e-4" }
+          - { id: lr-5e-4-128, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --lr 5e-4" }
     env:
       GAMES: ${{ matrix.games }}
       JUDGE: ${{ matrix.judge }}

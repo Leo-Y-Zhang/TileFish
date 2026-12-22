@@ -16,17 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { id: sound, file: "", old: "", new: "", test: selftest engine study run, only: "" }
-          - { id: prior-forgotten, file: tilefish.cpp, old: "      if (priors) R.cands[i].prior = (*priors)[i];\n", new: "", test: selftest, only: "" }
-          - { id: correction-unweighted, file: tilefish.cpp, old: "win + sp.nn_prior * (e.score() - win)", new: "win + (e.score() - win)", test: selftest, only: "" }
-          - { id: tau-kept, file: tilefish.cpp, old: "          sp.shrink_tau = sp.nn_prior_tau;\n", new: "", test: selftest, only: "" }
-          - { id: no-clock, file: tilefish.cpp, old: "while (all || next.load() < 2 || now_s() - t0 < 0.5 * sp.time_limit) {", new: "while (true) {", test: selftest, only: "" }
+          - { id: sound, file: "", old: "", new: "", test: selftest train, only: "" }
+          - { id: no-clock, file: tilefish.cpp, old: "while (all || next.load() < 2 || now_s() - t0 < 0.5 * sp.time_limit) {", new: "while (true || t0 > 0) {", test: selftest, only: "" }
           - { id: worse-half, file: tilefish.cpp, old: "return a->post > b->post; });\n    for (size_t i = std::max<size_t>(2", new: "return a->post < b->post; });\n    for (size_t i = std::max<size_t>(2", test: selftest, only: "" }
           - { id: never-halved, file: tilefish.cpp, old: "        better_half(R, rp);\n", new: "        ;\n", test: selftest, only: "" }
-          - { id: nobody-left-behind, file: tilefish.cpp, old: "in[0].first - in[i].first <= sp.prune_z", new: "in[0].first - in[i].first <= 1e9 * sp.prune_z", test: selftest, only: "" }
-          - { id: any-net, file: tilefish.cpp, old: "        else if (c.sim.nn_prior > 0 && !nn.after)", new: "        else if (false)", test: engine, only: before_the_first_deal }
-          - { id: paired-with-static, file: tools/nnstudy.py, old: "[gain[i] - first[i] for i in", new: "[gain[i] for i in", test: study, only: quick_choices }
-          - { id: other-order, file: tools/nnstudy.py, old: "here.get(s[\"m\"][c], -1) if c >= 0", new: "c if c >= 0", test: study, only: judged_before }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Break it, then run the test meant for it
@@ -45,12 +38,12 @@ jobs:
           assert s.count(old) == 1, s.count(old)
           open(f, "w", encoding="utf-8", newline="").write(s.replace(old, new))
           EOF
-          case "$TEST" in *engine* | *study*)
+          case "$TEST" in *engine* | *study* | *train*)
             (python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest numpy
-             case "$TEST" in *engine*) /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu ;; esac) & install=$! ;;
+             case "$TEST" in *engine* | *train*) /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu ;; esac) & install=$! ;;
           esac
           case "$TEST" in *run*) g++ -O2 -std=c++17 -pthread -Wall -Werror tools/nnstudy.cpp -o nnstudy & study=$! ;; esac
-          case "$TEST" in *engine*) g++ -O1 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay & play=$! ;; esac
+          case "$TEST" in *engine* | *train*) g++ -O1 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay & play=$! ;; esac
           case "$TEST" in *selftest* | *engine*) g++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish ;; esac
           wait
           ok=1
@@ -59,6 +52,7 @@ jobs:
               selftest) ./tilefish --threads 2 "selftest quick" > out.txt 2>&1 || ok=0; grep -aE "FAIL|look before the first deal|searches by halves" out.txt | cut -c1-200 || true
                 [ -n "$FILE" ] || { ./tilefish --lexicon ENABLE.txt "benchsim 0 1 3000" | tee sum.txt; grep -q "checksum 349.2837" sum.txt || ok=0; } ;;
               engine) /tmp/venv/bin/python -m pytest -q tools/test_nn_engine.py ${ONLY:+-k "$ONLY"} > out.txt 2>&1 || ok=0; grep -aE "FAILED|^E  |[0-9]+ (passed|failed)" out.txt | cut -c1-200 | head -6 ;;
+              train) /tmp/venv/bin/python -m pytest -q tools/test_train.py > out.txt 2>&1 || ok=0; grep -aE "FAILED|^E  |[0-9]+ (passed|failed)" out.txt | cut -c1-200 | head -6 ;;
               study) /tmp/venv/bin/python -m pytest -q tools/test_nnstudy.py ${ONLY:+-k "$ONLY"} > out.txt 2>&1 || ok=0; grep -aE "FAILED|^E  |[0-9]+ (passed|failed)" out.txt | cut -c1-200 | head -6 ;;
               run) (/tmp/venv/bin/python tools/export_net.py --model nets/ENABLE-2/model.pt --record nets/ENABLE-2/train.json --out net.nn
                 ./nnstudy ENABLE.txt net.nn 24 700001 finalists 30 margin 1 sim 0.1 deals 2 play 20 root 1 threads 4 quick 0.1 tries "champion:time=0.1;champion:time=0.1,halve=1;champion:time=0.1,halve=1,nnprior=1" > study.jsonl
