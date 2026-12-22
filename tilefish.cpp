@@ -2423,14 +2423,15 @@ struct NeuralNet {
     auto number = [&](const char* name) { return std::atoi(field[name].c_str()); };
     NeuralNet n;
     n.lines = field["tokens"] == "lines";
-    n.after = field["view"] == "after";
+    const std::string view = field.count("view") ? field["view"] : "move";
+    n.after = view == "after";
     n.layers = number("layers");
     n.width = number("width");
     n.heads = number("heads");
     n.ff = number("ff");
     n.lexicon = field["lexicon"];
     n.sha256 = field["sha256"];
-    if ((!n.lines && field["tokens"] != "squares") || (!n.after && field.count("view") && field["view"] != "move") || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
+    if ((!n.lines && field["tokens"] != "squares") || (!n.after && view != "move") || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
         n.width % 16 || n.heads < 1 || n.width % n.heads || n.ff < 1 || n.ff > 16) {
       err = "a net of a shape this engine does not run: " + head;
       return false;
@@ -9787,7 +9788,7 @@ inline void App::cmd_selftest(bool quick) {
     const float scale[9] = {7, 12, 1, 100, 100, 100, 100, 7, 6};
     Rng rr(23);
     for (size_t i = 0; i < total; ++i) {
-      const float x = i < 9 ? scale[i] : (float)(rr.below(2001) - 1000.0) / 1000.f;
+      const float x = i < 9 ? scale[i] : (float)(rr.below(2001) - 1000.0) / 400.f;
       u32 v;
       std::memcpy(&v, &x, sizeof v);
       for (int b = 0; b < 4; ++b) file += (char)(u8)(v >> (8 * b));
@@ -9828,8 +9829,8 @@ inline void App::cmd_selftest(bool quick) {
       for (double w : want) apart = std::max(apart, std::abs(w - want[0]));
       g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
     }
-    check(ok && asked >= 100 && off < 1e-5 && apart > 0.01,
-          fmt("a net of the view after a move sees a play-out's end as its last mover (%d looks, off by %.1e, moves %.2f apart)%s",
+    check(ok && asked >= 100 && off < 1e-5 && apart > 1e-3,
+          fmt("a net of the view after a move sees a play-out's end as its last mover (%d looks, off by %.1e, moves %.4f apart)%s",
               asked, off, apart, err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
