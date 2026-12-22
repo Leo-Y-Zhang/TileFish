@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - nets/**
+      - tools/offline_*.py
       - .github/workflows/offline-check.yml
 permissions:
   contents: read
@@ -21,16 +22,18 @@ jobs:
       NET: nets/${{ matrix.net }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Play the held-out games and install PyTorch, side by side
+      - name: Play the held-out games, build the engine and install PyTorch, side by side
         run: |
           set -eu
           (python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy &&
             /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu) & install=$!
+          g++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish & build=$!
           g++ -O3 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
           ./selfplay ENABLE.txt held.tsv 20000 910000 sample 1 threads 4
           python3 tools/selfplay_check.py held.tsv --games 20000
           ./selfplay features ENABLE.txt held.tsv held.feat
           wait $install
+          wait $build
           sha256sum "$NET/model.pt" "$NET/train.json" held.tsv held.feat
       - name: The check
         run: |
@@ -38,6 +41,13 @@ jobs:
           /tmp/venv/bin/python tools/offline_check.py --model "$NET/model.pt" --record "$NET/train.json" \
             --shard held.tsv --features held.feat --win ENABLE.win --out offline.json
           { echo "$NET"; echo '```json'; cat offline.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The same check again, by the engine's own forward pass and separate code
+        shell: bash
+        run: |
+          set -eu
+          /tmp/venv/bin/python tools/export_net.py --model "$NET/model.pt" --record "$NET/train.json" --out net.nn
+          python3 tools/offline_recheck.py --engine ./tilefish --words ENABLE.txt --net net.nn --shard held.tsv \
+            --win ENABLE.win --first offline.json --processes "$(nproc)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: offline-${{ matrix.net }}
