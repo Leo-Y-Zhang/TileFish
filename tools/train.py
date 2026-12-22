@@ -20,7 +20,9 @@ is a transformer encoder (6 layers, width 128, 8 heads by default) over one toke
 and judges a position before a move, as the player to move sees it, or with --view after right
 after one, as the player who made it sees it before drawing (`selfplay features ... after`).
 With --base static such a net starts from what the static evaluation says there (the score, the
-value of the tiles kept, the win model) and learns only what to add to it.
+value of the tiles kept, the win model) and learns only what to add to it.  With --deals K --ahead A
+it also learns, with weight A against 1 - A for the game's result, what the static evaluation
+says two plies later on the mean of K deals: a label with far less luck in it.
 
 From the summary token it predicts the final result for the side to move as win, draw or loss
 (cross-entropy) and the final spread in hundreds of points (squared error, weight 0.15).  The
@@ -168,6 +170,12 @@ def expand(raw, premium, turn=None):
     return squares, tiles, state.float(), raw[:, AT["result"]].long(), _int16(raw, AT["final_spread"]).float() / SPREAD_SCALE
 
 
+def look_ahead(raw):
+    """[n, 2] the chance of winning and the spread that a look two plies ahead gives (None: the records have none)."""
+    at = ft.RECORD_AFTER.itemsize
+    return raw[:, at:at + 8].clone(memory_format=torch.contiguous_format).view(torch.float32) if raw.shape[1] > at else None
+
+
 def static_base(raw):
     """[n, 2] what the static evaluation says of records of the view after a move (None: of the other view)."""
     at = ft.RECORD.itemsize
@@ -229,9 +237,9 @@ def plies(path):
 class Shard:
     """A file of positions: network inputs (`selfplay features`), or the text of `selfplay` (.tsv)."""
 
-    def __init__(self, path, lexicon, selfplay=None, words=None, view="move"):
+    def __init__(self, path, lexicon, selfplay=None, words=None, view="move", deals=0):
         self.path, self.tool, self.text = path, (selfplay, words), path.endswith(".tsv")
-        self.view, self.rows, seen_as = view, None, view  # rows: the lines used (None: all)
+        self.view, self.rows, self.deals, seen_as = view, None, deals, view  # rows: the lines used (None: all)
         if self.text:
             if not all(self.tool):
                 raise SystemExit(f"train: {path} is text; name the converter and its word list with --selfplay and --words")
@@ -249,6 +257,8 @@ class Shard:
         else:
             meta, self.premium, self.recs = open_shard(path)
             made_with, self.n, seen_as = meta.get("lexicon", ""), len(self.recs), meta.get("view", "move")
+            if int(meta.get("deals", 0)) != deals:
+                raise SystemExit(f"train: {path} was made with deals={meta.get('deals', 0)}, not {deals} (--deals)")
         if seen_as != view:
             raise SystemExit(f"train: {path} holds positions of the view '{seen_as}', not '{view}' (--view)")
         if made_with != lexicon:
@@ -258,7 +268,7 @@ class Shard:
 
     def reader(self):
         """A function that takes record numbers and gives (premium squares, those records as bytes, in that order)."""
-        size = (ft.RECORD_AFTER if self.view == "after" else ft.RECORD).itemsize
+        size = ft.record_type({"view": self.view, "deals": self.deals}).itemsize
         if not self.text:
             raw = self.recs.view(np.uint8).reshape(self.n, size)
 
@@ -270,7 +280,7 @@ class Shard:
             return read
         with open(self.path, "rb") as f:
             lines = f.read().split(b"\n")[1:-1]
-        after = ["after"] if self.view == "after" else []
+        after = ["after"] + (["deals", str(self.deals)] if self.deals else []) if self.view == "after" else []
 
         def read(idx):
             with tempfile.TemporaryDirectory() as d:
@@ -324,14 +334,22 @@ def ahead(items):
         yield item
 
 
-def losses(net, inputs, amp=False, base=None):
+def losses(net, inputs, amp=False, base=None, ahead=None, weight=0.0):
+    """(what is minimised, cross-entropy of the result, squared error of the spread, accuracy); `ahead` [n, 2] with
+    `weight` > 0 adds the look ahead's labels."""
     squares, tiles, state, wdl, spread = inputs
     with torch.autocast(squares.device.type, torch.float16, enabled=amp):
         logits, pred = net(squares, tiles, state, base)
     logits, pred = logits.float(), pred.float()
     ce = nn.functional.cross_entropy(logits, wdl)
     mse = nn.functional.mse_loss(pred, spread)
-    return ce + SPREAD_WEIGHT * mse, ce, mse, (logits.argmax(1) == wdl).float().mean()
+    total = ce + SPREAD_WEIGHT * mse
+    if weight and len(logits):
+        z = logits.log_softmax(1)  # the expected score, a draw counting half, and what is left of 1
+        win, rest = torch.logaddexp(z[:, 2], z[:, 1] - math.log(2)), torch.logaddexp(z[:, 0], z[:, 1] - math.log(2))
+        seen = -(ahead[:, 0] * win + (1 - ahead[:, 0]) * rest).mean() + SPREAD_WEIGHT * nn.functional.mse_loss(pred, ahead[:, 1] / SPREAD_SCALE)
+        total = (1 - weight) * total + weight * seen
+    return total, ce, mse, (logits.argmax(1) == wdl).float().mean()
 
 
 def evaluate(net, raw, premium, batch, amp=False, world=1):
@@ -361,6 +379,8 @@ def parse(argv):
     a.add_argument("--words", help="the word list file it needs for that")
     a.add_argument("--view", choices=["move", "after"], default="move", help="judge positions before a move, or right after one")
     a.add_argument("--base", choices=["none", "static"], default="none", help="static: learn what to add to the static evaluation")
+    a.add_argument("--deals", type=int, default=0, help="deals of a look two plies ahead for each position (--view after)")
+    a.add_argument("--ahead", type=float, default=0.0, help="weight of that look as a label, against 1 less it for the result")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
     a.add_argument("--layers", type=int, default=6)
     a.add_argument("--width", type=int, default=128)
@@ -386,8 +406,10 @@ def main(argv=None):
     started = time.time()
     args = parse(argv)
     rank, world, local = (int(os.environ.get(k, d)) for k, d in (("RANK", 0), ("WORLD_SIZE", 1), ("LOCAL_RANK", 0)))
-    if args.base != "none" and args.view != "after":
-        raise SystemExit("train: --base static needs --view after")
+    if (args.base != "none" or args.deals) and args.view != "after":
+        raise SystemExit("train: --base static and --deals need --view after")
+    if not 0 <= args.ahead <= 1 or (args.ahead > 0) != (args.deals > 0):
+        raise SystemExit("train: --ahead between 0 and 1, and --deals, go together")
     if args.threads:
         torch.set_num_threads(args.threads)
     gpu = args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available())
@@ -403,7 +425,7 @@ def main(argv=None):
     torch.use_deterministic_algorithms(not gpu)
     size, share = max(1, args.piece // args.batch) * args.batch, args.batch // world
 
-    shards = [Shard(p, args.lexicon, args.selfplay, args.words, args.view) for p in args.data]
+    shards = [Shard(p, args.lexicon, args.selfplay, args.words, args.view, args.deals) for p in args.data]
     keep = [None] * len(shards)
     if args.val:
         held = [Shard(p, args.lexicon, args.selfplay, args.words, args.view) for p in args.val]
@@ -432,7 +454,7 @@ def main(argv=None):
 
     config = {k: getattr(args, k) for k in ("tokens", "layers", "width", "heads", "ff", "epochs", "batch", "piece", "lr",
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
-    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base)
+    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead)
     net = Net(**net_args(config)).to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)
@@ -497,7 +519,8 @@ def main(argv=None):
             raw, turn = to_device(piece_layout, raw, turn)
             for i in range(0, len(raw), share):
                 part = raw[i:i + share]
-                loss = losses(model, expand(part, premium, None if args.no_turn else turn[i:i + share]), amp, static_base(part))[0]
+                loss = losses(model, expand(part, premium, None if args.no_turn else turn[i:i + share]), amp, static_base(part),
+                              look_ahead(part), args.ahead)[0]
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)

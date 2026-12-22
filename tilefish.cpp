@@ -4711,6 +4711,23 @@ class Simulator {
     return L;
   }
 
+  // The mean over `deals` play-outs of `plies` turns after `m`, on one thread and for the player who makes it: the win
+  // model's estimate where they stop, and the spread there with the tiles kept at their leave value.  The same deals,
+  // and so the same play-outs, as the first iterations of `run` with this seed.
+  void look_ahead(const Position& P, const Move& m, MoveGen& gen, int plies, int deals, u64 seed, double& win, double& spread) const {
+    Board start = P.board;
+    if (m.type == MT_PLACE) start.place(*lex_, m);
+    win = spread = 0;
+    for (int k = 0; k < deals; ++k) {
+      Deal deal;
+      make_deal(P, seed, k, nullptr, nullptr, deal);
+      float e, w;
+      simulate(P, start, deal, m, gen, plies, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w);
+      win += w / (double)deals;
+      spread += (P.spread() + (double)e) / deals;
+    }
+  }
+
   // Whether the opponent's rack is drawn from the keep prior in this position.
   static bool keep_active(const Position& P, const SimParams& sp, const OppModel* opp) {
     return sp.keep > 0 && P.bag_n > 0 && P.bag_n <= sp.keep_bag && P.opp_n > 0 && (!opp || opp->empty());
@@ -9873,6 +9890,36 @@ inline void App::cmd_selftest(bool quick) {
     check(ok && asked >= 100 && off < 1e-6 && apart > 1e-4,
           fmt("a net of the view after a move sees a play-out's end as its last mover (%d looks, off by %.1e, moves %.5f apart)%s",
               asked, off, apart, err.c_str()));
+  }
+  // 7d. The training labels' look ahead is the simulation itself: the same deals give the same numbers.
+  {
+    Rng rr(29);
+    Game g;
+    g.reset(rr);
+    int same = 0, looked = 0;
+    double most = 0;
+    for (int turn = 0; turn < 8 && !g.over; ++turn) {
+      const Position P = Position::from_game(g);
+      EngineConfig ec;
+      std::string err;
+      EngineConfig::parse("champion", ec, err);
+      SimParams sp = ec.sim;
+      sp.threads = 1;
+      sp.time_limit = 600;
+      sp.max_iterations = 40;
+      sp.min_iterations = 1 << 30;
+      sp.seed = 77 + (u64)turn;
+      const SimResult sr = eng().simulator().run(P, eng().simulator().candidates(P, 3), sp);
+      for (const auto& c : sr.cands) {
+        double win, spread;
+        eng().simulator().look_ahead(P, c.move, gen, sp.plies, 40, sp.seed, win, spread);
+        ++looked;
+        same += c.n == 40 && std::abs(win - c.mean_win()) < 1e-6 && std::abs(spread - P.spread() - c.mean_eq()) < 1e-3;
+        most = std::max(most, std::abs(win - sr.cands[0].mean_win()));
+      }
+      g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+    }
+    check(looked >= 16 && same == looked && most > 1e-3, fmt("a look ahead is the simulation on the same deals (%d of %d)", same, looked));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).

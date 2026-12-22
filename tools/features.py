@@ -33,7 +33,9 @@ Values are raw counts and points; scaling them is the trainer's choice.
 A file made with `selfplay features ... after` has view=after in its header: its positions are right
 after a move, and "the side to move" above is the player who made it and has not drawn yet.  Its
 records end with what the static evaluation says there: base_spread, the spread with the tiles
-kept at their leave value, and base_logit, the win model's log-odds of winning.
+kept at their leave value, and base_logit, the win model's log-odds of winning.  With `deals K`
+two more fields follow, ahead_win and ahead_spread: the chance of winning and the spread that the
+static evaluation sees two plies later, averaged over K deals.
 """
 import numpy as np
 
@@ -57,6 +59,7 @@ RECORD = np.dtype(
     ]
 )
 RECORD_AFTER = np.dtype(RECORD.descr + [("base_spread", "<f4"), ("base_logit", "<f4")])  # view=after
+RECORD_AHEAD = np.dtype(RECORD_AFTER.descr + [("ahead_win", "<f4"), ("ahead_spread", "<f4")])  # ... deals=K
 SQUARE_FEATURES = 85
 BLANK_BIT = 128
 
@@ -74,7 +77,7 @@ def read(path):
 
 def record_type(meta):
     """What a record of the file holds, from its header."""
-    return RECORD_AFTER if meta.get("view") == "after" else RECORD
+    return RECORD if meta.get("view") != "after" else RECORD_AHEAD if int(meta.get("deals", 0)) else RECORD_AFTER
 
 
 def parse_header(data, path):

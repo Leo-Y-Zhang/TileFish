@@ -255,6 +255,56 @@ def test_a_net_can_learn_positions_right_after_a_move(shard, tmp_path):
             train_once(data, tmp_path / "x", "--view", view)
 
 
+def test_a_look_ahead_is_a_label_with_less_luck(tmp_path):
+    src, few, many, again = (tmp_path / n for n in ("s.tsv", "few.feat", "many.feat", "again.feat"))
+    run(LEX, src, 40, 100008, "sample", "all")
+    for feat, deals in ((few, 1), (many, 40), (again, 40)):
+        run("features", LEX, src, feat, "after", "deals", deals)
+    assert many.read_bytes() == again.read_bytes()
+    meta, _, a = ft.read(str(few))
+    b = ft.read(str(many))[2]
+    assert meta["deals"] == "1" and a.dtype == ft.RECORD_AHEAD and len(a) == len(b) > 400
+    # Both average to the same thing, and one deal strays far more than forty.
+    base = 1 / (1 + np.exp(-b["base_logit"].astype(float)))
+    assert abs((a["ahead_win"].astype(float) - b["ahead_win"]).mean()) < 0.02
+    assert 0.02 < (a["ahead_win"].astype(float) - b["ahead_win"]).std() < 0.3
+    assert (b["ahead_win"] - base).std() < 0.6 * (a["ahead_win"] - base).std()  # the static evaluation is near it
+    luck = (b["result"] / 2 - b["ahead_win"]).std()
+    assert (a["ahead_win"].astype(float) - b["ahead_win"]).std() < 0.6 * luck  # less luck than the game's result
+    raw = torch.from_numpy(b.view(np.uint8).reshape(len(b), -1).copy())
+    assert np.array_equal(train.look_ahead(raw).numpy(), np.stack([b["ahead_win"], b["ahead_spread"]], 1))
+    assert np.array_equal(train.static_base(raw).numpy(), np.stack([b["base_spread"], b["base_logit"]], 1))
+
+
+def test_the_look_ahead_is_what_a_net_learns_with_its_weight(tmp_path):
+    # Two positions the net tells apart, with labels against each other: the result says win, the look ahead says 0.2.
+    logits = torch.zeros(4, 3, requires_grad=True)
+    pred = torch.zeros(4, requires_grad=True)
+    inputs = (torch.zeros(4, 1), None, None, torch.full((4,), 2), torch.full((4,), 1.0))
+    ahead = torch.tensor([[0.2, -50.0]] * 4)
+
+    def loss(weight):
+        return train.losses(lambda *_: (logits, pred), inputs, False, None, ahead, weight)[0]
+    plain, seen = float(loss(0.0)), float(loss(1.0))
+    assert plain == pytest.approx(np.log(3) + 0.15 * 1.0) and seen == pytest.approx(np.log(2) + 0.15 * 0.25)
+    assert float(loss(0.3)) == pytest.approx(0.7 * plain + 0.3 * seen)
+    opt = torch.optim.Adam([logits, pred], lr=0.05)
+    for _ in range(600):
+        opt.zero_grad()
+        loss(1.0).backward()
+        opt.step()
+    p = logits.detach().softmax(1)
+    assert (p[:, 2] + p[:, 1] / 2).numpy() == pytest.approx(0.2, abs=0.01) and pred.detach().numpy() == pytest.approx(-0.5, abs=0.01)
+    src = tmp_path / "s.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    extra = ["--view", "after", "--base", "static", "--val", str(src), "--selfplay", BIN, "--words", LEX, "--epochs", "1"]
+    r = train_once(src, tmp_path / "a", "--deals", "2", "--ahead", "0.9", *extra)
+    assert (r["config"]["deals"], r["config"]["ahead"]) == (2, 0.9)
+    for bad in (["--deals", "2"], ["--ahead", "0.5"], ["--deals", "2", "--ahead", "1.5"]):
+        with pytest.raises(SystemExit, match="go together"):
+            train_once(src, tmp_path / "x", *bad, *extra)
+
+
 @pytest.mark.parametrize("n", [0, 1, 2, 5])
 def test_the_static_evaluation_is_read_from_any_number_of_records(n):
     recs = np.zeros(n, ft.RECORD_AFTER)
