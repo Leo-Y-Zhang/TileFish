@@ -277,7 +277,7 @@ does not say that a search using it plays better: that is what the matches are f
 works it out a second time with the engine's own forward pass and separate code.
 
 **The first study (22 December 2026): the first net does not choose better moves.** 480 positions
-of games between static players (`tools/nnstudy.cpp`, base seed 700001, which nothing else uses;
+of games between static players (`tools/nnstudy.cpp`, base seed 700001, kept for development;
 383 had more than one finalist within 5 points of winning chance). For each finalist of a
 4-second simulation the study holds the net's estimate less the win model's where 128 of its
 play-outs stopped, and its winning chance when static players play the position out to the end
@@ -405,6 +405,58 @@ real and too small (weight 1.82, 1.43 to 2.16, on the played-out positions; they
 Yet it has learned only a little of what is there: with 16 deals a label 56% of the static
 evaluation's squared error in the differences between moves is real and not luck, and this net
 removed 3% of it.
+
+**What a large run should look like (22 December 2026).** One change to that net at a time, on the
+same positions; `left` is the share of the static evaluation's squared error in the differences
+between moves that remains on the held-out positions (luck alone leaves 0.44; two runs that differ
+only in their seed gave 0.968 and 0.970). Gains have a standard error of 0.03 to 0.04 points.
+
+| change | left | gain |
+| --- | ---: | ---: |
+| none (width 64, batch 256, rate 1e-3, 8 deals, one pass) | 0.968 | 0.12 |
+| rate 5e-4; 2e-3 | 0.974; 0.977 | 0.13; 0.08 |
+| batch 128; 512 with rate 2e-3 | 0.972; 0.969 | 0.10; 0.11 |
+| 16 deals a label | 0.969 | 0.14 |
+| four layers instead of six | 0.968 | 0.13 |
+| a rate that ends at a hundredth, not a tenth | 0.971 | 0.14 |
+| a convolution along each line first | 0.966 | 0.11 |
+| told how likely tiles fit each square | 0.969 | 0.10 |
+| told the static evaluation's numbers | 0.971 | 0.13 |
+| width 128; with rate 5e-4 | 0.981; 0.976 | 0.10; 0.08 |
+| two passes | 0.956 | 0.13 |
+| four times the positions (4,032,000 records) | 0.919 | 0.16 |
+| **width 128, on from `ENABLE-2`**, rate 3e-4; 1e-3 | **0.901**; 0.909 | **0.20**; 0.19 |
+
+No setting and no design matters much; what a net has seen does. `ENABLE-2` had learned the board
+from the results of 105 million positions. By itself it leaves 0.987 of the differences, but it needs a
+quarter of the new positions to get further than a net that starts from nothing, and it is the
+first whose first look gains on the moves played out to the end as well: +0.13 points a move (0.05
+to 0.23, 960 positions). So the large run goes on from it.
+
+**A finer yardstick, and the search in it (22 December 2026).** 9,600 more development positions
+had all their moves played out (`experiments/nnstudy-dev-960.jsonl.gz`), which brings the
+uncertainty of a gain from 0.08 to 0.04 points a move and that of a difference between two ways of
+searching to 0.03. What whole settings of the engine choose on one thread (`tools/nnstudy.cpp`,
+`tries`), with the net of width 64 trained on 4 million records (one look 0.06, 0.03 to 0.09):
+
+| time a move | default search | by halves (`halve=1`) | halves less default | halves and the net (`nnprior=1.3`) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.05 s | 0.04 | 0.26 | **0.22** (0.18 to 0.25) | 0.24 |
+| 0.1 s | 0.18 | 0.35 | **0.17** (0.14 to 0.20) | 0.36 |
+| 0.3 s | 0.33 | 0.43 | **0.10** (0.07 to 0.12) | 0.43 |
+| 1 s | 0.44 | 0.47 | **0.03** (0.01 to 0.05) | 0.45 |
+| 3 s | 0.46 | | | |
+
+Sharing a short search out by halves is worth about three times its time, needs no net, and
+depends little on its settings (a prior that is right to within 3, 4 or 6 points; candidates left
+out at 1.6, 2.4 or 3.2 standard errors; 15 or 30 candidates: all within 0.02). Such a small
+net adds nothing measurable to it. Its matches will be registered in `experiments/README.md`
+(section 15) before any is played.
+
+**In the browser.** One look of a net of width 128 takes the page's engine 27 ms as it is built now
+and 6.4 ms with WebAssembly's vector instructions (`-msimd128`; width 64: 8.1 and 2.1 ms), measured on
+a GitHub machine where the native engine takes 1.7 ms. They change neither the fixed checksum
+nor the speed of the search.
 
 ## Risks
 

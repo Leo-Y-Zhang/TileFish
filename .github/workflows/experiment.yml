@@ -19,6 +19,7 @@ on:
       b_ref: { description: "engine B: a git ref of Tilefish (default the frozen v2.1), or magpie@COMMIT or macondo@COMMIT", default: "v2.1" }
       b_spec: { description: "engine B setting", default: "champion" }
       movetime: { description: "milliseconds a move", default: "5000" }
+      b_movetime: { description: "engine B's, if it is to have another", default: "0" }
       threads: { description: "threads per engine", default: "1" }
       shards: { description: "parallel jobs", default: "10" }
       pairs: { description: "deal pairs per job", default: "20" }
@@ -54,6 +55,7 @@ jobs:
       A_NET: ${{ inputs.a_net }}
       B_SPEC: ${{ inputs.b_spec }}
       MOVETIME: ${{ inputs.movetime }}
+      B_MOVETIME: ${{ inputs.b_movetime }}
       THREADS: ${{ inputs.threads }}
       PAIRS: ${{ inputs.pairs }}
       SEED: ${{ inputs.seed }}
@@ -149,7 +151,7 @@ jobs:
             P=()
           fi
           python3 tools/referee.py $H --history-lexicon "$LEX" "${P[@]}" --lexicon "$WORDS" --games "$PAIRS" --first-pair $((SHARD * PAIRS)) --seed "$SEED" \
-            --movetime "$MOVETIME" --parallel $(( $(nproc) / THREADS > 0 ? $(nproc) / THREADS : 1 )) --startup-timeout 900 \
+            --movetime "$MOVETIME" --b-movetime "$B_MOVETIME" --parallel $(( $(nproc) / THREADS > 0 ? $(nproc) / THREADS : 1 )) --startup-timeout 900 \
             --a "$A_CMD" --a-init "$A_INIT" --a-name A --a-info a.info \
             --b "$B_CMD" --b-init "$B_INIT" --b-name B --b-info b.info \
             --log "shard-$SHARD.jsonl"

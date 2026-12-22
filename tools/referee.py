@@ -654,7 +654,7 @@ def play_game(pair, a_first):
         t0 = time.time()
         hist = g.mover_gcg(args.history_lexicon) if eng[e].history else None
         try:
-            text = eng[e].best(cgp, args.movetime, hist)
+            text = eng[e].best(cgp, movetime(args, e), hist)
         except Exception as ex:  # crashed engine: restart, count as pass
             errors.append("%s crashed: %s" % (eng[e].name, ex))
             eng[e].kill()
@@ -665,7 +665,7 @@ def play_game(pair, a_first):
         used = (c1 - c0) if c0 is not None and c1 is not None and c1 >= c0 else None
         if used is not None:
             cpu[e] += used
-        if dt > 3 * args.movetime / 1000.0 + 0.2:
+        if dt > 3 * movetime(args, e) / 1000.0 + 0.2:
             errors.append("%s slow: %.2fs, bag %d  [%s]" % (eng[e].name, dt, len(g.bag), cgp))
         spent[e] += dt
         maxt[e] = max(maxt[e], dt)
@@ -702,6 +702,11 @@ def play_game(pair, a_first):
                 startup=[round(x.startup_s or 0, 2) for x in eng],
                 moves=[len([m for m in g.moves if m[2][0] != "end" and seat[m[0]] == k]) for k in (0, 1)],
                 bingos=bingos, record=record)
+
+
+def movetime(args, e):
+    """Milliseconds a move for engine A (0) or B (1)."""
+    return args.b_movetime if e == 1 and args.b_movetime else args.movetime
 
 
 def run_pair(pair):
@@ -742,10 +747,11 @@ def summarize(results, args, final=False):
     avg_b = sum(g["sb"] for g in games) / n
     bi_a = sum(g["bingos"][0] for g in games) / n
     bi_b = sum(g["bingos"][1] for g in games) / n
-    s = ("%s vs %s: %d games (%d pairs), %d ms/move\n"
+    s = ("%s vs %s: %d games (%d pairs), %s ms/move\n"
          "  %s win %.1f%% +/- %.1f   spread %+.1f +/- %.1f   avg score %.1f - %.1f   bingos %.2f - %.2f\n"
          "  time/move %.3fs (max %.2fs) vs %.3fs (max %.2fs)   illegal/crash events: %d"
-         % (args.a_name, args.b_name, n, m, args.movetime, args.a_name, 100 * wr, 196 * se(pw), msp,
+         % (args.a_name, args.b_name, n, m, "%d" % args.movetime if movetime(args, 1) == args.movetime else
+            "%d and %d" % (args.movetime, args.b_movetime), args.a_name, 100 * wr, 196 * se(pw), msp,
             1.96 * se(ps), avg_a, avg_b, bi_a, bi_b, ta, mxa, tb, mxb, nerr))
     if args.prefix or args.positions:
         # Spread gained after the handoff (the position is identical within a pair).
@@ -785,7 +791,7 @@ def run_meta(args):
                 a_history=args.a_history, b_history=args.b_history,
                 prefix=clean(args.prefix), prefix_init=args.prefix_init, prefix_until_bag=args.prefix_until_bag,
                 positions=os.path.basename(args.positions), positions_sha256=ph.hexdigest() if args.positions else "",
-                games=args.games, first_pair=args.first_pair, single=args.single, movetime=args.movetime,
+                games=args.games, first_pair=args.first_pair, single=args.single, movetime=args.movetime, b_movetime=movetime(args, 1),
                 parallel=args.parallel, seed=args.seed, lexicon=os.path.basename(args.lexicon),
                 lexicon_sha256=h.hexdigest(), python=platform.python_version(),
                 os=platform.system() + " " + platform.release(), cpus=os.cpu_count())
@@ -802,6 +808,7 @@ def main():
     ap.add_argument("--b-name", default="B")
     ap.add_argument("--games", type=int, default=100, help="number of game pairs")
     ap.add_argument("--movetime", type=int, default=1000, help="milliseconds per move")
+    ap.add_argument("--b-movetime", type=int, default=0, help="engine B's, if it is to have another (0: the same)")
     ap.add_argument("--parallel", type=int, default=1)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--first-pair", type=int, default=0, help="start at this pair number (to resume a match)")
