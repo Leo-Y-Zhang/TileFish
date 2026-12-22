@@ -56,3 +56,5 @@ jobs:
           if [ "$TEST" = selftest ]; then ./tilefish --threads 2 "selftest quick" > out.txt 2>&1 && ok=1 || ok=0; else $run > out.txt 2>&1 && ok=1 || ok=0; fi
           grep -aE "judge sees whole|view after a move|FAIL|^E  |passed|failed|self-tests" out.txt | head -12 || tail -20 out.txt
           if [ -z "$FILE" ]; then test $ok = 1; else test $ok = 0 && echo "SEEN FAILING"; fi
+
+# second run, after the fix
