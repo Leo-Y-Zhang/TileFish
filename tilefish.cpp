@@ -9788,7 +9788,7 @@ inline void App::cmd_selftest(bool quick) {
     const float scale[9] = {7, 12, 1, 100, 100, 100, 100, 7, 6};
     Rng rr(23);
     for (size_t i = 0; i < total; ++i) {
-      const float x = i < 9 ? scale[i] : (float)(rr.below(2001) - 1000.0) / 400.f;
+      const float x = i < 9 ? scale[i] : (float)(rr.below(2001) - 1000.0) / 1000.f;
       u32 v;
       std::memcpy(&v, &x, sizeof v);
       for (int b = 0; b < 4; ++b) file += (char)(u8)(v >> (8 * b));
@@ -9829,8 +9829,8 @@ inline void App::cmd_selftest(bool quick) {
       for (double w : want) apart = std::max(apart, std::abs(w - want[0]));
       g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
     }
-    check(ok && asked >= 100 && off < 1e-5 && apart > 1e-3,
-          fmt("a net of the view after a move sees a play-out's end as its last mover (%d looks, off by %.1e, moves %.4f apart)%s",
+    check(ok && asked >= 100 && off < 1e-6 && apart > 1e-4,
+          fmt("a net of the view after a move sees a play-out's end as its last mover (%d looks, off by %.1e, moves %.5f apart)%s",
               asked, off, apart, err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
