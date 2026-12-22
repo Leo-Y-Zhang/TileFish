@@ -3,8 +3,13 @@ name: experiment
 # of deal pairs under tools/referee.py; the summary job pools the raw logs with
 # tools/analyze.py.  Start it from the Actions tab or with
 #   gh workflow run experiment.yml -f a_spec=champion:plies=3 -f b_ref=v2.1 ...
-# Engine B can also be a current opponent, built at a pinned commit by this workflow:
-#   -f b_ref=magpie@375ad953e20d -f b_spec=full       MAGPIE's PlayChooser (sim, peg, endgame)
+# Engine B can also be another project's engine, built at a pinned commit by this workflow:
+#   -f b_ref=macondo@47c8c952c477 -f b_spec="simming 2 15"   Macondo 1.0.8 (its modes: tools/macondo_zig_bot.py)
+#   -f b_ref=magpie@a855897a74b7 -f b_spec=full              MAGPIE of December 2026 (tools/magpie_bot_02.c)
+#   -f b_ref=quackle@1c767ee38227 -f b_spec=speedy           Quackle (tools/quackle_bot.cpp)
+#   -f b_ref=wolges@d4c31eff9b3a -f b_spec=deft              Wolges (tools/wolges_bot/main.rs)
+# and as they were in October 2026:
+#   -f b_ref=magpie@375ad953e20d -f b_spec=full           MAGPIE's PlayChooser (sim, peg, endgame)
 #   -f b_ref=macondo@14c080b57608 -f b_spec="simming 5"   Macondo with BestBot's settings
 #   -f b_ref=macondo@14c080b57608 -f b_spec="infer 5"     ... with its rack inference
 # (CSW24 or NWL23; each opponent uses the data its own project ships, see tools/).
@@ -16,7 +21,7 @@ on:
       a_ref: { description: "git ref that builds engine A (the candidate)", default: "main" }
       a_spec: { description: "engine A setting", default: "champion" }
       a_net: { description: "engine A's trained net, a folder at a_ref such as nets/ENABLE-1 (needed by nnblend)", default: "" }
-      b_ref: { description: "engine B: a git ref of Tilefish (default the frozen v2.1), or magpie@COMMIT or macondo@COMMIT", default: "v2.1" }
+      b_ref: { description: "engine B: a git ref of Tilefish (default the frozen v2.1), or NAME@COMMIT for macondo, magpie, quackle or wolges", default: "v2.1" }
       b_spec: { description: "engine B setting", default: "champion" }
       movetime: { description: "milliseconds a move", default: "5000" }
       b_movetime: { description: "engine B's, if it is to have another", default: "0" }
@@ -85,7 +90,7 @@ jobs:
           echo "CPU_LINE=$cpu" >> "$GITHUB_ENV"
           for side in a b; do
             if [ $side = a ]; then ref=$A_REF; spec=$A_SPEC; else ref=$B_REF; spec=$B_SPEC; fi
-            case "$ref" in magpie@*|macondo@*) continue ;; esac
+            case "$ref" in macondo@*|magpie@*|quackle@*|wolges@*) continue ;; esac
             git show "$ref:tilefish.cpp" > "tf_$side.cpp"
             g++ -O3 -march=native -std=c++17 -pthread "tf_$side.cpp" -o "tf_$side"
             { echo "engine: Tilefish"; echo "commit: $(git rev-parse "$ref^{commit}") ($ref)"; echo "setting: $spec"; echo "toolchain: $(g++ --version | head -n 1), -O3 -march=native"; echo "$cpu"; } > "$side.info"
@@ -110,6 +115,17 @@ jobs:
         run: |
           M="$HOME/MAGPIE"
           git clone -q https://github.com/jvc56/MAGPIE.git "$M" && git -C "$M" checkout -q "${B_REF#magpie@}"
+          if [ "${B_REF#magpie@375ad953e20d}" = "$B_REF" ]; then # not the pin of October: version 0.2 or later
+            V=$(clang --version | sed -n '1s/.*version \([0-9]*\).*/\1/p') # its release build needs the llvm-profdata of its clang
+            command -v llvm-profdata "llvm-profdata-$V" > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq "llvm-$V" > /dev/null; }
+            case " $B_SPEC " in *" book "*) BOOK=book ;; *) BOOK="" ;; esac
+            sh tools/build_magpie_bot_02.sh "$M" "$LEX" $BOOK
+            { cat "$M/bin/magpie_bot.provenance"; echo describe | (cd "$M" && ./bin/magpie_bot "$LEX" "$THREADS" ./data $B_SPEC) | grep -v '^described'; echo "$CPU_LINE"; } > b.info
+            cat b.info
+            echo "B_CMD=proto:cd $M && ./bin/magpie_bot $LEX $THREADS ./data $B_SPEC" >> "$GITHUB_ENV"
+            echo "B_INIT=" >> "$GITHUB_ENV"
+            exit 0
+          fi
           (cd "$M" && ./download_data.sh > /dev/null)
           (cd "$M" && make magpie BUILD=no_pgo_release -j4 > build.log 2>&1) || (tail -40 "$M/build.log"; exit 1)
           # Its data has no word map for the tournament lists; make one as MAGPIE's convert_lexica.sh does.
@@ -128,6 +144,14 @@ jobs:
         run: |
           M="$HOME/macondo"
           git clone -q https://github.com/domino14/macondo.git "$M" && git -C "$M" checkout -q "${B_REF#macondo@}"
+          if [ -d "$M/zigcore" ]; then # version 1.0 and later: a new engine, written in Zig, behind tools/macondo_zig_bot.py
+            sh tools/build_macondo_zig_bot.sh "$M" "$HOME/macondo-data" "$LEX" $B_SPEC
+            { cat "$M/bin/macondo-zig.provenance"; echo "mode: ${B_SPEC}"; echo "$CPU_LINE"; } > b.info
+            cat b.info
+            echo "B_CMD=proto:python3 tools/macondo_zig_bot.py $M/bin/macondo-zig $HOME/macondo-data $LEX $THREADS $B_SPEC" >> "$GITHUB_ENV"
+            echo "B_INIT=" >> "$GITHUB_ENV"
+            exit 0
+          fi
           sh tools/build_macondo_bot.sh "$M"
           D="$HOME/macondo-data"
           mkdir -p "$D/lexica/gaddag" && cp -r "$M/data/strategy" "$M/data/letterdistributions" "$D/"
@@ -135,6 +159,30 @@ jobs:
           { cat "$M/bin/macondo_bot.provenance"; echo "bot and plies: ${B_SPEC}"; echo "data: Macondo's strategy and letterdistributions; $LEX.kwg/.klv2 from get-lexicon"; echo "$CPU_LINE"; } > b.info
           cat b.info
           echo "B_CMD=proto:$M/bin/macondo_bot $D $LEX $THREADS $B_SPEC" >> "$GITHUB_ENV"
+          echo "B_INIT=" >> "$GITHUB_ENV"
+      - name: Build Quackle
+        if: startsWith(inputs.b_ref, 'quackle@')
+        run: |
+          Q="$HOME/quackle"
+          git clone -q https://github.com/quackle/quackle.git "$Q" && git -C "$Q" checkout -q "${B_REF#quackle@}"
+          # Qt is only for the tools that make its word-list files; the engine is built without it.
+          (sudo apt-get -o Acquire::Retries=5 update && sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends qt6-base-dev libgl1-mesa-dev) > apt.log 2>&1 || (tail -20 apt.log; exit 1)
+          sh tools/build_quackle_bot.sh "$Q" "$LEX.txt"
+          python3 tools/quackle_check.py "$Q" "$LEX" > check.txt || (cat check.txt; exit 1) # it finds the moves of Quackle's own recorded games
+          { cat "$Q/bin/quackle_bot.provenance" check.txt; echo "player: $B_SPEC"; echo "$CPU_LINE"; } > b.info
+          cat b.info
+          echo "B_CMD=proto:$Q/bin/quackle_bot $Q $LEX $THREADS $B_SPEC" >> "$GITHUB_ENV"
+          echo "B_INIT=" >> "$GITHUB_ENV"
+      - name: Build Wolges
+        if: startsWith(inputs.b_ref, 'wolges@')
+        run: |
+          W="$HOME/wolges"
+          git clone -q https://github.com/andy-k/wolges.git "$W" && git -C "$W" checkout -q "${B_REF#wolges@}"
+          sh tools/build_wolges_bot.sh "$W"
+          D="$HOME/wolges-data" && mkdir -p "$D" && cp "$LEX.kwg" "$LEX.klv2" "$D/"
+          { cat "$W/bin/wolges_bot.provenance"; echo "mode: ${B_SPEC}"; echo "data: $LEX.kwg/.klv2 from get-lexicon (MAGPIE's leave values)"; echo "$CPU_LINE"; } > b.info
+          cat b.info
+          echo "B_CMD=proto:$W/bin/wolges_bot $D $LEX $THREADS $B_SPEC" >> "$GITHUB_ENV"
           echo "B_INIT=" >> "$GITHUB_ENV"
       - name: Play
         run: |
