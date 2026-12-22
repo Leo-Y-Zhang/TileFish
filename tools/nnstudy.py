@@ -23,6 +23,7 @@ import numpy as np
 
 WEIGHTS, TAUS, DEALS = (0.25, 0.5, 0.75, 1.0), (0.0, 0.01, 0.02, 0.03, 0.05), (8, 16, 32, 64, 128)
 BAGS = ((8, 20), (21, 50), (51, 86))
+EQUITY = (0.0, 0.0005, 0.001, 0.002, 0.004)  # winning chance that a point of static equity adds to the net's first look
 SEED = 1
 
 
@@ -116,6 +117,25 @@ def summary(positions, total, boot):
     return s
 
 
+def quick(positions, boot):
+    """What choosing in an instant gains over the best static move (studies made with `quick`)."""
+    rng, rows = np.random.default_rng(SEED), []
+    positions = [p for p in positions if "q" in p and "a" in p]
+
+    def row(name, pick):
+        gain = [100 * (p["t"][c] - p["t"][int(np.argmax(p["st"]))]) for p, c in zip(positions, pick) if c >= 0]
+        if gain:
+            mean, lo, hi = interval(gain, boot, rng)
+            rows.append({"choice": name, "positions": len(gain), "gain": round(mean, 3), "ci95": [round(lo, 3), round(hi, 3)]})
+    if positions:
+        for t in positions[0]["q"]:
+            row(f"search {t} s", [p["q"][t] for p in positions])
+        row("the study's search", [0] * len(positions))
+        for b in EQUITY:
+            row(f"net, first look + {b} x equity", [int(np.argmax(np.asarray(p["a"]) + b * np.asarray(p["st"]))) for p in positions])
+    return rows
+
+
 def main(argv=None):
     a = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     a.add_argument("studies", nargs="+")
@@ -126,16 +146,21 @@ def main(argv=None):
     if len(positions) < 2:
         raise SystemExit("nnstudy: too few positions with a choice")
     s = summary(positions, total, args.boot)
+    s["quick"] = quick(positions, args.boot)
     if args.json:
         with open(args.json, "w", encoding="utf-8", newline="\n") as f:
             json.dump(s, f, indent=1)
             f.write("\n")
     for k, v in s.items():
-        if k != "rules":
+        if k not in ("rules", "quick"):
             print(f"{k}: {json.dumps(v)}")
     print(f"{'deals':>5} {'tau':>5} {'weight':>6} {'changed':>7} {'gain':>7}  95% interval (points of winning chance a move)")
     for r in s["rules"]:
         print(f"{r['deals']:5} {r['tau']:5} {r['weight']:6} {r['changed']:7} {r['gain']:7.3f}  {r['ci95'][0]:.3f} to {r['ci95'][1]:.3f}")
+    if s["quick"]:
+        print("choice, against the best static move (points of winning chance a move)")
+    for r in s["quick"]:
+        print(f"{r['choice']:36} {r['positions']:5} {r['gain']:7.3f}  {r['ci95'][0]:.3f} to {r['ci95'][1]:.3f}")
     return 0
 
 

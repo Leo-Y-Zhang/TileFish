@@ -10,15 +10,16 @@
 //
 //   g++ -O3 -std=c++17 -pthread tools/nnstudy.cpp -o nnstudy
 //   ./nnstudy LEXICON NET.nn NPOS SEED [first F] [sim SECONDS] [deals D] [play N] [finalists K]
-//             [margin M] [lo BAG] [hi BAG] [threads T] > study.jsonl
+//             [margin M] [root R] [quick T,T,...] [lo BAG] [hi BAG] [threads T] > study.jsonl
 //
 // Position number i depends only on SEED and i, so jobs with different `first` add up to one
 // study.  Each thread works on a position of its own.  One JSON object a line:
 //   i, bag, spread     the position's number, tiles in the bag, spread for the side to move
-//   m, post, n         the finalists, best first; the simulation's value of each and its iterations
+//   m, post, n, st     the finalists, best first; the simulation's value of each, its iterations, static equity
+//   q                  with `quick`: {seconds: the finalist that a simulation of that length picks, -1: none}
 //   d                  [finalist][deal]: the net's estimate less the win model's, 0 to 1
-//   a                  the net's estimate of the chance of winning after each finalist, one look each
-//                      (nets that judge positions after a move only)
+//   a                  the net's estimate of the chance of winning after each finalist: one look each if the
+//                      net judges positions after a move, else the mean over R racks dealt to the opponent
 //   ms                 thousandths of a second a net pass took
 //   t, tse             chance of winning when played out, less the first finalist's, and its error
 //   e                  the same for the final spread, in points;  t0: the first one's own chance
@@ -33,7 +34,8 @@ namespace {
 
 struct Args {
   std::string lexicon, net;
-  int npos = 0, first = 0, deals = 128, play = 1000, finalists = 6, lo = 8, hi = 86, threads = 4;
+  int npos = 0, first = 0, deals = 128, play = 1000, finalists = 6, root = 16, lo = 8, hi = 86, threads = 4;
+  std::vector<std::string> quick;
   u64 seed = 0;
   double sim = 4, margin = 0.05;
 };
@@ -74,24 +76,47 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
   int n = 0;
   while (n < (int)R.cands.size() && n < a.finalists && R.cands[n].n >= 2 && R.cands[0].post - R.cands[n].post <= a.margin) ++n;
   std::string out = fmt("{\"i\":%d,\"bag\":%d,\"spread\":%d,\"m\":[", i, P.bag_n, P.my_score - P.opp_score);
-  std::vector<double> post, iterations;
+  std::vector<double> post, iterations, equity;
   std::vector<Move> moves;
   for (int c = 0; c < n; ++c) {
     moves.push_back(R.cands[c].move);
     post.push_back(R.cands[c].post);
     iterations.push_back(R.cands[c].n);
+    equity.push_back(R.cands[c].static_eq);
     out += std::string(c ? "," : "") + "\"" + move_str(P.board, moves.back()) + "\"";
   }
-  out += "],\"post\":" + list(post, "%.5f") + ",\"n\":" + list(iterations, "%.0f");
-  if (app.nn.after) {  // one look at the position after each finalist
-    std::vector<double> first;
-    for (const Move& m : moves) {
-      const Position A = P.after(app.lex, m);
-      first.push_back(app.nn.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws).score());
-    }
-    out += ",\"a\":" + list(first, "%.5f");
+  out += "],\"post\":" + list(post, "%.5f") + ",\"n\":" + list(iterations, "%.0f") + ",\"st\":" + list(equity, "%.2f");
+  for (size_t q = 0; q < a.quick.size(); ++q) {
+    SimParams brief = sp;
+    brief.time_limit = std::atof(a.quick[q].c_str());
+    brief.seed = mix64(sp.seed ^ (0x717569636BULL + q)) | 1;
+    const Move best = sim.run(P, sim.candidates(P, sp.max_candidates), brief).cands[0].move;
+    int at = -1;
+    for (int c = 0; c < n; ++c)
+      if (moves[(size_t)c].same_as(best)) at = c;
+    out += (q ? ",\"" : ",\"q\":{\"") + a.quick[q] + "\":" + std::to_string(at) + (q + 1 == a.quick.size() ? "}" : "");
   }
   if (n < 2) return out + "}";
+  {
+    std::vector<double> first((size_t)n, 0.0);
+    int asked = 0;
+    SimParams stop = sp;  // play-outs that stop right after our move
+    stop.plies = 0;
+    stop.nn_weight = 1;
+    stop.nn_k = n;
+    stop.nn_margin = 1;
+    stop.nn_tau = 0;
+    stop.nn_deals = app.nn.after ? 1 : a.root;
+    stop.prune_z = 1e9;
+    SimResult copy = R;
+    const auto once = [&](const Simulator::Leaf& l, int) {
+      const float s = net_opinion(app.nn, l, ws);
+      first[(size_t)(asked++ % n)] += (1.0 - s) / stop.nn_deals;
+      return s;
+    };
+    sim.look(P, copy, stop, once, 1e9);
+    if (asked == n * stop.nn_deals) out += ",\"a\":" + list(first, "%.5f");
+  }
 
   // The net's look: on one thread it asks about deal 0 for every finalist, then deal 1, and so on.
   std::vector<double> gaps;
@@ -172,20 +197,26 @@ int main(int argc, char** argv) {
   for (int i = 5; ok && i + 1 < argc; i += 2) {
     const std::string k = argv[i];
     const double v = std::atof(argv[i + 1]);
+    if (k == "quick") {
+      std::istringstream in(argv[i + 1]);
+      for (std::string t; std::getline(in, t, ',');) a.quick.push_back(t);
+      continue;
+    }
     if (k == "first") a.first = (int)v;
     else if (k == "sim") a.sim = v;
     else if (k == "deals") a.deals = (int)v;
     else if (k == "play") a.play = (int)v;
     else if (k == "finalists") a.finalists = (int)v;
     else if (k == "margin") a.margin = v;
+    else if (k == "root") a.root = (int)v;
     else if (k == "lo") a.lo = (int)v;
     else if (k == "hi") a.hi = (int)v;
     else if (k == "threads") a.threads = (int)v;
     else ok = false;
   }
-  if (!ok || a.npos < 1 || a.lo < 8 || a.hi < a.lo || a.hi > 86 || a.deals < 2 || a.play < 2 || a.threads < 1) {
+  if (!ok || a.npos < 1 || a.lo < 8 || a.hi < a.lo || a.hi > 86 || a.deals < 2 || a.play < 2 || a.root < 1 || a.threads < 1) {
     std::fprintf(stderr, "usage: nnstudy LEXICON NET.nn NPOS SEED [first F] [sim SECONDS] [deals D] [play N] [finalists K]\n"
-                         "               [margin M] [lo BAG] [hi BAG] [threads T]\n");
+                         "               [margin M] [root R] [quick T,T,...] [lo BAG] [hi BAG] [threads T]\n");
     return 2;
   }
   App app;

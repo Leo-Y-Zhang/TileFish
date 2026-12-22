@@ -60,6 +60,16 @@ def test_the_rule_is_the_engines():
     assert 0.5 * trust * 0.03 < 0.01 and nnstudy.choose(p, 0.5, 0.01, 4) == 0
 
 
+def test_quick_choices_are_set_against_the_best_static_move():
+    # The static favourite is the second finalist; the third is 3 points better and the first is 1 better.
+    p = {"st": [30.0, 35.0, 20.0], "t": [0.0, -0.01, 0.02], "a": [0.50, 0.49, 0.53], "q": {"0.1": 1, "1": 2, "4": -1}}
+    rows = {r["choice"]: r["gain"] for r in nnstudy.quick([p, p], 200)}
+    assert rows["search 0.1 s"] == 0 and rows["search 1 s"] == pytest.approx(3) and "search 4 s" not in rows
+    assert rows["the study's search"] == pytest.approx(1)
+    assert rows["net, first look + 0.0 x equity"] == pytest.approx(3)
+    assert rows["net, first look + 0.004 x equity"] == pytest.approx(0)  # 0.62, 0.63 and 0.61
+
+
 def test_a_position_counted_twice_is_refused(tmp_path):
     f = tmp_path / "a.jsonl"
     f.write_text("\n".join(json.dumps(p) for p in study(1, n=2)) + "\n", encoding="utf-8")
