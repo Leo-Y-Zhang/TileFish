@@ -26,8 +26,9 @@ move, so that a short turn does not cost it games:
   - The solvers deepen step by step (`id`, as in Macondo's own app, shell and game analysis).  At the full depth
     alone, cut off after 0.1 s, `go auto` had no answer to 22 endgames in 100 and passed.
   - With less than SOLVER_FROM seconds a move, the turn with one tile in the bag is simulated like those before it.
-    On one thread the solver did not finish even one ply in 71 of 75 such turns within 1 s, nor in any within 0.3 s,
-    and it ran on for up to half a second after its time.
+    On one thread the solver rarely finishes even one ply of it within 1 s, and never within 0.3 s; stopped, it answers
+    with the best play so far.  Over 197 such turns, in points of winning chance over the best static move, that answer
+    was worth 0.8 after 0.1 s, 2.0 after 0.3 s and 3.6 after 1 s, a simulation of 15 candidates 2.1, 2.5 and 2.8.
 
 The time counts from "go": the engine is told to stop a little before the end of it.  Before each
 "bestmove" comes one "info" line, a JSON object: the phase, what the search reached, and
@@ -43,7 +44,7 @@ import sys
 import time
 
 MARGIN = 0.004  # seconds before the end of the turn at which a search is stopped: a sample of a simulation takes up to 3.5 ms
-SOLVER_FROM = 10  # seconds a move from which the pre-endgame solver is used
+SOLVER_FROM = 1  # seconds a move from which the pre-endgame solver is used
 GRACE = 0.0015  # and how long its answer may then take before the last depth it finished is played
 SIM = "stopcondition 99 cycle 1 summaries 0"  # BestBot's (goAuto), but for the summaries, which nobody reads here
 EMPTY = "/".join(["15"] * 15)
