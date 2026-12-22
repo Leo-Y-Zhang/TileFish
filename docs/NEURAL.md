@@ -450,8 +450,14 @@ searching to 0.03. What whole settings of the engine choose on one thread (`tool
 Sharing a short search out by halves is worth about three times its time, needs no net, and
 depends little on its settings (a prior that is right to within 3, 4 or 6 points; candidates left
 out at 1.6, 2.4 or 3.2 standard errors; 15 or 30 candidates: all within 0.02). Such a small
-net adds nothing measurable to it. Its matches will be registered in `experiments/README.md`
-(section 15) before any is played.
+net adds nothing measurable to it. Late in the game (4,800 positions with 2 to 7 tiles in the bag,
+`experiments/nnstudy-dev-late.jsonl.gz`) it gains more still: 0.68 points a move at 0.1 s, 0.37 at
+0.3 s, 0.08 at 1 s. `experiments/README.md`, section 15, registers its matches.
+
+**Deeper searches.** With the time shared out by halves, looking four plies ahead instead of two
+pays from 3 s a move: 0.54 against 0.46 (difference 0.08, 0.05 to 0.10), at 6 s 0.55 against 0.47, and
+six plies are no better than four (0.55). Sections 1 and 10 of `experiments/README.md` had found
+nothing in a deeper search that shared its time as the default does.
 
 **In the browser.** One look of a net of width 128 takes the page's engine 27 ms as it is built now
 and 6.4 ms with WebAssembly's vector instructions (`-msimd128`; width 64: 8.1 and 2.1 ms), measured on

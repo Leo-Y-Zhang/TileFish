@@ -13,9 +13,9 @@ permissions:
 env:
   NET: nets/ENABLE-2 # or, if TRIAL is not empty, the net of a trial: RUN:ARTIFACT of nn-trial.yml
   TRIAL: ""
-  SEED: 700002 # development positions only
+  SEED: 700001 # development positions only
   FIRST: 0 # the first position's number
-  EACH: 240 # positions a job
+  EACH: 528 # positions a job
   # Of second opinions, the first net: the settings below, positions 0 to 479 (docs/NEURAL.md, Results).
   # Of quick choices: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1; positions 0 to 959 are in experiments/nnstudy-quick-dev.jsonl.gz.
   # Then 9,600 more positions whose moves were played out (finalists 30 margin 1 sim 0.3 deals 2 play 500 root 1), a yardstick
@@ -23,20 +23,18 @@ env:
   # Whole settings of the engine (TRIES), scored on play-outs made before (TRUTH), all 10,560 positions: the default, halve=1 and
   # nnprior=1.3 at 0.05 to 1 s; the settings of halve=1 (tau, z, cands, plies) at 0.1 and 0.3 s (docs/NEURAL.md, Results).
   # Late in the game: 4,800 positions with 2 to 7 tiles in the bag, seed 700002, every plausible move played out to the end 1,000
-  # times (finalists 30 margin 1 sim 0.1 deals 2 play 1000 root 1 lo 2 hi 7): experiments/nnstudy-dev-late.jsonl.gz.  Now halve=1 there.
-  ARGS: finalists 30 margin 1 sim 0.05 deals 2 play 2 root 1 lo 2 hi 7
-  TRUTH: experiments/nnstudy-dev-late.jsonl.gz
+  # times (finalists 30 margin 1 sim 0.1 deals 2 play 1000 root 1 lo 2 hi 7): experiments/nnstudy-dev-late.jsonl.gz; halve=1 there at
+  # 0.05 to 3 s (experiments/README.md, section 15).  Then 2, 4 and 6 plies at 3 and 6 s.  Now 2, 3 and 4 plies at 1 to 3 s.
+  ARGS: finalists 30 margin 1 sim 0.05 deals 2 play 2 root 1
+  TRUTH: experiments/nnstudy-quick-dev.jsonl.gz experiments/nnstudy-dev-960.jsonl.gz
   TRIES: >-
-    champion:time=0.05;
-    champion:time=0.05,halve=1;
-    champion:time=0.1;
-    champion:time=0.1,halve=1;
-    champion:time=0.3;
-    champion:time=0.3,halve=1;
-    champion:time=1;
     champion:time=1,halve=1;
-    champion:time=3;
-    champion:time=3,halve=1
+    champion:time=1,halve=1,plies=3;
+    champion:time=1,halve=1,plies=4;
+    champion:time=2,halve=1;
+    champion:time=2,halve=1,plies=3;
+    champion:time=2,halve=1,plies=4;
+    champion:time=3,halve=1,plies=3
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -70,6 +68,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
+      max-parallel: 16 # of the 20 machines the organisation has at once
       matrix:
         job: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
