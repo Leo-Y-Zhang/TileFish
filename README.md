@@ -821,6 +821,19 @@ tries every word everywhere, the fast best-play search against full generation
 full generation (`verifyendgame`); these checks are not proofs. `benchgen`, `benchsim`
 and `benchendgame` measure speed on fixed positions.
 
+## What changed since 2.2 (not released yet)
+
+* **Short searches are stronger.** When Tilefish looks for a move to play and has up to a
+  second of one thread's time, it now shares that time out by halves: after each round the
+  better half of the candidates goes on, until two are left. Against the old search, 16,000
+  games each, it scored 52.4% (51.7 to 53.1) at 0.1 s a move, 51.3% (50.6 to 52.0) at 0.3 s
+  and 50.0% (49.4 to 50.6) at 1 s ([section 15](experiments/README.md)). Longer searches,
+  hints and reviews are as before; `halve=0` and `halve=1` decide it for searches of any length.
+* **Timed searches keep to their time.** At 0.1 s a move the old search took 19 ms too long, or
+  more, on one move in twenty. No batch is now planned to take more than half of the time left.
+* **Windows builds have 8 MB of stack**, as on Linux and macOS. The self-test, which has grown,
+  needed more than Visual Studio's 1 MB.
+
 ## What changed in 2.2
 
 * **The browser version** ([tilefishdev.github.io/TileFish](https://tilefishdev.github.io/TileFish/)),
