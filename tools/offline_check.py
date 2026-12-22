@@ -164,7 +164,7 @@ def main(argv=None):
     if view == "after":  # nothing is left to judge where the move ended the game
         going = (recs["bag"] > 0) | (recs["rack"].sum(axis=1) > 0)
         recs, games = np.asarray(recs)[going], games[going]
-    net = train.Net(**train.net_args(record["config"])).eval()
+    net = train.make(train.net_args(record["config"])).eval()
     net.load_state_dict(torch.load(args.model, map_location="cpu", weights_only=True))
     y = recs["result"] / 2.0
     spread = recs["my_score"].astype(np.int64) - recs["opp_score"]

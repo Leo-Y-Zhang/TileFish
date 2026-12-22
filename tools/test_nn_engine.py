@@ -40,20 +40,22 @@ NETS = {
     "squares": dict(tokens="squares", layers=6, width=128, heads=8, ff=4),
     "lines": dict(tokens="lines", layers=6, width=256, heads=8, ff=4),
 }
+SMALL = dict(tokens="fast", layers=0, width=48, heads=0, ff=0, view="after", base="static")
 PATHS = {"avx2": {"TILEFISH_NO_SIMD": ""}, "plain": {"TILEFISH_NO_SIMD": "1"}}
 
 
 def make_net(folder, name):
     """A net with random weights, saved the way train.py saves one and exported: (net, model.pt, train.json, .nn file)."""
     torch.manual_seed(5)
-    net = train.Net(**NETS[name]).eval()
+    config = SMALL if name == "fast" else NETS[name]
+    net = train.make(config).eval()
     with torch.no_grad():
         for p in net.parameters():  # as after training: no bias is 0, attention is choosy and gelu is off its straight parts
             p.mul_(1.5).add_(0.05 * torch.randn_like(p))
     model, record, out = (os.path.join(str(folder), name + end) for end in (".pt", ".json", ".nn"))
     torch.save(net.state_dict(), model)
     with open(record, "w", encoding="utf-8") as f:
-        json.dump({"config": {**NETS[name], "lexicon": "ENABLE"}}, f)
+        json.dump({"config": {**config, "lexicon": "ENABLE"}}, f)
     export_net.main(["--model", model, "--record", record, "--out", out])
     return net, model, record, out
 
@@ -129,12 +131,16 @@ def test_the_engine_gives_pytorchs_numbers(name, path, nets, positions):
     assert " ms a pass" in bench and bench.split()[-1] == path, bench
 
 
-@pytest.mark.parametrize("base", ["none", "static"])
-def test_a_net_of_the_view_after_judges_moves(base, nets, tmp_path):
-    net, model, record, plain = nets("tiny-lines")
+@pytest.mark.parametrize("kind,base,path", [("tiny-lines", "none", "avx2"), ("tiny-lines", "static", "avx2"),
+                                            ("fast", "static", "avx2"), ("fast", "static", "plain")])
+def test_a_net_of_the_view_after_judges_moves(kind, base, path, nets, tmp_path):
+    if path == "avx2" and not has_avx2():
+        pytest.skip("this processor has no AVX2")
+    net, model, record, _ = nets(kind)
+    plain = nets("tiny-lines")[3]
     with open(record, encoding="utf-8") as f:
         config = {**json.load(f)["config"], "view": "after", "base": base}
-    weights, net = net.state_dict(), train.Net(**train.net_args(config)).eval()
+    weights, net = net.state_dict(), train.make(train.net_args(config)).eval()
     net.load_state_dict(weights)
     (tmp_path / "after.json").write_text(json.dumps({"config": config}), encoding="utf-8")
     file, tsv, feat = tmp_path / "after.nn", tmp_path / "s.tsv", tmp_path / "s.feat"
@@ -151,8 +157,9 @@ def test_a_net_of_the_view_after_judges_moves(base, nets, tmp_path):
         start = torch.from_numpy(np.stack([recs["base_spread"], recs["base_logit"]], 1))
         logits, spread = net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")), start)
         want = torch.softmax(logits.double(), 1).numpy()
-    loaded, *got = engine([f"nn load {file}", *(c for cgp in cgps for c in (f"position cgp {cgp}", "nn moves 1"))])
+    loaded, *got = engine([f"nn load {file}", *(c for cgp in cgps for c in (f"position cgp {cgp}", "nn moves 1"))], **PATHS[path])
     assert "after a move" in loaded and len(got) == len(cgps) == len(recs) >= 150, (loaded, len(got), len(recs))
+    assert loaded.endswith(path) and ("small" in loaded) == (kind == "fast"), loaded
     got = [json.loads(line) for line in got]
     p = np.array([[g["p_loss"], g["p_draw"], g["p_win"]] for g in got])
     assert want.std(axis=0).max() > 0.01 and np.abs(p - want).max() <= 1e-4

@@ -7,10 +7,44 @@ on:
     inputs:
       games: { description: "training games, six positions each, four moves judged in each", default: "42000" }
       jobs: { description: "designs of each job, a JSON list of lists", default: '[["width=64"]]' }
+      check: { description: "yes: only build the engine and test the small net in it", default: "no" }
 permissions:
   contents: read
 jobs:
+  check:
+    if: inputs.check == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and install, side by side
+        run: |
+          set -eu
+          (python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy pytest &&
+            /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu) & install=$!
+          g++ -O2 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay & selfplay=$!
+          g++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish
+          wait $selfplay; wait $install
+      - name: The engine's own tests and the fixed checksum
+        run: |
+          ./tilefish --threads 2 "selftest quick" > self.txt || true
+          grep -E "FAIL|small net|net.s look|neural|passed|failed" self.txt; ! grep -q FAIL self.txt
+          ./tilefish --lexicon ENABLE.txt "benchsim 0 1 3000" | tee /dev/stderr | grep -q "checksum 349.2837"
+      - name: The engine against PyTorch
+        if: always()
+        run: /tmp/venv/bin/python -m pytest -q -x tools/test_nn_engine.py -k "after or header or before_the_first_deal" 2>&1 | tail -25
+      - name: A small net from the trainer, through the exporter, into the engine
+        if: always()
+        run: |
+          set -eu
+          ./selfplay ENABLE.txt train.tsv 1500 200000 first 850000000 sample 6 candidates 4 deals 8 threads 4
+          ./selfplay ENABLE.txt val.tsv 200 900000 sample 1 candidates 16 deals 16 threads 4
+          /tmp/venv/bin/python tools/train.py --data train.tsv --val val.tsv --selfplay ./selfplay --words ENABLE.txt --out run \
+            --view after --base static --deals 8 --ahead 1 --tokens fast --width 64 --batch 512 --lr 2e-3 --epochs 1 --seed 1
+          /tmp/venv/bin/python tools/export_net.py --model run/model.pt --record run/train.json --out net.nn
+          printf 'nn load net.nn\nnn moves 3\nnn bench 2000\nplayer champion:halve=1,nnleaf=1,time=0.3\ngo\nquit\n' | ./tilefish --quiet --threads 1 --lexicon ENABLE.txt
   trial:
+    if: inputs.check != 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:

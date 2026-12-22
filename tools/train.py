@@ -16,6 +16,8 @@ is a transformer encoder (6 layers, width 128, 8 heads by default) over one toke
   --tokens squares   a token a square: 254 tokens, about 1.2 million parameters by default
   --tokens lines     a token a row and a token a column, each holding its 15 squares and the
                      letters that fit along it: 59 tokens, so several times cheaper at one width
+  --tokens fast      no transformer at all: the rows and columns pass two small layers and are added
+                     up, a few microseconds a look, for the end of every play-out (class FastNet)
 
 and judges a position before a move, as the player to move sees it, or with --view after right
 after one, as the player who made it sees it before drawing (`selfplay features ... after`).
@@ -174,6 +176,59 @@ class Net(nn.Module):
             wdl = wdl + base[:, 1:] * base.new_tensor([-0.5, 0.0, 0.5])
             spread = spread + base[:, 0] / SPREAD_SCALE
         return wdl, spread
+
+
+class FastNet(nn.Module):
+    """A net cheap enough to judge the end of every play-out (--tokens fast).
+
+    Every row and every column passes two small layers: what stands on each of its squares (a letter, a blank; on an
+    empty one the letters that do not fit along the line) together with the tiles kept and unseen and the state, and
+    then a mix of what came out.  Lines with the same premium squares share their weights, a row with a column too, so
+    that turning the board changes nothing.  The lines are added up and meet the tiles once more in a last layer."""
+    INPUTS, ABOUT = 26 + 1 + 26, 3 * TILE_TYPES + 6
+
+    def __init__(self, width=64, base="none", second=0, last=32, **_):
+        super().__init__()
+        kinds, second, self.base = SIDE // 2 + 1, second or width, base == "static"
+        self.squares = nn.Parameter(torch.empty(kinds, SIDE * self.INPUTS, width).uniform_(-0.05, 0.05))
+        self.line_bias = nn.Parameter(torch.empty(kinds, width).uniform_(-0.1, 0.1))
+        self.tiles = nn.Linear(self.ABOUT, kinds * width, bias=False)
+        self.join = nn.Linear(width, second)
+        self.end = nn.Linear(second + self.ABOUT, last)
+        self.wdl, self.spread = nn.Linear(last, 3), nn.Linear(last, 1)
+        if self.base:  # before training the net says what the static evaluation says
+            for p in (self.wdl.weight, self.wdl.bias, self.spread.weight, self.spread.bias):
+                nn.init.zeros_(p)
+            with torch.no_grad():
+                self.wdl.bias[1] = -4.0  # draws are rare
+        self.register_buffer("tile_scale", torch.tensor(TILE_SCALE))
+        self.register_buffer("state_scale", torch.tensor(STATE_SCALE))
+        self.register_buffer("kind", torch.tensor([min(i, SIDE - 1 - i) for i in range(SIDE)] * 2), persistent=False)
+
+    @staticmethod
+    def line_inputs(squares):
+        """[n, 30, 795]: the 15 rows, then the 15 columns, with what stands on each of their 15 squares."""
+        grid = squares.reshape(-1, SIDE, SIDE, ft.SQUARE_FEATURES)
+        there, empty = grid[..., 1:28], grid[..., :1]
+        across, down = (torch.cat([there, empty - empty * grid[..., at:at + 26]], dim=-1) for at in (33, 59))
+        return torch.cat([across, down.transpose(1, 2)], dim=1).flatten(2)
+
+    def forward(self, squares, tiles, state, base=None):
+        about = torch.cat([(tiles / self.tile_scale).transpose(1, 2).flatten(1), state / self.state_scale], dim=1)
+        lines = torch.bmm(self.line_inputs(squares).transpose(0, 1), self.squares[self.kind]).transpose(0, 1)
+        lines = lines + self.line_bias[self.kind] + self.tiles(about).view(len(about), SIDE // 2 + 1, -1)[:, self.kind]
+        pooled = torch.relu(self.join(torch.relu(lines))).mean(1)
+        h = torch.relu(self.end(torch.cat([pooled, about], dim=1)))
+        wdl, spread = self.wdl(h), self.spread(h).squeeze(-1)
+        if self.base:
+            wdl = wdl + base[:, 1:] * base.new_tensor([-0.5, 0.0, 0.5])
+            spread = spread + base[:, 0] / SPREAD_SCALE
+        return wdl, spread
+
+
+def make(shape):
+    """An untrained net of a shape from net_args."""
+    return (FastNet if shape["tokens"] == "fast" else Net)(**shape)
 
 
 def net_args(config):
@@ -494,7 +549,7 @@ def parse(argv):
     a.add_argument("--ahead", type=float, default=0.0, help="weight of that look as a label, against 1 less it for the result")
     a.add_argument("--ahead-points", type=float, default=SPREAD_WEIGHT, help="weight of its spread's squared error")
     a.add_argument("--init", help="weights to start from (a model.pt of the same shape) instead of random ones")
-    a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
+    a.add_argument("--tokens", choices=["squares", "lines", "fast"], default="squares")
     a.add_argument("--stem", choices=["flat", "conv"], default="flat", help="conv: a line's token looks along the line first (--tokens lines)")
     a.add_argument("--fit", action="store_true", help="tell each square how likely unseen tiles fit it, and how many held ones do")
     a.add_argument("--see-base", action="store_true", help="the static evaluation's numbers as inputs too (--base static)")
@@ -594,7 +649,7 @@ def main(argv=None):
     config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead,
                   ahead_points=args.ahead_points, candidates=group, stem=args.stem, fit=args.fit, see_base=args.see_base,
                   last_lr=args.last_lr)
-    net = Net(**net_args(config))
+    net = make(net_args(config))
     if args.init:
         try:
             net.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=True))
@@ -616,7 +671,7 @@ def main(argv=None):
         "network": "docs/NEURAL.md stage 1",
         "config": config,
         "parameters": sum(p.numel() for p in net.parameters()),
-        "tokens": net.place.shape[1],
+        "tokens": 2 * SIDE if args.tokens == "fast" else net.place.shape[1],
         "targets": {"wdl": "cross-entropy (loss, draw, win)", "spread": f"squared error of spread/{SPREAD_SCALE:g}",
                     "spread_weight": SPREAD_WEIGHT},
         "data": [s.info for s in shards],

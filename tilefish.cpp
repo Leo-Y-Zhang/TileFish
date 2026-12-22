@@ -2399,9 +2399,141 @@ struct StaticBase {
   }
 };
 
+// A net cheap enough to judge the end of every play-out (`--tokens fast` in tools/train.py): a few microseconds a
+// look, where the nets below take a thousand.  Every row and every column of the board (a line) goes through two small
+// layers: what stands on its squares (a letter, a blank; on an empty one the letters that do not fit along the line)
+// together with the tiles kept and unseen, and then a mix of what came out.  Lines with the same premium squares share
+// their weights, a row with a column too.  The lines are added up and meet the tiles once more in a last layer.  The
+// first layer only adds up rows of weights, and few of them: most squares are empty and take any letter.
+struct FastNet {
+  static constexpr int KINDS = N / 2 + 1, LINES = 2 * N, INPUTS = 26 + 1 + 26, ABOUT = 3 * NLET + 6;
+  struct Workspace {
+    std::array<int, 3> shape{{0, 0, 0}};
+    FloatArray kinds, lines, joined, pooled, hidden;
+  };
+  int width = 0, second = 0, last = 0;  // numbers a line, a line after the mix, and in the last layer (0: no net)
+
+  static size_t weights(size_t W, size_t V, size_t H) {
+    return KINDS * W * (N * INPUTS + 1 + ABOUT) + V * (W + 1) + H * (V + ABOUT + 1) + 4 * (H + 1);
+  }
+  // From the scales of the inputs and then the weights, in the order of tools/export_net.py.
+  void set(const float* scales, const float* at, int W, int V, int H) {
+    width = W;
+    second = V;
+    last = H;
+    auto copy = [&](FloatArray& to, size_t count) {
+      to.reset(count);
+      std::memcpy(to.data(), at, count * sizeof(float));
+      at += count;
+    };
+    const size_t K = (size_t)KINDS * W;
+    copy(squares, K * N * INPUTS);
+    copy(bias, K);
+    tiles.reset(K * ABOUT);
+    for (size_t o = 0; o < K; ++o)
+      for (size_t i = 0; i < ABOUT; ++i) tiles.data()[i * K + o] = at[o * ABOUT + i];
+    at += K * ABOUT;
+    join.set(at, at + (size_t)V * W, W, V, V);
+    at += (size_t)V * (W + 1);
+    end.set(at, at + (size_t)H * (V + ABOUT), V + ABOUT, H, H);
+    at += (size_t)H * (V + ABOUT + 1);
+    copy(out, 4 * (size_t)(H + 1));
+    none.reset(K * N);
+    for (int k = 0; k < KINDS * N; ++k)
+      for (int L = 1; L <= 26; ++L) net_add(none.data() + (size_t)k * W, unfit_row(k, L), W);
+    for (int i = 0; i < ABOUT; ++i) scale[(size_t)i] = 1.f / scales[i < 3 * NLET ? i / NLET : i - 3 * NLET + 3];
+  }
+
+  // The log-odds of a loss, a draw and a win and the final spread in hundreds of points, all but for what the static
+  // evaluation says.  `about` as in NeuralNet::embed.
+  std::array<double, 4> look(const NetKernels& kn, const Board& b, const Rack& kept, const Rack& unseen,
+                             const std::array<int, 6>& about, Workspace& ws) const {
+    fit(ws);
+    const int W = width, K = KINDS * W;
+    float *kinds = ws.kinds.data(), *lines = ws.lines.data(), *joined = ws.joined.data(), *pooled = ws.pooled.data();
+    float *in = pooled + second, *hidden = ws.hidden.data();  // the tiles and the state follow the lines' sum
+    for (int L = 0; L < NLET; ++L) {
+      in[L] = (float)kept.c[L];
+      in[NLET + L] = (float)unseen.c[L];
+      in[2 * NLET + L] = (float)unseen.c[L] / (float)std::max(1, unseen.n);
+    }
+    for (int i = 0; i < 6; ++i) in[3 * NLET + i] = (float)about[(size_t)i];
+    std::memcpy(kinds, bias.data(), sizeof(float) * K);
+    for (int i = 0; i < ABOUT; ++i) {
+      in[i] *= scale[(size_t)i];
+      if (in[i] != 0) net_add(kinds, tiles.data() + (size_t)i * K, K, in[i]);
+    }
+    for (int l = 0; l < LINES; ++l) std::memcpy(lines + l * W, kinds + kind(l % N) * W, sizeof(float) * W);
+    for (int s = 0; s < NSQ; ++s) {
+      const int row = s / N, col = s % N;
+      float *across = lines + row * W, *down = lines + (N + col) * W;
+      const int at = kind(row) * N + col, at_down = kind(col) * N + row;
+      if (const u8 t = b.sq[s]) {
+        for (const auto& x : {std::make_pair(across, at), std::make_pair(down, at_down)}) {
+          const float* rows = squares.data() + (size_t)x.second * INPUTS * W;
+          net_add(x.first, rows + (tile_letter(t) - 1) * W, W);
+          if (tile_blank(t)) net_add(x.first, rows + 26 * W, W);
+        }
+      } else {
+        add_unfit(across, at, b.xchk[0][s]);
+        add_unfit(down, at_down, b.xchk[1][s]);
+      }
+    }
+    positive(lines, LINES * W);
+    join.apply(kn, lines, W, LINES, joined, second);
+    positive(joined, LINES * second);
+    std::fill(pooled, pooled + second, 0.f);
+    for (int l = 0; l < LINES; ++l) net_add(pooled, joined + l * second, second, 1.f / LINES);
+    end.apply(kn, pooled, 0, 1, hidden, last);
+    positive(hidden, last);
+    std::array<double, 4> z{{0, 0, 0, 0}};
+    for (int k = 0; k < 4; ++k) {  // the three weights a number and three constants, then the same for the spread
+      const float* w = out.data() + (k < 3 ? k * last : 3 * (last + 1));
+      z[(size_t)k] = k < 3 ? out.data()[3 * last + k] : w[last];
+      for (int i = 0; i < last; ++i) z[(size_t)k] += (double)w[i] * hidden[i];
+    }
+    return z;
+  }
+
+ private:
+  FloatArray squares;  // [kind of line][its square][input]: a row of `width` numbers each
+  FloatArray none;     // [kind of line][its square]: the rows for all 26 letters that do not fit, added up
+  FloatArray bias;     // [kind of line]
+  FloatArray tiles;    // [input][kind of line]
+  NetLinear join, end;
+  FloatArray out;
+  std::array<float, ABOUT> scale{};
+
+  static int kind(int i) { return std::min(i, N - 1 - i); }
+  const float* unfit_row(int at, int L) const { return squares.data() + ((size_t)at * INPUTS + 26 + L) * width; }
+  static void positive(float* x, int n) {
+    for (int i = 0; i < n; ++i) x[i] = x[i] > 0 ? x[i] : 0.f;
+  }
+  // The letters that do not fit on an empty square, or all of them less those that do, whichever are fewer.
+  void add_unfit(float* line, int at, u32 fits) const {
+    if (fits == ALL_LETTERS) return;
+    const u32 unfit = ALL_LETTERS & ~fits;
+    int n = 0;
+    for (u32 m = unfit; m; m &= m - 1) ++n;
+    if (n > 13) net_add(line, none.data() + (size_t)at * width, width);
+    for (u32 m = n > 13 ? fits : unfit; m; m &= m - 1) net_add(line, unfit_row(at, lowest_bit64(m)), width, n > 13 ? -1.f : 1.f);
+  }
+  void fit(Workspace& ws) const {
+    const std::array<int, 3> shape{{width, second, last}};
+    if (ws.shape == shape) return;
+    ws.shape = shape;
+    ws.kinds.reset((size_t)KINDS * width);
+    ws.lines.reset((size_t)LINES * width);
+    ws.joined.reset((size_t)LINES * second);
+    ws.pooled.reset((size_t)second + ABOUT);
+    ws.hidden.reset((size_t)last);
+  }
+};
+
 struct NeuralNet {
   // One thread's scratch memory: `eval` makes it fit the net, so one may serve several nets in turn.
   struct Workspace {
+    FastNet::Workspace fast;
     std::array<int, 4> shape{{0, 0, 0, 0}};
     FloatArray x, y, normed, queries, keys, key_panels, values, attention, mixed, hidden;
   };
@@ -2410,6 +2542,7 @@ struct NeuralNet {
   bool after = false;  // judges a position right after a move (Position::after); if false, before one
   bool from_static = false;  // its output is added to what the static evaluation says there (StaticBase)
   int layers = 0, width = 0, heads = 0, ff = 0, tokens = 0;
+  FastNet fast;                            // the small kind, if the file holds one; then nothing below is used
   std::string lexicon;                     // the word list it was trained with
   std::string sha256;                      // of the model.pt it was made from
   const NetKernels* kernels = &NET_PLAIN;  // chosen when it is loaded
@@ -2451,17 +2584,22 @@ struct NeuralNet {
     n.ff = number("ff");
     n.lexicon = field["lexicon"];
     n.sha256 = field["sha256"];
-    if ((!n.lines && field["tokens"] != "squares") || (!n.after && view != "move") ||
+    const bool small = field["tokens"] == "fast";
+    const int second = number("second"), last = number("last");
+    if (small ? !n.after || !n.from_static || std::min({n.width, second, last}) < 16 || std::max({n.width, second, last}) > 1024 ||
+                    (n.width | second | last) % 16 :
+        (!n.lines && field["tokens"] != "squares") || (!n.after && view != "move") ||
         (n.from_static && (field["base"] != "static" || !n.after)) || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
         n.width % 16 || n.heads < 1 || n.width % n.heads || n.ff < 1 || n.ff > 16) {
       err = "a net of a shape this engine does not run: " + head;
       return false;
     }
-    n.tokens = (n.lines ? 2 * N : NSQ) + NLET + 2;
-    const size_t W = (size_t)n.width, F = W * n.ff, T = (size_t)n.tokens, D = W / n.heads;
+    n.tokens = small ? FastNet::LINES : (n.lines ? 2 * N : NSQ) + NLET + 2;
+    const size_t W = (size_t)n.width, F = W * n.ff, T = (size_t)n.tokens, D = small ? 0 : W / n.heads;
     const size_t inputs = n.lines ? N * LINE_INPUTS : SQUARE_INPUTS;
     // The file's tensors one by one, added up: what does not grow with the width, what lies outside the layers, the layers.
-    const size_t total = 13 + W * (inputs + T + 19) + n.layers * (4 * W * W + 2 * F * W + F + 9 * W);
+    const size_t total = small ? 9 + FastNet::weights(W, (size_t)second, (size_t)last) :
+                                 13 + W * (inputs + T + 19) + n.layers * (4 * W * W + 2 * F * W + F + 9 * W);
     if (bytes.size() - body != 4 * total) {
       err = fmt("%zu bytes of weights, not the %zu of its shape (cut short?)", bytes.size() - body, 4 * total);
       return false;
@@ -2475,6 +2613,13 @@ struct NeuralNet {
         err = "a weight that is not a number";
         return false;
       }
+    }
+
+    if (small) {
+      n.fast.set(weights.data(), weights.data() + 9, n.width, second, last);
+      n.kernels = &net_kernels();
+      *this = std::move(n);
+      return true;
     }
 
     float* at = weights.data();  // the next tensor of the file
@@ -2549,6 +2694,8 @@ struct NeuralNet {
   NetEval eval(const Board& b, const Rack& rack, const Rack& unseen, int my_score, int opp_score, int bag_n, int opp_n,
                int zeros, Workspace& ws, const StaticBase& from = StaticBase()) const {
     const NetKernels& kn = *kernels;
+    if (fast.width)
+      return answer(fast.look(kn, b, rack, unseen, {{my_score, opp_score, my_score - opp_score, bag_n, opp_n, zeros}}, ws.fast), from);
     const int T = tokens, W = width, D = W / heads, F = W * ff;
     const int columns = up16(T), D16 = up16(D);  // tokens and a head's values in whole panels
     const size_t mixed_step = mixed_row(), hidden_step = hidden_row();
@@ -2603,13 +2750,18 @@ struct NeuralNet {
       for (int i = 0; i < W; ++i) z += (double)a.data()[(size_t)out * W + i] * normed[i];
       return z;
     };
-    const double z[3] = {output(wdl, 0, 3) - from.logit / 2, output(wdl, 1, 3), output(wdl, 2, 3) + from.logit / 2}, top = std::max({z[0], z[1], z[2]});
+    return answer({{output(wdl, 0, 3), output(wdl, 1, 3), output(wdl, 2, 3), output(spread, 0, 1)}}, from);
+  }
+
+  // From the last layer's numbers: loss, draw and win, and the spread in hundreds of points, as it was trained.
+  static NetEval answer(const std::array<double, 4>& out, const StaticBase& from) {
+    const double z[3] = {out[0] - from.logit / 2, out[1], out[2] + from.logit / 2}, top = std::max({z[0], z[1], z[2]});
     const double p[3] = {std::exp(z[0] - top), std::exp(z[1] - top), std::exp(z[2] - top)}, sum = p[0] + p[1] + p[2];
     NetEval e;
     e.loss = (float)(p[0] / sum);
     e.draw = (float)(p[1] / sum);
     e.win = (float)(p[2] / sum);
-    e.spread = (float)(100 * output(spread, 0, 1)) + from.spread;  // trained in hundreds of points
+    e.spread = (float)(100 * out[3]) + from.spread;
     return e;
   }
 
@@ -4319,6 +4471,10 @@ struct SimParams {
   // for static equity as the prior.  Nets of the view after a move, with more than playout_bag tiles in the bag.
   double nn_prior = 0;        // weight of what it adds to the static evaluation (0: off)
   double nn_prior_tau = 3.0;  // how far off the two together usually are, in points (shrink_tau's part)
+  // The net at the end of every play-out (docs/NEURAL.md, `nnleaf`): what it adds to the static evaluation there
+  // counts this much (0: off).  For a net of a few microseconds a look, of the view after a move, with more than
+  // playout_bag tiles in the bag.
+  double nn_leaf = 0;
   // For short searches: candidates that the prior alone puts far behind are left out, and the time is cut into as
   // many rounds as it takes to halve the others down to two; after each, the better half goes on.
   bool halve = false;
@@ -4441,6 +4597,9 @@ class Simulator {
  public:
   Simulator(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), lt_(lt), wm_(wm) {}
 
+  // The net that `nn_leaf` asks (kept by the caller; null: none).
+  void set_net(const NeuralNet* net) { net_ = net; }
+
   // Top candidates by static equity for position P (`generated`: how many legal moves there were).
   std::vector<Move> candidates(const Position& P, int max_n, int* generated = nullptr, const Move* keep = nullptr) const {
     MoveGen gen(lex_, lt_);
@@ -4497,6 +4656,9 @@ class Simulator {
     }
     std::vector<std::unique_ptr<MoveGen>> gens;
     for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
+    const bool ask = sp.nn_leaf > 0 && net_ && net_->loaded() && net_->after && P.bag_n > sp.playout_bag;
+    std::vector<Second> seconds(ask ? (size_t)nthreads : 0);  // each thread's second opinion of where its play-outs stop
+    for (auto& x : seconds) x.weight = (float)sp.nn_leaf;
     // Each candidate's board after it is played, set up once for all iterations.
     std::vector<Board> starts(R.cands.size(), P.board);
     for (size_t i = 0; i < R.cands.size(); ++i)
@@ -4552,7 +4714,8 @@ class Simulator {
             if (!c.active) continue;
             float e, w;
             const int done = simulate(P, starts[&c - R.cands.data()], deal, c.move, gen, plies,
-                                      seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk);
+                                      seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk, nullptr,
+                                      ask ? &seconds[(size_t)tid] : nullptr);
             c.eq[k] = e;
             c.win[k] = w;
             positions.fetch_add(done, std::memory_order_relaxed);
@@ -4772,6 +4935,13 @@ class Simulator {
   const Lexicon* lex_;
   const LeaveTable* lt_;
   const WinModel* wm_;
+  const NeuralNet* net_ = nullptr;
+
+  // What a thread needs to ask the net about the position where a play-out stops.
+  struct Second {
+    float weight = 0;
+    NeuralNet::Workspace ws;
+  };
 
   struct Deal {
     u8 opp[RACK_SIZE];
@@ -4811,10 +4981,12 @@ class Simulator {
 
   // Returns the number of plies played (including the candidate).
   // `start` is P.board with the candidate already placed on it.  With `leaf`, the position
-  // where the play-out stopped is described there too.
+  // where the play-out stopped is described there too.  With `second`, what the net adds to the static
+  // evaluation of that position counts as well.
   int simulate(const Position& P, const Board& start, const Deal& D, const Move& cand, MoveGen& gen, int plies, u64 salt,
-               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr) const {
+               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr, Second* second = nullptr) const {
     Board b = start;
+    Rack kept;  // by the player who moved last, before drawing
     Rack rk[2];
     rk[0] = P.rack;
     for (int i = 0; i < D.opp_n; ++i) rk[1].add(D.opp[i]);
@@ -4834,7 +5006,7 @@ class Simulator {
       if (m.type == MT_PLACE) {
         if (place_on_board) b.place(*lex_, m);
         r.sub_all(m.used());
-        if (leaf) leaf->kept = r;
+        kept = r;
         last_leave[side] = bag_before > 0 ? lt_->value(r) : 0.f;
         sc[side] += m.score;
         for (int k = 0; k < m.ntiles && bp < bn; ++k) r.add(bag[bp++]);
@@ -4847,7 +5019,7 @@ class Simulator {
       } else if (m.type == MT_EXCHANGE) {
         const Rack out = m.used();
         r.sub_all(out);
-        if (leaf) leaf->kept = r;
+        kept = r;
         last_leave[side] = lt_->value(r);
         for (int k = 0; k < m.len && bp < bn; ++k) r.add(bag[bp++]);
         // return the exchanged tiles to random places in the remaining bag
@@ -4859,7 +5031,7 @@ class Simulator {
             std::swap(bag[bp], bag[bp + (int)rng.below((u32)span)]);
           }
       } else {
-        if (leaf) leaf->kept = r;
+        kept = r;
         last_leave[side] = 0.f;
       }
       zeros = (m.type == MT_PLACE && m.score != 0) ? 0 : zeros + 1;
@@ -4880,11 +5052,14 @@ class Simulator {
       ctx.allow_exchange = ctx.bag >= RACK_SIZE;
       const Move m = egk > 0 && ctx.bag == 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
-      play(side, m, ply + 1 < plies || leaf);
+      play(side, m, ply + 1 < plies || leaf || second);
       side = 1 - side;
     }
     const int spread = sc[0] - sc[1];
-    if (leaf) leaf->over = over;
+    if (leaf) {
+      leaf->kept = kept;
+      leaf->over = over;
+    }
     if (over) {
       out_eq = (float)(spread - P.spread());
       out_win = spread > 0 ? 1.f : (spread < 0 ? 0.f : 0.5f);
@@ -4896,6 +5071,17 @@ class Simulator {
     float s_side = (float)(side == 0 ? spread : -spread) + last_leave[side] - last_leave[1 - side];
     const float w = wm_->win(s_side, unseen_for_side);
     out_win = side == 0 ? w : 1.f - w;
+    if (second) {  // the net judges as the player who has just moved and has not seen its new tiles
+      const int mover = 1 - side, opp_n = rk[side].n, t = std::min(unseen_for_side, MAX_UNSEEN);
+      const Rack unseen = unseen_from(b, kept);
+      const StaticBase from(*lt_, *wm_, sc[mover] - sc[side], kept, unseen, unseen.n - opp_n, opp_n);
+      const NetEval e = net_->eval_after(b, kept, unseen, sc[mover], sc[side], unseen.n - opp_n, opp_n, zeros, *lt_, *wm_, second->ws);
+      const float p = std::min(0.9999f, std::max(0.0001f, e.score()));
+      const float more = second->weight * (std::log(p / (1.f - p)) - from.logit);  // log-odds, for the player who moved
+      const float won = 1.f / (1.f + std::exp(wm_->a[t] + wm_->b[t] * s_side - more));
+      out_win = mover == 0 ? won : 1.f - won;
+      out_eq += (mover == 0 ? 1.f : -1.f) * second->weight * (e.spread - from.spread);
+    }
     if (leaf) {
       leaf->board = b;
       leaf->rack = rk[side];
@@ -6281,7 +6467,7 @@ struct EngineConfig {
   std::string leaves_file;  // optional per-player data (matches between trained sets)
   std::string win_file;
   std::string include;      // analysis only: this move is simulated too, even if the cut drops it
-  bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
+  bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0 || sim.nn_leaf > 0; }
 
   // "static", "sim", "champion", optionally followed by ":key=value,key=value".
   static bool parse(const std::string& spec, EngineConfig& c, std::string& err) {
@@ -6347,6 +6533,7 @@ struct EngineConfig {
       else if (k == "nndeals") c.sim.nn_deals = (int)clampd(v, 1, 1000000);
       else if (k == "nnprior") c.sim.nn_prior = clampd(v, 0, 5);
       else if (k == "nnptau") c.sim.nn_prior_tau = clampd(v, 0.001, 100);
+      else if (k == "nnleaf") c.sim.nn_leaf = clampd(v, 0, 5);
       else if (k == "halve") c.sim.halve = v != 0;
       else if (k == "threads") c.threads = (int)v;
       else if (k == "z") c.sim.prune_z = v;
@@ -6417,8 +6604,11 @@ class Engine {
   Engine(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm)
       : lex_(lex), lt_(lt), wm_(wm), sim_(lex, lt, wm), eg_(lex, 20), peg_(lex, lt), inf_(lex, lt) {}
 
-  // The net `nnblend` and `nnprior` ask (kept by the caller; null: none).
-  void set_net(const NeuralNet* net) { net_ = net; }
+  // The net `nnblend`, `nnprior` and `nnleaf` ask (kept by the caller; null: none).
+  void set_net(const NeuralNet* net) {
+    net_ = net;
+    sim_.set_net(net);
+  }
 
   // What the net expects of each candidate, in the units of the simulation's objective: the static evaluation right
   // after the move, and nn_prior times what the net adds to it.  Candidates come best first by static equity, and
@@ -7874,8 +8064,10 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
         std::cout << "error: " << err << "\n";
         return;
       }
-      std::cout << fmt("neural net: %d layers of width %d with %d heads, a token a %s, judges a position %s a move, trained with %s%s; %s\n",
-                       nn.layers, nn.width, nn.heads, nn.lines ? "line" : "square", nn.after ? "after" : "before", nn.lexicon.c_str(),
+      const std::string form = nn.fast.width ? fmt("small, %d numbers a line, then %d and %d", nn.fast.width, nn.fast.second, nn.fast.last)
+                                             : fmt("%d layers of width %d with %d heads, a token a %s", nn.layers, nn.width, nn.heads,
+                                                   nn.lines ? "line" : "square");
+      std::cout << fmt("neural net: %s, judges a position %s a move, trained with %s%s; %s\n", form.c_str(), nn.after ? "after" : "before", nn.lexicon.c_str(),
                        lex.loaded() && lex.name != nn.lexicon ? " (not the word list in use)" : "", nn.kernels->name);
       return;
     }
@@ -7934,7 +8126,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       total += t;
       fastest = std::min(fastest, t);
     }
-    std::cout << fmt("nn bench: %.2f ms a pass (fastest %.2f) over %d passes on one thread, %s\n", 1e3 * total / n,
+    std::cout << fmt("nn bench: %.4g ms a pass (fastest %.4g) over %d passes on one thread, %s\n", 1e3 * total / n,
                      1e3 * fastest, n, nn.kernels->name);
   }
 
@@ -9224,9 +9416,9 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
         EngineConfig c;
         if (!EngineConfig::parse(args[0], c, err)) std::cout << "error: " << err << "\n";
         else if (c.asks_net() && (!nn.loaded() || nn.lexicon != lex.name))
-          std::cout << "error: " << (c.sim.nn_weight > 0 ? "nnblend" : "nnprior") << " needs a net trained on " << lex.name << ": nn load FILE first\n";
-        else if (c.sim.nn_prior > 0 && !nn.after)
-          std::cout << "error: nnprior needs a net that judges positions after a move (view=after)\n";
+          std::cout << "error: " << (c.sim.nn_weight > 0 ? "nnblend" : c.sim.nn_prior > 0 ? "nnprior" : "nnleaf") << " needs a net trained on " << lex.name << ": nn load FILE first\n";
+        else if ((c.sim.nn_prior > 0 || c.sim.nn_leaf > 0) && !nn.after)
+          std::cout << "error: " << (c.sim.nn_prior > 0 ? "nnprior" : "nnleaf") << " needs a net that judges positions after a move (view=after)\n";
         else {
           cfg = c;
           cfg.threads = threads;
@@ -10147,6 +10339,78 @@ inline void App::cmd_selftest(bool quick) {
     check(tested >= 8 && halved == tested && cut >= 1 && rounds >= 5 && better == rounds && work * 3 < uniform && lost / tested < 0.01,
           fmt("short searches by halves: %d of %d end with two moves, the better half went on in %d of %d, %.0f%% of the work, %.4f a move lost",
               halved, tested, better, rounds, 100.0 * (double)work / (double)std::max(1L, uniform), lost / std::max(1, tested)));
+  }
+  // 7g. A small net at the end of every play-out (nnleaf): one that adds nothing leaves every value as it was; one that
+  //     expects the player who moved last to end 10 points better off moves our spread by as much, up or down by who that
+  //     was; and one of random weights gives its own opinion when the play-out stops right after our move.
+  {
+    const auto small = [](float draw, float points, Rng* weights) {
+      std::vector<float> w{7, 12, 1, 500, 500, 200, 100, 7, 6};
+      w.resize(9 + FastNet::weights(16, 16, 16), 0.f);
+      for (size_t i = 9; weights && i < w.size(); ++i) w[i] = (float)(0.4 * (2 * weights->uniform() - 1));
+      if (!weights) {  // the last 68: loss, draw and win by 16 weights, their three constants, then the same for the spread
+        w[w.size() - 19] = draw;
+        w.back() = points / 100;
+      }
+      std::string file = "tilefish-nn v1 tokens=fast width=16 second=16 last=16 lexicon=none view=after base=static sha256=none\n";
+      return file.append(reinterpret_cast<const char*>(w.data()), w.size() * sizeof(float));
+    };
+    Rng rr(41), weights(43);
+    NeuralNet nothing, better, random;
+    std::string err;
+    EngineConfig ec;
+    bool ok = nothing.parse(small(-60, 0, nullptr), err) && better.parse(small(-60, 10, nullptr), err) &&
+              random.parse(small(0, 0, &weights), err) && random.fast.width == 16 &&
+              !random.parse(small(0, 0, &weights).substr(1), err) && EngineConfig::parse("champion:nnleaf=1", ec, err) &&
+              ec.sim.nn_leaf == 1 && ec.asks_net();
+    SimParams sp = ec.sim;
+    sp.max_iterations = 24;
+    sp.time_limit = 600;
+    Simulator sim(&lex, &leaves, &wm);
+    NeuralNet::Workspace ws;
+    int tested = 0;
+    double off = 0, off_points = 0, off_random = 0, moved = 0;
+    Game g;
+    g.reset(rr);
+    for (int turn = 0; ok && turn < 9 && !g.over; ++turn) {
+      Position P = Position::from_game(g);
+      P.has_opp_last = false;
+      if (P.bag_n > 21) {  // no game ends within two turns
+        const std::vector<Move> cands = sim.candidates(P, 5);
+        sp.seed = 77 + (u64)turn;
+        const auto values = [&](const NeuralNet* net, int plies) {
+          sim.set_net(net);
+          sp.plies = plies;
+          std::vector<std::pair<double, double>> v;
+          const SimResult R = sim.run(P, cands, sp);
+          for (const Move& m : cands)
+            for (const auto& c : R.cands)
+              if (c.move.same_as(m)) v.push_back({c.mean_win(), c.mean_eq()});
+          return v;
+        };
+        for (int plies = 0; plies <= 2; ++plies) {
+          const auto plain = values(nullptr, plies), same = values(&nothing, plies), up = values(&better, plies);
+          ok = ok && plain.size() == cands.size() && same.size() == cands.size() && up.size() == cands.size();
+          for (size_t i = 0; ok && i < cands.size(); ++i) {
+            off = std::max({off, std::fabs(same[i].first - plain[i].first), std::fabs(same[i].second - plain[i].second),
+                            std::fabs(up[i].first - plain[i].first)});
+            off_points = std::max(off_points, std::fabs(up[i].second - plain[i].second - (plies == 1 ? -10 : 10)));
+          }
+        }
+        const auto own = values(&random, 0), plain = values(nullptr, 0);
+        for (size_t i = 0; ok && i < cands.size(); ++i) {
+          const Position A = P.after(lex, cands[i]);
+          const NetEval e = random.eval_after(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, leaves, wm, ws);
+          off_random = std::max(off_random, std::fabs(own[i].first - std::min(0.9999f, std::max(0.0001f, e.score()))));
+          moved = std::max(moved, std::fabs(own[i].first - plain[i].first));
+        }
+        ++tested;
+      }
+      g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+    }
+    check(ok && tested >= 4 && off < 1e-3 && off_points < 1e-2 && off_random < 1e-4 && moved > 0.01,
+          fmt("a small net at the end of the play-outs: %d positions, off by %.1e, %.1e points and %.1e; a random one moves %.3f%s", tested,
+              off, off_points, off_random, moved, err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
