@@ -29,6 +29,9 @@ the network's inputs from it:
     x["game"]     uint64  [n]           the game number (keep a game's positions together)
 
 Values are raw counts and points; scaling them is the trainer's choice.
+
+A file made with `selfplay features ... after` has view=after in its header: its positions are right
+after a move, and "the side to move" above is the player who made it and has not drawn yet.
 """
 import numpy as np
 

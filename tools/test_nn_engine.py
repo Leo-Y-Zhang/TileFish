@@ -128,6 +128,32 @@ def test_the_engine_gives_pytorchs_numbers(name, path, nets, positions):
     assert " ms a pass" in bench and bench.split()[-1] == path, bench
 
 
+def test_a_net_of_the_view_after_judges_moves(nets, tmp_path):
+    net, model, record, plain = nets("tiny-lines")
+    with open(record, encoding="utf-8") as f:
+        config = {**json.load(f)["config"], "view": "after"}
+    (tmp_path / "after.json").write_text(json.dumps({"config": config}), encoding="utf-8")
+    file, tsv, feat = tmp_path / "after.nn", tmp_path / "s.tsv", tmp_path / "s.feat"
+    head = export_net.main(["--model", model, "--record", str(tmp_path / "after.json"), "--out", str(file)])
+    assert " view=after " in head
+    for args in ([LEX, tsv, 12, 100004, "sample", "all"], ["features", LEX, tsv, feat, "after"]):
+        r = subprocess.run([SELFPLAY] + [str(a) for a in args], capture_output=True, text=True, timeout=900)
+        assert r.returncode == 0, r.stdout + r.stderr
+    with open(tsv, encoding="utf-8") as f:
+        cgps = [c[3] for c in (line.split("\t") for line in f if not line.startswith("#")) if int(c[1]) >= 4]
+    _, premium, recs = ft.read(feat)
+    x = ft.tensors(recs, premium)
+    with torch.no_grad():
+        want = torch.softmax(net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")))[0].double(), 1).numpy()
+    loaded, *got = engine([f"nn load {file}", *(c for cgp in cgps for c in (f"position cgp {cgp}", "nn moves 1"))])
+    assert "after a move" in loaded and len(got) == len(cgps) == len(recs) >= 150, (loaded, len(got), len(recs))
+    p = np.array([[g["p_loss"], g["p_draw"], g["p_win"]] for g in map(json.loads, got)])
+    assert want.std(axis=0).max() > 0.01 and np.abs(p - want).max() <= 1e-4
+    # Each kind of net answers only its own question.
+    assert "nn moves" in engine([f"nn load {file}", f"position cgp {cgps[0]}", "nn eval"])[1]
+    assert "nn eval" in engine([f"nn load {plain}", f"position cgp {cgps[0]}", "nn moves"])[1]
+
+
 def test_the_header_names_the_net(nets):
     _, model, _, file = nets("tiny-lines")
     with open(file, "rb") as f:

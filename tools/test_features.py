@@ -122,6 +122,38 @@ def words():
         return {w.strip().upper() for w in f if w.strip() and len(w.strip()) <= 15}
 
 
+def test_right_after_a_move_its_player_sees_the_next_position_of_the_game(tmp_path):
+    """`features ... after` works out the static player's move again; the game's next line shows what it really was."""
+    tsv, plain, after = tmp_path / "s.tsv", tmp_path / "s.feat", tmp_path / "after.feat"
+    run(LEX, tsv, 30, 4243, "sample", "all")
+    run("features", LEX, tsv, plain)
+    run("features", LEX, tsv, after, "after")
+    meta, _, recs = ft.read(after)
+    assert meta["view"] == "after" and "view" not in ft.read(plain)[0]
+    before = {(int(r["game"]), int(r["ply"])): r for r in ft.read(plain)[2]}
+    assert [(int(r["game"]), int(r["ply"])) for r in recs] == [k for k in before if k[1] >= 4]  # not the random opening
+    followed = exchanged = 0
+    for r in recs:
+        game, ply = int(r["game"]), int(r["ply"])
+        was, then = before[game, ply], before.get((game, ply + 1))
+        assert r["result"] == was["result"] and r["final_spread"] == was["final_spread"]  # still the same player's
+        gone = was["rack"].astype(int) - r["rack"]
+        assert (gone >= 0).all()
+        new = np.flatnonzero(r["board"] != was["board"])
+        tiles = np.bincount([0 if t & ft.BLANK_BIT else int(t) & 31 for t in r["board"][new]], minlength=27)
+        if len(new):  # a play: the tiles gone from the rack are on the board
+            assert (tiles == gone).all() and (r["unseen"] == was["unseen"]).all()
+        else:  # an exchange (or a pass): they are back among the unseen tiles
+            exchanged += gone.sum() > 0
+            assert (r["unseen"].astype(int) == was["unseen"].astype(int) + gone).all() and r["my_score"] == was["my_score"]
+        assert r["opp_n"] == was["opp_n"] and int(r["bag"]) + int(r["opp_n"]) == r["unseen"].sum()
+        if then is not None:
+            followed += 1
+            assert all((r[k] == then[k]).all() for k in ("board", "xchk_across", "xchk_down"))
+            assert (r["my_score"], r["opp_score"], r["zeros"]) == (then["opp_score"], then["my_score"], then["zeros"])
+    assert followed > 400 and exchanged > 0
+
+
 def test_one_record_per_position_with_the_shards_labels(shard):
     tsv, feat = shard
     meta, premium, recs = ft.read(feat)

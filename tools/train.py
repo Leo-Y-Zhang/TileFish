@@ -17,6 +17,9 @@ is a transformer encoder (6 layers, width 128, 8 heads by default) over one toke
   --tokens lines     a token a row and a token a column, each holding its 15 squares and the
                      letters that fit along it: 59 tokens, so several times cheaper at one width
 
+and judges a position before a move, as the player to move sees it, or with --view after right
+after one, as the player who made it sees it before drawing (`selfplay features ... after`).
+
 From the summary token it predicts the final result for the side to move as win, draw or loss
 (cross-entropy) and the final spread in hundreds of points (squared error, weight 0.15).  The
 labels come from static players' games, so the net learns how static players convert positions.
@@ -190,11 +193,24 @@ def sha256(path):
     return h.hexdigest()
 
 
+def plies(path):
+    """The ply (second column) of every position of a text shard."""
+    data = np.fromfile(path, np.uint8)
+    data = data[np.flatnonzero(data[:4096] == 10)[0] + 1:]  # past the header line
+    tabs = np.flatnonzero(data == 9).reshape(-1, 5)[:, :2]  # game<TAB>ply<TAB>...: five tabs a line
+    ply = np.zeros(len(tabs), np.int64)
+    for k in range(int((tabs[:, 1] - tabs[:, 0]).max(initial=1)) - 1):
+        at = tabs[:, 0] + 1 + k
+        ply = np.where(at < tabs[:, 1], 10 * ply + data[np.minimum(at, len(data) - 1)] - 48, ply)
+    return ply
+
+
 class Shard:
     """A file of positions: network inputs (`selfplay features`), or the text of `selfplay` (.tsv)."""
 
-    def __init__(self, path, lexicon, selfplay=None, words=None):
+    def __init__(self, path, lexicon, selfplay=None, words=None, view="move"):
         self.path, self.tool, self.text = path, (selfplay, words), path.endswith(".tsv")
+        self.view, self.rows, seen_as = view, None, view  # rows: the lines used (None: all)
         if self.text:
             if not all(self.tool):
                 raise SystemExit(f"train: {path} is text; name the converter and its word list with --selfplay and --words")
@@ -204,10 +220,16 @@ class Shard:
             head = self.head.decode("ascii").split()
             if head[:3] != ["#", "tilefish", "selfplay"]:
                 raise SystemExit(f"train: {path} is not a self-play shard")
-            made_with = dict(field.split("=", 1) for field in head[4:])["lexicon"]
+            made_with = dict(field.split("=", 1) for field in head[4:])
+            if view == "after":  # in the first `random` plies the game did not go on with the static player's move
+                self.rows = np.flatnonzero(plies(path) >= int(made_with["random"])).astype(np.uint32)
+                self.n = len(self.rows)
+            made_with = made_with["lexicon"]
         else:
             meta, self.premium, self.recs = open_shard(path)
-            made_with, self.n = meta.get("lexicon", ""), len(self.recs)
+            made_with, self.n, seen_as = meta.get("lexicon", ""), len(self.recs), meta.get("view", "move")
+        if seen_as != view:
+            raise SystemExit(f"train: {path} holds positions of the view '{seen_as}', not '{view}' (--view)")
         if made_with != lexicon:
             raise SystemExit(f"train: {path} was made with lexicon '{made_with}'; only '{lexicon}' is accepted "
                              "(name another word list with --lexicon; do not mix lists)")
@@ -226,14 +248,15 @@ class Shard:
                 return self.premium, out
             return read
         with open(self.path, "rb") as f:
-            lines = f.read().split(b"\n")[1:self.n + 1]
+            lines = f.read().split(b"\n")[1:-1]
+        after = ["after"] if self.view == "after" else []
 
         def read(idx):
             with tempfile.TemporaryDirectory() as d:
                 src, dst = os.path.join(d, "piece.tsv"), os.path.join(d, "piece.feat")
                 with open(src, "wb") as f:
-                    f.write(self.head + b"\n".join([lines[i] for i in idx]) + b"\n")
-                subprocess.run([self.tool[0], "features", self.tool[1], src, dst], check=True, capture_output=True)
+                    f.write(self.head + b"\n".join([lines[i] for i in (idx if self.rows is None else self.rows[idx])]) + b"\n")
+                subprocess.run([self.tool[0], "features", self.tool[1], src, dst, *after], check=True, capture_output=True)
                 _, premium, recs = open_shard(dst)
                 return premium, np.array(recs).view(np.uint8).reshape(len(idx), size)
         return read
@@ -315,6 +338,7 @@ def parse(argv):
     a.add_argument("--lexicon", default="ENABLE", help="the word list every shard must be made with")
     a.add_argument("--selfplay", help="the selfplay program, which turns .tsv shards into inputs")
     a.add_argument("--words", help="the word list file it needs for that")
+    a.add_argument("--view", choices=["move", "after"], default="move", help="judge positions before a move, or right after one")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
     a.add_argument("--layers", type=int, default=6)
     a.add_argument("--width", type=int, default=128)
@@ -355,10 +379,10 @@ def main(argv=None):
     torch.use_deterministic_algorithms(not gpu)
     size, share = max(1, args.piece // args.batch) * args.batch, args.batch // world
 
-    shards = [Shard(p, args.lexicon, args.selfplay, args.words) for p in args.data]
+    shards = [Shard(p, args.lexicon, args.selfplay, args.words, args.view) for p in args.data]
     keep = [None] * len(shards)
     if args.val:
-        held = [Shard(p, args.lexicon, args.selfplay, args.words) for p in args.val]
+        held = [Shard(p, args.lexicon, args.selfplay, args.words, args.view) for p in args.val]
         val_rows = [np.arange(s.n)[rank::world] for s in held]
     else:
         if any(s.text for s in shards):
@@ -384,7 +408,7 @@ def main(argv=None):
 
     config = {k: getattr(args, k) for k in ("tokens", "layers", "width", "heads", "ff", "epochs", "batch", "piece", "lr",
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
-    config.update(turn=not args.no_turn, precision="half" if amp else "full")
+    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view)
     net = Net(**net_args(config)).to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)

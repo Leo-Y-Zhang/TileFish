@@ -12,6 +12,7 @@ permissions:
 env:
   NET: nets/ENABLE-1
   SEED: 700001 # development positions only
+  FIRST: 240 # the first position's number (0 to 239 are done)
   EACH: 12 # positions a job
 jobs:
   build:
@@ -52,7 +53,7 @@ jobs:
       - name: Study
         run: |
           chmod +x nnstudy
-          ./nnstudy ENABLE.txt net.nn "$EACH" "$SEED" first $((${{ matrix.job }} * EACH)) threads 4 > study-${{ matrix.job }}.jsonl
+          ./nnstudy ENABLE.txt net.nn "$EACH" "$SEED" first $((FIRST + ${{ matrix.job }} * EACH)) threads 4 > study-${{ matrix.job }}.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: study-${{ matrix.job }}

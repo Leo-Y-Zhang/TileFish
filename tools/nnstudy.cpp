@@ -17,6 +17,8 @@
 //   i, bag, spread     the position's number, tiles in the bag, spread for the side to move
 //   m, post, n         the finalists, best first; the simulation's value of each and its iterations
 //   d                  [finalist][deal]: the net's estimate less the win model's, 0 to 1
+//   a                  the net's estimate of the chance of winning after each finalist, one look each
+//                      (nets that judge positions after a move only)
 //   ms                 thousandths of a second a net pass took
 //   t, tse             chance of winning when played out, less the first finalist's, and its error
 //   e                  the same for the final spread, in points;  t0: the first one's own chance
@@ -81,6 +83,14 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
     out += std::string(c ? "," : "") + "\"" + move_str(P.board, moves.back()) + "\"";
   }
   out += "],\"post\":" + list(post, "%.5f") + ",\"n\":" + list(iterations, "%.0f");
+  if (app.nn.after) {  // one look at the position after each finalist
+    std::vector<double> first;
+    for (const Move& m : moves) {
+      const Position A = P.after(app.lex, m);
+      first.push_back(app.nn.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws).score());
+    }
+    out += ",\"a\":" + list(first, "%.5f");
+  }
   if (n < 2) return out + "}";
 
   // The net's look: on one thread it asks about deal 0 for every finalist, then deal 1, and so on.
@@ -96,7 +106,7 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
   SimResult copy = R;
   const auto judge = [&](const Simulator::Leaf& l, int) {
     const double t0 = now_s();
-    const float s = app.nn.eval(l.board, l.rack, l.unseen, l.score[0], l.score[1], l.bag, l.opp_n, l.zeros, ws).score();
+    const float s = net_opinion(app.nn, l, ws);
     spent += now_s() - t0;
     gaps.push_back(l.side == 0 ? (double)s - l.win : (double)l.win - s);
     return s;
@@ -180,6 +190,7 @@ int main(int argc, char** argv) {
   }
   App app;
   std::string err;
+  std::cout.setstate(std::ios::failbit);  // the engine's own messages stay out of the study
   if (!app.load_lexicon(a.lexicon, true)) return 1;
   if (!app.nn.load(a.net, err) || app.nn.lexicon != app.lex.name) {
     std::fprintf(stderr, "nnstudy: %s\n", err.empty() ? "the net was trained with another word list" : err.c_str());

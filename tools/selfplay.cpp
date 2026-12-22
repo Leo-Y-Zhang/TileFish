@@ -32,7 +32,7 @@
 // The network's inputs (docs/NEURAL.md, stage 1), made from a shard so that training never
 // recomputes them:
 //
-//   ./selfplay features LEXICON IN.tsv OUT.feat
+//   ./selfplay features LEXICON IN.tsv OUT.feat [after]
 //
 // writes two header lines (the second gives the premium square of each square), then one
 // record of 2,099 bytes per position, little-endian: game (8 bytes), ply (2), tiles in the
@@ -44,6 +44,12 @@
 // bit L for letter L, 0 on an occupied square).  The cross-sets come from the engine's move
 // generator and depend on the word list, so a shard made with another list is refused.
 // tools/features.py reads the file.
+//
+// With `after`, a record is the position right after the static player's move there and before it
+// draws, as that player sees it (Position::after): the board with the move on it, the tiles kept
+// in place of the rack, and the score with the move's points.  The result stays the same
+// player's.  Outside the first `random` plies of a game that move is the one the game went on
+// with, so positions from those plies are left out.
 #define main tilefish_main
 #include "../tilefish.cpp"
 #undef main
@@ -214,7 +220,8 @@ void put_le(std::string& b, u64 v, int bytes) {
 }
 
 // Appends the record of one shard line (game, ply, bag, CGP, final spread, result).
-bool feature_record(const App& app, const std::string& line, std::string& out, std::string& err) {
+// `mover`: record the position after its move there (null: before).
+bool feature_record(const App& app, const std::string& line, std::string& out, std::string& err, MoveGen* mover) {
   std::vector<std::string> f;
   for (size_t p = 0;;) {
     const size_t q = line.find('\t', p);
@@ -236,14 +243,13 @@ bool feature_record(const App& app, const std::string& line, std::string& out, s
   Game G;
   Rng rng(1);  // deals the hidden opponent's rack, which no input uses
   if (!from_cgp(f[3], app.lex, G, rng, err)) return false;
-  const Rack& me = G.rack[0];  // from_cgp puts the side to move first
-  const Rack unseen = unseen_from(G.board, me);
-  const int opp_n = std::min(RACK_SIZE, unseen.n), bag_n = unseen.n - opp_n;
-  if (bag_n != bag) {
+  Position P = Position::from_game(G);  // from_cgp puts the side to move first
+  if (P.bag_n != bag) {
     err = "the bag column does not match the position";
     return false;
   }
-  const int scores[3] = {G.score[0], G.score[1], spread};
+  if (mover) P = P.after(app.lex, mover->generate_best(P.board, P.rack, Simulator::ctx_for(P)));
+  const int scores[3] = {P.my_score, P.opp_score, spread};
   for (int v : scores)
     if (v < -32768 || v > 32767) {
       err = "a score does not fit in 16 bits";
@@ -251,22 +257,23 @@ bool feature_record(const App& app, const std::string& line, std::string& out, s
     }
   put_le(out, (u64)g, 8);
   put_le(out, (u64)ply, 2);
-  put_le(out, (u64)bag_n, 1);
-  put_le(out, (u64)opp_n, 1);
-  put_le(out, (u64)std::min(G.zeros, 255), 1);
+  put_le(out, (u64)P.bag_n, 1);
+  put_le(out, (u64)P.opp_n, 1);
+  put_le(out, (u64)std::min(P.zeros, 255), 1);
   put_le(out, (u64)result, 1);
   for (int v : scores) put_le(out, (u64)(u16)(int16_t)v, 2);
-  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)me.c[L], 1);
-  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)unseen.c[L], 1);
-  for (int s = 0; s < NSQ; ++s) put_le(out, G.board.sq[s], 1);
+  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)P.rack.c[L], 1);
+  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)P.unseen.c[L], 1);
+  for (int s = 0; s < NSQ; ++s) put_le(out, P.board.sq[s], 1);
   for (int d = 0; d < 2; ++d)
-    for (int s = 0; s < NSQ; ++s) put_le(out, G.board.xchk[d][s], 4);
+    for (int s = 0; s < NSQ; ++s) put_le(out, P.board.xchk[d][s], 4);
   return true;
 }
 
 int features_main(int argc, char** argv) {
-  if (argc != 5) {
-    std::fprintf(stderr, "usage: selfplay features LEXICON IN.tsv OUT.feat\n");
+  const bool after = argc == 6 && std::string(argv[5]) == "after";
+  if (argc != 5 && !after) {
+    std::fprintf(stderr, "usage: selfplay features LEXICON IN.tsv OUT.feat [after]\n");
     return 2;
   }
   const std::string lexicon = argv[2], in = argv[3], out = argv[4];
@@ -287,8 +294,10 @@ int features_main(int argc, char** argv) {
                  app.lex.name.c_str());
     return 3;
   }
+  const size_t r = head.find(" random=");
+  const int random_plies = r == std::string::npos ? 0 : std::atoi(head.c_str() + r + 8);
   std::string header = std::string("# tilefish features v1 lexicon=") + app.lex.name + " source=" + basename_of(in) +
-                       " record=" + std::to_string(FEATURE_BYTES) + "\n# premium ";
+                       " record=" + std::to_string(FEATURE_BYTES) + (after ? " view=after" : "") + "\n# premium ";
   for (int s = 0; s < NSQ; ++s) {  // 0 none, 1 double letter, 2 triple letter, 3 double word, 4 triple word
     const int code = PREM.wm[s] == 3 ? 4 : PREM.wm[s] == 2 ? 3 : PREM.lm[s] == 3 ? 2 : PREM.lm[s] == 2 ? 1 : 0;
     header += char('0' + code);
@@ -298,6 +307,7 @@ int features_main(int argc, char** argv) {
   bool ok = f && std::fwrite(header.data(), 1, header.size(), f) == header.size();
   long long n = 0, lineno = 1;
   std::string rec, err;
+  MoveGen gen(&app.lex, &app.leaves);
   for (size_t p = eol == std::string::npos ? text.size() : eol + 1; ok && p < text.size();) {
     size_t q = text.find('\n', p);
     if (q == std::string::npos) q = text.size();
@@ -305,8 +315,9 @@ int features_main(int argc, char** argv) {
     p = q + 1;
     ++lineno;
     if (line.empty() || line[0] == '#') continue;
+    if (after && std::atoi(line.c_str() + line.find('\t') + 1) < random_plies) continue;
     rec.clear();
-    if (!feature_record(app, line, rec, err) || rec.size() != (size_t)FEATURE_BYTES) {
+    if (!feature_record(app, line, rec, err, after ? &gen : nullptr) || rec.size() != (size_t)FEATURE_BYTES) {
       std::fprintf(stderr, "selfplay features: %s line %lld: %s\n", in.c_str(), lineno, err.c_str());
       ok = false;
       break;
@@ -352,7 +363,7 @@ int main(int argc, char** argv) {
   if (!parse_args(argc, argv, o)) {
     std::fprintf(stderr,
                  "usage: selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]\n"
-                 "       selfplay features LEXICON IN.tsv OUT.feat\n");
+                 "       selfplay features LEXICON IN.tsv OUT.feat [after]\n");
     return 2;
   }
   App app;

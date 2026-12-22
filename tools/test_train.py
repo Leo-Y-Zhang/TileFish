@@ -237,6 +237,24 @@ def test_text_shards_train_exactly_like_their_inputs(shard, tmp_path):
     assert b["data"][0]["sha256"] == hashlib.sha256(src.read_bytes()).hexdigest()
 
 
+def test_a_net_can_learn_positions_right_after_a_move(shard, tmp_path):
+    src, feat, val = tmp_path / "s100001.tsv", tmp_path / "after.feat", tmp_path / "val.tsv"
+    run(LEX, src, 12, 100001, "sample", "all")
+    run(LEX, val, 4, 900001, "sample", "all")
+    run("features", LEX, src, feat, "after")
+    column = [int(line.split("\t")[1]) for line in src.read_text(encoding="utf-8").splitlines()[1:]]
+    assert max(column) >= 10 and list(train.plies(str(src))) == column
+    extra = ["--view", "after", "--epochs", "2", "--piece", "128", "--val", str(val), "--selfplay", BIN, "--words", LEX]
+    a = train_once(feat, tmp_path / "a", *extra)
+    b = train_once(src, tmp_path / "b", *extra)
+    assert [e["train_loss"] for e in a["epochs"]] == [e["train_loss"] for e in b["epochs"]]
+    assert a["config"]["view"] == "after" and train_once(shard, tmp_path / "m", "--epochs", "0")["config"]["view"] == "move"
+    assert a["positions"]["train"] == b["positions"]["train"] == sum(p >= 4 for p in column) < len(column)
+    for data, view in ((shard, "after"), (feat, "move")):  # inputs of the other view are refused
+        with pytest.raises(SystemExit, match="view"):
+            train_once(data, tmp_path / "x", "--view", view)
+
+
 def test_two_processes_train_like_one(shard, tmp_path):
     val = make_shard(tmp_path, LEX, 4, 900001)
     cmd = [os.path.join(ROOT, "tools", "train.py"), "--data", str(shard), "--val", str(val), "--seed", "7", "--epochs", "2",

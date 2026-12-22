@@ -2389,6 +2389,7 @@ struct NeuralNet {
   };
 
   bool lines = false;  // a token for each row and each column of the board; if false, one for each square
+  bool after = false;  // judges a position right after a move (Position::after); if false, before one
   int layers = 0, width = 0, heads = 0, ff = 0, tokens = 0;
   std::string lexicon;                     // the word list it was trained with
   std::string sha256;                      // of the model.pt it was made from
@@ -2422,13 +2423,14 @@ struct NeuralNet {
     auto number = [&](const char* name) { return std::atoi(field[name].c_str()); };
     NeuralNet n;
     n.lines = field["tokens"] == "lines";
+    n.after = field["view"] == "after";
     n.layers = number("layers");
     n.width = number("width");
     n.heads = number("heads");
     n.ff = number("ff");
     n.lexicon = field["lexicon"];
     n.sha256 = field["sha256"];
-    if ((!n.lines && field["tokens"] != "squares") || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
+    if ((!n.lines && field["tokens"] != "squares") || (!n.after && field.count("view") && field["view"] != "move") || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
         n.width % 16 || n.heads < 1 || n.width % n.heads || n.ff < 1 || n.ff > 16) {
       err = "a net of a shape this engine does not run: " + head;
       return false;
@@ -4195,6 +4197,20 @@ struct Position {
   }
   int spread() const { return my_score - opp_score; }
 
+  // The same player's view right after making `m` and before drawing: `rack` holds the tiles kept, tiles
+  // exchanged are back in the bag, and the opponent is to move.  (Positions the evaluation nets with
+  // `view=after` judge; tools/selfplay.cpp makes their training inputs with this.)
+  Position after(const Lexicon& lex, const Move& m) const {
+    Position A = *this;
+    if (m.type == MT_PLACE) A.board.place(lex, m);
+    if (m.type != MT_PASS) A.rack.sub_all(m.used());
+    if (m.type == MT_PLACE) A.my_score += m.score;
+    A.zeros = m.type == MT_PLACE && m.score != 0 ? 0 : zeros + 1;
+    A.has_opp_last = false;
+    A.derive();
+    return A;
+  }
+
   static Position from_game(const Game& g) {
     Position P;
     const int p = g.turn;
@@ -4528,6 +4544,7 @@ class Simulator {
   struct Leaf {
     Board board;
     Rack rack, unseen;
+    Rack kept;                // what the other player kept when it made the last move, before drawing
     int side = 0;             // 0: the player the search is for, 1: the opponent
     int score[2] = {0, 0};    // the player to move's, then the other's
     int bag = 0, opp_n = 0, zeros = 0;
@@ -4748,6 +4765,7 @@ class Simulator {
       if (m.type == MT_PLACE) {
         if (place_on_board) b.place(*lex_, m);
         r.sub_all(m.used());
+        if (leaf) leaf->kept = r;
         last_leave[side] = bag_before > 0 ? lt_->value(r) : 0.f;
         sc[side] += m.score;
         for (int k = 0; k < m.ntiles && bp < bn; ++k) r.add(bag[bp++]);
@@ -4760,6 +4778,7 @@ class Simulator {
       } else if (m.type == MT_EXCHANGE) {
         const Rack out = m.used();
         r.sub_all(out);
+        if (leaf) leaf->kept = r;
         last_leave[side] = lt_->value(r);
         for (int k = 0; k < m.len && bp < bn; ++k) r.add(bag[bp++]);
         // return the exchanged tiles to random places in the remaining bag
@@ -4771,6 +4790,7 @@ class Simulator {
             std::swap(bag[bp], bag[bp + (int)rng.below((u32)span)]);
           }
       } else {
+        if (leaf) leaf->kept = r;
         last_leave[side] = 0.f;
       }
       zeros = (m.type == MT_PLACE && m.score != 0) ? 0 : zeros + 1;
@@ -6134,6 +6154,14 @@ class Inference {
 // §15  The engine: picks the right tool for the position
 // =====================================================================================
 
+// What a net thinks of the position where a play-out stopped, for the player to move there.  A net that judges
+// positions after a move is asked as the other player, who has just moved and has not seen its new tiles.
+inline float net_opinion(const NeuralNet& net, const Simulator::Leaf& l, NeuralNet::Workspace& ws) {
+  if (!net.after) return net.eval(l.board, l.rack, l.unseen, l.score[0], l.score[1], l.bag, l.opp_n, l.zeros, ws).score();
+  const Rack unseen = unseen_from(l.board, l.kept);
+  return 1.f - net.eval(l.board, l.kept, unseen, l.score[1], l.score[0], unseen.n - l.rack.n, l.rack.n, l.zeros, ws).score();
+}
+
 struct EngineConfig {
   std::string name = "champion";
   bool simulate = true;       // false = static evaluation only
@@ -6432,9 +6460,7 @@ class Engine {
         Simulator::Look seen;
         if (look) {
           std::vector<NeuralNet::Workspace> ws((size_t)std::max(1, sp.threads));
-          const auto judge = [&](const Simulator::Leaf& l, int tid) {
-            return net_->eval(l.board, l.rack, l.unseen, l.score[0], l.score[1], l.bag, l.opp_n, l.zeros, ws[(size_t)tid]).score();
-          };
+          const auto judge = [&](const Simulator::Leaf& l, int tid) { return net_opinion(*net_, l, ws[(size_t)tid]); };
           seen = sim_.look(P, sr, sp, judge, std::max(0.02, sim_time - (now_s() - t_sim0)), opp.empty() ? nullptr : &opp);
         }
         SimResult dr;
@@ -7643,6 +7669,7 @@ struct App {
     benchendgame [N] [S]  N self-play endgames, S seconds each
     nn load FILE          load a neural net written by tools/export_net.py (docs/NEURAL.md)
     nn eval               how it expects the game to end from the current position (JSON)
+    nn moves [N]          the same after each of the N best static moves (nets made with --view after)
     nn bench [N]          time N passes of it on one thread
     quit
 Player SPECs: static (no search), static+ (static + endgame solvers), sim (fast search),
@@ -7697,13 +7724,13 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
         std::cout << "error: " << err << "\n";
         return;
       }
-      std::cout << fmt("neural net: %d layers of width %d with %d heads, a token a %s, trained with %s%s; %s\n", nn.layers,
-                       nn.width, nn.heads, nn.lines ? "line" : "square", nn.lexicon.c_str(),
+      std::cout << fmt("neural net: %d layers of width %d with %d heads, a token a %s, judges a position %s a move, trained with %s%s; %s\n",
+                       nn.layers, nn.width, nn.heads, nn.lines ? "line" : "square", nn.after ? "after" : "before", nn.lexicon.c_str(),
                        lex.loaded() && lex.name != nn.lexicon ? " (not the word list in use)" : "", nn.kernels->name);
       return;
     }
-    if (what != "eval" && what != "bench") {
-      std::cout << "usage: nn load FILE | nn eval | nn bench [N]\n";
+    if (what != "eval" && what != "bench" && what != "moves") {
+      std::cout << "usage: nn load FILE | nn eval | nn moves [N] | nn bench [N]\n";
       return;
     }
     if (!need_lex()) return;
@@ -7713,9 +7740,24 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     }
     const Position P = Position::from_game(game);
     NeuralNet::Workspace ws;
-    auto pass = [&]() {
-      return nn.eval(P.board, P.rack, P.unseen, P.my_score, P.opp_score, P.bag_n, P.opp_n, P.zeros, ws);
+    auto judge = [&](const Position& Q) {
+      return nn.eval(Q.board, Q.rack, Q.unseen, Q.my_score, Q.opp_score, Q.bag_n, Q.opp_n, Q.zeros, ws);
     };
+    if (what == (nn.after ? "eval" : "moves")) {
+      std::cout << (nn.after ? "This net judges positions after a move. Use: nn moves [N]\n"
+                             : "This net judges positions before a move. Use: nn eval\n");
+      return;
+    }
+    if (what == "moves") {  // the N best moves by static equity, and how the net expects the game to end after each
+      for (const Move& m : Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 10))) {
+        const NetEval e = judge(P.after(lex, m));
+        std::cout << "{\"move\":" << json_str(move_str(P.board, m)) << ",\"p_win\":" << json_num(e.win, 7) << ",\"p_draw\":"
+                  << json_num(e.draw, 7) << ",\"p_loss\":" << json_num(e.loss, 7) << ",\"score\":" << json_num(e.score(), 7)
+                  << ",\"spread\":" << json_num(e.spread, 4) << "}\n";
+      }
+      return;
+    }
+    auto pass = [&]() { return judge(P); };
     const NetEval e = pass();
     if (what == "eval") {
       std::cout << "{\"p_win\":" << json_num(e.win, 7) << ",\"p_draw\":" << json_num(e.draw, 7) << ",\"p_loss\":"
@@ -9697,7 +9739,9 @@ inline void App::cmd_selftest(bool quick) {
             Rng r1(1);
             std::string e;
             bool ok = from_cgp(to_cgp(h, "", true), lex, back, r1, e) && l.unseen.n == l.bag + l.opp_n &&
-                      unseen_from(back.board, back.rack[0]).n == l.unseen.n;
+                      unseen_from(back.board, back.rack[0]).n == l.unseen.n &&
+                      unseen_from(l.board, l.kept).n - l.rack.n == l.bag + l.opp_n - l.kept.n;  // the bag before it drew
+            for (int L = 0; L < NLET; ++L) ok &= l.kept.c[L] <= l.unseen.c[L];  // kept by the player who is not to move
             for (int s = 0; ok && s < NSQ; ++s)
               ok = back.board.sq[s] == l.board.sq[s] && back.board.xchk[0][s] == l.board.xchk[0][s] &&
                    back.board.xchk[1][s] == l.board.xchk[1][s];
@@ -9732,6 +9776,61 @@ inline void App::cmd_selftest(bool quick) {
     check(tested >= 3 && torn == 0, fmt("the second judge sees whole positions (%d wrong)", torn.load()));
     check(agreed == tested && moved == tested && ignored == tested,
           fmt("it keeps the order when it agrees and lifts what it prefers (%d, %d and %d of %d)", agreed, moved, ignored, tested));
+  }
+  // 7c. A net that judges positions after a move, asked where a play-out stops, takes the side of the player
+  //     who moved last: when the play-outs stop right after our own move, it must say what it says of
+  //     Position::after itself, whatever was dealt.  (A small net with weights drawn at random.)
+  {
+    const int W = 16, T = 2 * N + NLET + 2, F = W;
+    const size_t total = 13 + (size_t)W * (15 * 59 + T + 19) + 4 * W * W + 2 * F * W + F + 9 * W;
+    std::string file = fmt("tilefish-nn v1 tokens=lines layers=1 width=%d heads=2 ff=1 lexicon=ENABLE view=after sha256=0\n", W);
+    const float scale[9] = {7, 12, 1, 100, 100, 100, 100, 7, 6};
+    Rng rr(23);
+    for (size_t i = 0; i < total; ++i) {
+      const float x = i < 9 ? scale[i] : (float)(rr.below(2001) - 1000.0) / 1000.f;
+      u32 v;
+      std::memcpy(&v, &x, sizeof v);
+      for (int b = 0; b < 4; ++b) file += (char)(u8)(v >> (8 * b));
+    }
+    NeuralNet net;
+    std::string err;
+    bool ok = net.parse(file, err) && net.after;
+    EngineConfig ec;
+    ok &= EngineConfig::parse("champion:nnblend=1,nnk=6,nnmargin=1,nntau=0,nndeals=6", ec, err);
+    SimParams sp = ec.sim;
+    sp.threads = 1;
+    sp.time_limit = 600;
+    sp.max_iterations = 60;
+    sp.prune_z = 1e9;
+    sp.seed = 5;
+    int asked = 0;
+    double off = 0, apart = 0;
+    Game g;
+    g.reset(rr);
+    NeuralNet::Workspace ws;
+    for (int turn = 0; ok && turn < 7 && !g.over; ++turn) {
+      const Position P = Position::from_game(g);
+      SimResult sr = eng().simulator().run(P, eng().simulator().candidates(P, 6), sp);
+      std::vector<double> said, want;
+      for (const auto& c : sr.cands) {
+        const Position A = P.after(lex, c.move);
+        want.push_back(net.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws).score());
+      }
+      SimParams stop = sp;
+      stop.plies = 0;
+      eng().simulator().look(P, sr, stop, [&](const Simulator::Leaf& l, int) {
+        const float s = net_opinion(net, l, ws);
+        said.push_back(1.0 - s);
+        return s;
+      }, 600);
+      ok &= said.size() == 6 * want.size() && want.size() >= 2;
+      for (size_t i = 0; ok && i < said.size(); ++i, ++asked) off = std::max(off, std::abs(said[i] - want[i % want.size()]));
+      for (double w : want) apart = std::max(apart, std::abs(w - want[0]));
+      g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+    }
+    check(ok && asked >= 100 && off < 1e-5 && apart > 0.01,
+          fmt("a net of the view after a move sees a play-out's end as its last mover (%d looks, off by %.1e, moves %.2f apart)%s",
+              asked, off, apart, err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
