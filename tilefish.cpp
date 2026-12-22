@@ -4523,15 +4523,8 @@ class Simulator {
       if (n_active <= 1) break;
       if (iters >= sp.max_iterations) break;
       if (now_s() - t0 >= sp.time_limit && iters > 0) break;
-      // Batches (and pruning checks) grow with the iterations done, so their overhead
-      // stays small; the batch also shrinks to the time left, so the clock is respected.
-      int batch;
-      if (iters > 0) {
-        const double left = sp.time_limit * round / rounds - (now_s() - t0);
-        batch = std::max(nthreads, std::min(std::max(sp.batch, iters / 16), (int)(left / std::max(1e-7, per_iter)) + 1));
-      } else {
-        batch = std::max(nthreads, std::min(sp.batch, 2 * nthreads));
-      }
+      const int batch = iters > 0 ? next_batch(iters, sp.time_limit * round / rounds - (now_s() - t0), per_iter, sp.batch, nthreads)
+                                  : std::max(nthreads, std::min(sp.batch, 2 * nthreads));
       const double t_batch = now_s();
       const int it0 = iters;
       const int it1 = std::min(std::max(it0 + 1, last_iteration(round)), iters + batch);
@@ -4582,6 +4575,15 @@ class Simulator {
     R.seconds = now_s() - t0;
     R.positions = positions.load();
     return R;
+  }
+
+  // The iterations to run before the clock is looked at again.  Batches (and pruning checks) grow with the
+  // iterations done, so that their overhead stays small.  None is planned to take more than half of the time left:
+  // how long an iteration takes is only known from the last batch, and a short search planned in one go would
+  // overrun its time by as much as that was off.
+  static int next_batch(int iters, double left, double per_iter, int least, int threads) {
+    const int fit = (int)std::min(1e9, 0.5 * std::max(0.0, left) / std::max(1e-7, per_iter));
+    return std::max(threads, std::min(std::max(least, iters / 16), fit + 1));
   }
 
   // The ranking `run` ends with, applied to a snapshot taken during the search (telemetry:
@@ -6281,6 +6283,9 @@ struct EngineConfig {
   std::string leaves_file;  // optional per-player data (matches between trained sets)
   std::string win_file;
   std::string include;      // analysis only: this move is simulated too, even if the cut drops it
+  // Searches for a move to play that may take up to this many seconds of one thread's time are shared out by halves
+  // (SimParams::halve; experiments/README.md, section 15).  `halve=0` and `halve=1` decide it for searches of any length.
+  double halve_up_to = 1.0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
   // "static", "sim", "champion", optionally followed by ":key=value,key=value".
@@ -6347,7 +6352,10 @@ struct EngineConfig {
       else if (k == "nndeals") c.sim.nn_deals = (int)clampd(v, 1, 1000000);
       else if (k == "nnprior") c.sim.nn_prior = clampd(v, 0, 5);
       else if (k == "nnptau") c.sim.nn_prior_tau = clampd(v, 0.001, 100);
-      else if (k == "halve") c.sim.halve = v != 0;
+      else if (k == "halve") {
+        c.sim.halve = v != 0;
+        c.halve_up_to = 0;
+      }
       else if (k == "threads") c.threads = (int)v;
       else if (k == "z") c.sim.prune_z = v;
       else if (k == "tau") c.sim.shrink_tau = v;
@@ -6566,6 +6574,7 @@ class Engine {
         SimParams sp = cfg.sim;
         sp.threads = std::max(sp.threads, cfg.threads);
         sp.time_limit = std::max(0.02, cfg.sim.time_limit - (now_s() - t_start));
+        if (cfg.halve_up_to > 0 && cfg.include.empty() && cfg.sim.time_limit * sp.threads <= cfg.halve_up_to + 1e-9) sp.halve = true;
         const bool can_ask = net_ && net_->loaded() && net_->after;
         std::vector<double> priors;
         const double t_net0 = now_s();
@@ -6650,7 +6659,7 @@ class Engine {
             << ",\"unseen\":" << P.unseen.n << ",\"spread\":" << P.spread() << ",\"gen\":" << generated
             << ",\"cands\":" << cands.size() << ",\"plies\":" << plies << ",\"iters\":" << sr.iterations
             << ",\"pos\":" << sr.positions << ",\"pruned\":" << pruned
-            << ",\"inf\":" << (opp.empty() ? -1 : (int)opp.leaves.size())
+            << ",\"inf\":" << (opp.empty() ? -1 : (int)opp.leaves.size()) << (sp.halve ? ",\"halve\":1" : "")
             << ",\"tau\":" << jnum(sp.shrink_tau * (playout ? 2.5 : 1.0)) << ",\"z\":" << jnum(sp.prune_z)
             << (Simulator::keep_active(P, sp, opp.empty() ? nullptr : &opp) ? ",\"keep\":" + jnum(sp.keep) : std::string())
             << ",\"best\":{\"w\":" << jnum(result.cands[0].mean_win()) << ",\"e\":" << jnum(result.cands[0].mean_eq())
@@ -8542,6 +8551,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       EngineConfig c = cfg;
       c.threads = c.sim.threads = threads;
       c.sim.time_limit = c.endgame_time = c.peg_time = secs;
+      c.halve_up_to = 0;  // a hint shows the values of several moves, not only the best one
       c.endgame_nodes = nodes;
       const Position P = Position::from_game(game);
       Decision D = eng().choose(P, c, false);
@@ -10147,6 +10157,48 @@ inline void App::cmd_selftest(bool quick) {
     check(tested >= 8 && halved == tested && cut >= 1 && rounds >= 5 && better == rounds && work * 3 < uniform && lost / tested < 0.01,
           fmt("short searches by halves: %d of %d end with two moves, the better half went on in %d of %d, %.0f%% of the work, %.4f a move lost",
               halved, tested, better, rounds, 100.0 * (double)work / (double)std::max(1L, uniform), lost / std::max(1, tested)));
+  }
+  // 7g. Which searches are shared out by halves: those for a move to play of up to a second of one thread's time, unless
+  //     `halve` says otherwise.  And no batch of a search is planned to take more than half of the time left to it.
+  {
+    const struct {
+      const char* player;
+      int threads;
+      const char* include;
+      bool halved;
+    } cases[] = {{"champion:time=1,iters=8", 1, "", true},          {"champion:time=1.01,iters=8", 1, "", false},
+                 {"champion:time=0.5,iters=8", 2, "", true},        {"champion:time=0.6,iters=8", 2, "", false},
+                 {"champion:time=0.5,iters=8,halve=0", 1, "", false}, {"champion:time=3,iters=8,halve=1", 2, "", true},
+                 {"champion:time=0.5,iters=8", 1, "pass", false}};
+    Rng rr(47);
+    Game g;
+    g.reset(rr);
+    const Position P = Position::from_game(g);
+    int right = 0, tested = 0;
+    std::string err;
+    for (const auto& c : cases) {
+      EngineConfig ec;
+      if (!EngineConfig::parse(c.player, ec, err)) break;
+      ec.threads = c.threads;
+      ec.include = c.include;
+      const Decision D = eng().choose(P, ec);
+      const bool halved = D.info.find("\"halve\":1") != std::string::npos;
+      ++tested;
+      right += D.method == "simulation" && halved == c.halved;
+    }
+    int plans = 0, long_ones = 0, idle = 0;
+    for (int iters = 2; iters < 40000; iters += iters / 3 + 1)
+      for (double left : {-0.01, 0.0, 0.0004, 0.01, 0.09, 0.9, 20.0})
+        for (double per : {1e-9, 0.00002, 0.0002, 0.0035})
+          for (int n : {1, 4}) {
+            const int batch = Simulator::next_batch(iters, left, per, 48, n);
+            ++plans;
+            long_ones += batch > n && batch - 1 > 0.5 * std::max(0.0, left) / std::max(1e-7, per);
+            idle += batch < n || (left > 1 && per < 0.001 && batch < 48);
+          }
+    check(right == tested && tested == 7 && plans > 500 && !long_ones && !idle,
+          fmt("which searches are shared out by halves: %d of %d right; %d batches planned, %d too long, %d too short%s", right, tested, plans,
+              long_ones, idle, err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).

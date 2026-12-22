@@ -1381,6 +1381,33 @@ the pairs, `tools/analyze.py`):
 Every result is reported whatever it is. Nothing here says anything about searches longer than 3 s
 or about other engines.
 
+### Results of section 15 (22 December 2026): rule 1 is met; short searches are shared out by halves
+
+Three of the four runs are finished, each played to its full size: 48,000 games without an illegal
+move or a crash. Logs without the moves of the games: `halves-0.1s.jsonl.gz`,
+`halves-0.3s.jsonl.gz`, `halves-1s.jsonl.gz` (the moves are in the runs' own artifacts for 90 days).
+
+| Run | Pairs | Score of `halve=1` (95%) | Elo (95%) | Spread a game (95%) | Rule 1 |
+|---|---|---|---|---|---|
+| [`halves-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51138609006) | 8,000 | **52.38%** (51.69% to 53.08%) | +17 (+12 to +21) | +6.2 (+4.9 to +7.5) | met (above 50%) |
+| [`halves-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51145347615) | 8,000 | **51.28%** (50.62% to 51.96%) | +9 (+4 to +14) | +3.8 (+2.5 to +5.0) | met (above 50%) |
+| [`halves-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51160151693) | 8,000 | 49.99% (49.39% to 50.57%) | 0 (−4 to +4) | +0.4 (−0.6 to +1.5) | met (lower end above 49%) |
+
+**Decision: `halve=1` becomes the default for searches of up to 1 s of one thread's time,** as rule 1
+fixed beforehand. It applies where the engine looks for a move to play; hints and reviews, which
+show the values of several moves, search as before.
+
+The development positions had pointed the same way and to about the same size: 0.17 points of
+winning chance a move in the middle game and 0.68 late in the game at 0.1 s are about 2.9 points of
+score a game, and the match gave 2.4.
+
+Time a move at 0.1 s, from 1,500 games of the first run: `halve=1` took 101 ms (median; 95% of its
+moves within 102 ms, 99% within 104), the old default 104 ms (119, 130), because it planned its
+search in one go from the first few iterations. So the winner had the shorter time. Since then no
+batch of a timed search is planned to take more than half of the time left.
+
+The fourth run, `halves-1s-for-3s` (rule 2), is still being played; its result follows here whatever it is.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
