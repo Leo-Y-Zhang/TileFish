@@ -2572,10 +2572,10 @@ struct NeuralNet {
         float* panels = ws.key_panels.data() + (size_t)h * columns * D;
         for (int t = 0; t < T; t += 16)
           for (int i = 0, m = std::min(16, T - t); i < D; ++i)
-            for (int j = 0; j < m; ++j) panels[(size_t)t * D + i * 16 + j] = keys[(size_t)(t + j) * W + h * D + i];
+            for (int j = 0; j < m; ++j) panels[(size_t)t * D + i * 16 + j] = keys[(size_t)(t + j) * W + (size_t)h * D + i];
         for (int r = 0; r < rows; r += 6) {
           const int m = std::min(6, rows - r);
-          net_multiply(kn, queries + (size_t)r * W + h * D, W, m, panels, D, columns / 16, nullptr, attention, columns);
+          net_multiply(kn, queries + (size_t)r * W + (size_t)h * D, W, m, panels, D, columns / 16, nullptr, attention, columns);
           for (int j = 0; j < m; ++j) {
             float* scores = attention + (size_t)j * columns;
             std::fill(scores + T, scores + columns, -1e30f);  // no attention to what fills the last panel
@@ -2583,7 +2583,7 @@ struct NeuralNet {
           }
           // Whole panels may run past a head's D numbers: onto the next head's, which come later, or the row's spare ones.
           net_multiply(kn, attention, columns, m, values + (size_t)h * D16 * T, T, D16 / 16, nullptr,
-                       mixed + r * mixed_step + h * D, mixed_step);
+                       mixed + r * mixed_step + (size_t)h * D, mixed_step);
         }
       }
       L.out.apply(kn, mixed, mixed_step, rows, y, W);
