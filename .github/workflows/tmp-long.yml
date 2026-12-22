@@ -1,5 +1,5 @@
-name: tmp-late
-# Temporary: 4,800 positions with 2 to 7 tiles in the bag, every plausible move played out to the end 1,000 times.
+name: tmp-long
+# Temporary: do long searches of 4 or 6 plies choose better than those of 2?
 # Does the net's second opinion pick better moves? A study on development positions (docs/NEURAL.md, stage 2), with
 # tools/nnstudy.cpp and tools/nnstudy.py: no match games, and none of the registered seeds. The program and the net's
 # engine file are made once; then 20 jobs share the positions out.
@@ -7,25 +7,29 @@ on:
   push:
     branches-ignore: [main]
     paths: # a study runs when its settings below change
-      - .github/workflows/tmp-late.yml
+      - .github/workflows/tmp-long.yml
 permissions:
   contents: read
   actions: read # the net of a trial, from its run
 env:
   NET: nets/ENABLE-2 # or, if TRIAL is not empty, the net of a trial: RUN:ARTIFACT of nn-trial.yml
   TRIAL: ""
-  SEED: 700002 # development positions only
+  SEED: 700001 # development positions only
   FIRST: 0 # the first position's number
-  EACH: 240 # positions a job
+  EACH: 528 # positions a job
   # Of second opinions, the first net: the settings below, positions 0 to 479 (docs/NEURAL.md, Results).
   # Of quick choices: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1; positions 0 to 959 are in experiments/nnstudy-quick-dev.jsonl.gz.
   # Then 9,600 more positions whose moves were played out (finalists 30 margin 1 sim 0.3 deals 2 play 500 root 1), a yardstick
   # three times as fine for quick choices: experiments/nnstudy-dev-960.jsonl.gz.
-  # Whole settings of the engine (TRIES), all 10,560 positions, scored on the play-outs made before (TRUTH): the default, halve=1 and
-  # nnprior=1.3 at 0.05 to 1 s (docs/NEURAL.md, Results).  Now the settings of halve=1.
-  ARGS: finalists 30 margin 1 sim 0.1 deals 2 play 1000 root 1 lo 2 hi 7
-  TRUTH: ""
-  TRIES: ""
+  ARGS: finalists 30 margin 1 sim 0.05 deals 2 play 2 root 1
+  TRUTH: experiments/nnstudy-quick-dev.jsonl.gz experiments/nnstudy-dev-960.jsonl.gz
+  TRIES: >-
+    champion:time=3;
+    champion:time=3,halve=1;
+    champion:time=3,halve=1,plies=4;
+    champion:time=6,halve=1;
+    champion:time=6,halve=1,plies=4;
+    champion:time=6,halve=1,plies=6
 jobs:
   build:
     runs-on: ubuntu-latest
