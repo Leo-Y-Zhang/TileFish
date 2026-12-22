@@ -7781,7 +7781,13 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       return;
     }
     if (what == "moves") {  // the N best moves by static equity, and how the net expects the game to end after each
-      for (const Move& m : Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 10))) {
+      std::vector<Move> best = Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 10));
+      // The static player's own choice comes first, also where another move is worth the same.
+      const Move own = MoveGen(&lex, &leaves).generate_best(P.board, P.rack, Simulator::ctx_for(P));
+      const auto at = std::find_if(best.begin(), best.end(), [&](const Move& m) { return m.same_as(own); });
+      if (at != best.end()) std::rotate(best.begin(), at, at + 1);
+      else if (!best.empty()) best[0] = own;
+      for (const Move& m : best) {
         const Position A = P.after(lex, m);
         const NetEval e = judge(A);
         const StaticBase now(leaves, wm, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
