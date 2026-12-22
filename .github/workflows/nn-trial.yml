@@ -1,13 +1,12 @@
 name: nn-trial
 # Small nets trained on a runner's processor to compare designs before a design gets hours on a GPU (docs/NEURAL.md):
 # how much better than the static evaluation each net chooses among 16 moves of 5,000 held-out positions, by a look ahead
-# (base seed 900000, never 910000), then its first looks at the moves of the development positions judged by play-outs
-# (experiments/nnstudy-quick-dev.jsonl.gz). No net made here is played.
+# (base seed 900000, never 910000). On this branch: cheap nets for the play-outs (tools/fast_trial.py). None is played.
 on:
-  push:
-    branches-ignore: [main]
-    paths:
-      - .github/workflows/nn-trial.yml
+  workflow_dispatch:
+    inputs:
+      games: { description: "training games, six positions each, four moves judged in each", default: "42000" }
+      jobs: { description: "designs of each job, a JSON list of lists", default: '[["width=64"]]' }
 permissions:
   contents: read
 jobs:
@@ -16,25 +15,12 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
-        include:
-          # Done, all without `judge` and with the results of 20,000 held-out games instead (docs/NEURAL.md, Results):
-          # plain-1m, base-250k, base-1m, base-10m, base-3m-128, steps-1m; ahead-1m, ahead-1m-only, ahead-1m-8, ahead-4m,
-          # points-1m, points-1m-x4 and points-2m-128 (--deals 2 or 8, --ahead 0.9 or 1, --ahead-points 0.15 or 10).
-          # Then with it: judged-1m (candidates 4 deals 8, --width 64 --heads 4 --batch 256 --lr 1e-3), judged-1m-2-deals
-          # (candidates 4 deals 2), judged-1m-8-moves (candidates 8 deals 4), judged-4m, judged-2m-128 (--width 128 --heads 8).
-          # Settings, one change to judged-1m at a time: again (--seed 2), lr-2e-3, batch-128, batch-512-lr-2e-3, 16-deals,
-          # 4-layers, width-128, 2-passes.  Designs: conv (--stem conv), fit (--fit), see-base (--see-base), last-lr (--last-lr 0.01).
-          # Now on from ENABLE-2, which 105 million results have taught the board, and lower rates from nothing.
-          - { id: on-3e-4, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --init nets/ENABLE-2/model.pt --lr 3e-4" }
-          - { id: on-1e-4, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --init nets/ENABLE-2/model.pt --lr 1e-4" }
-          - { id: on-1e-3, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --init nets/ENABLE-2/model.pt" }
-          - { id: lr-5e-4, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --lr 5e-4" }
-          - { id: lr-5e-4-128, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8 --lr 5e-4" }
+        designs: ${{ fromJSON(inputs.jobs) }}
     env:
-      GAMES: ${{ matrix.games }}
-      JUDGE: ${{ matrix.judge }}
-      OPTIONS: ${{ matrix.options }}
+      GAMES: ${{ inputs.games }}
+      DESIGNS: ${{ join(matrix.designs, ';') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build, play and install PyTorch, side by side
@@ -42,35 +28,14 @@ jobs:
           set -eu
           (python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy &&
             /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu) & install=$!
-          g++ -O3 -std=c++17 -pthread -Wall -Werror tools/nnstudy.cpp -o nnstudy & study=$!
           g++ -O3 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
-          ./selfplay ENABLE.txt train.tsv "$GAMES" 200000 first 850000000 sample 6 $JUDGE threads 4
-          ./selfplay ENABLE.txt val.tsv 5000 900000 sample 1 candidates 16 deals 16 threads 4
-          wait $install
-          wait $study
+          date; ./selfplay ENABLE.txt val.tsv 5000 900000 sample 1 candidates 16 deals 16 threads 4
+          date; ./selfplay ENABLE.txt train.tsv "$GAMES" 200000 first 850000000 sample 6 candidates 4 deals 8 threads 4
+          date; ./selfplay features ENABLE.txt val.tsv val.feat after; ./selfplay features ENABLE.txt train.tsv train.feat after
+          date; ls -l; wait $install
       - name: Train
-        run: |
-          grep -m1 'model name' /proc/cpuinfo
-          /tmp/venv/bin/python tools/train.py --data train.tsv --val val.tsv --selfplay ./selfplay --words ENABLE.txt --out run \
-            --view after --base static --ahead 1 --tokens lines --batch 256 --lr 1e-3 --epochs 1 --piece 262144 --seed 1 --max-hours 4.6 $OPTIONS
-      - name: The record
-        run: |
-          { echo "**${{ matrix.id }}**"; echo '```'
-            /tmp/venv/bin/python -c "import json; r = json.load(open('run/train.json')); print(r['parameters'], 'parameters'); [print(e) for e in r['epochs']]"
-            echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: First looks at positions judged before
-        if: matrix.looks != 'no'
         shell: bash
         run: |
-          /tmp/venv/bin/python tools/export_net.py --model run/model.pt --record run/train.json --out net.nn
-          ./nnstudy ENABLE.txt net.nn 960 700001 finalists 30 margin 1 sim 0.3 deals 2 play 2 root 16 threads 4 > looks.jsonl
-          { echo '```'
-            /tmp/venv/bin/python tools/nnstudy.py looks.jsonl --truth experiments/nnstudy-quick-dev.jsonl.gz; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: trial-${{ matrix.id }}
-          path: |
-            run/model.pt
-            run/train.json
-            looks.jsonl
-          retention-days: 14
+          grep -m1 'model name' /proc/cpuinfo
+          IFS=';' read -ra list <<< "$DESIGNS"
+          { echo '```'; /tmp/venv/bin/python tools/fast_trial.py train.feat val.feat "${list[@]}"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
