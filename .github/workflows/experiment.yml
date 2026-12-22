@@ -15,6 +15,7 @@ on:
       name: { description: "label for this experiment", default: "screen" }
       a_ref: { description: "git ref that builds engine A (the candidate)", default: "main" }
       a_spec: { description: "engine A setting", default: "champion" }
+      a_net: { description: "engine A's trained net, a folder at a_ref such as nets/ENABLE-1 (needed by nnblend)", default: "" }
       b_ref: { description: "engine B: a git ref of Tilefish (default the frozen v2.1), or magpie@COMMIT or macondo@COMMIT", default: "v2.1" }
       b_spec: { description: "engine B setting", default: "champion" }
       movetime: { description: "milliseconds a move", default: "5000" }
@@ -50,6 +51,7 @@ jobs:
       A_REF: ${{ inputs.a_ref }}
       B_REF: ${{ inputs.b_ref }}
       A_SPEC: ${{ inputs.a_spec }}
+      A_NET: ${{ inputs.a_net }}
       B_SPEC: ${{ inputs.b_spec }}
       MOVETIME: ${{ inputs.movetime }}
       THREADS: ${{ inputs.threads }}
@@ -89,6 +91,17 @@ jobs:
             echo "${S}_CMD=proto:./tf_$side --lexicon $LEXFILE --threads $THREADS --quiet" >> "$GITHUB_ENV"
             echo "${S}_INIT=player $spec" >> "$GITHUB_ENV"
           done
+      - name: Write engine A's net as the file the engine loads
+        if: inputs.a_net != ''
+        run: |
+          printf '%s' "$A_NET" | grep -Eqx 'nets/[A-Za-z0-9-]+' || { echo "a_net must be a folder in nets/" >&2; exit 1; }
+          mkdir -p net && for f in model.pt train.json; do git show "$A_REF:$A_NET/$f" > "net/$f"; done
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy
+          /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu
+          /tmp/venv/bin/python tools/export_net.py --model net/model.pt --record net/train.json --out net.nn
+          echo "net: $A_NET, model.pt $(sha256sum net/model.pt | cut -d' ' -f1)" >> a.info
+          ./tf_a --lexicon "$LEXFILE" --quiet "nn load net.nn; nn bench 100" | tee -a a.info
+          echo "A_INIT=nn load net.nn; player $A_SPEC" >> "$GITHUB_ENV"
       - name: Build MAGPIE
         if: startsWith(inputs.b_ref, 'magpie@')
         run: |

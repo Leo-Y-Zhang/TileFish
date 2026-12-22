@@ -164,8 +164,8 @@ split into training and validation by game unless held-out shards (seeds 900000 
 named. It accepts only ENABLE shards unless another word list is named, and never mixes lists.
 The same data, seed and thread count give the same losses and weights. Each pass rewrites
 `model.pt` and `train.json` (settings, each shard's SHA-256, the losses before training and
-after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on a Kaggle
-GPU; it trained the first net.
+after every pass). `tools/train_kaggle.ipynb` makes ENABLE positions and trains on Kaggle's
+two GPUs; an earlier version of it trained the first net.
 `tools/test_train.py` (CI, `selftest.yml`) trains tiny nets on a few hundred positions made in
 the job: the loss falls, the same seed repeats a run exactly, and other word lists are refused
 unless named.
