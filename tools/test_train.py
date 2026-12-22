@@ -423,3 +423,28 @@ def test_moves_judged_together_train_a_net(shard, tmp_path):
     run(LEX, results, 4, 900010, "sample", "all")
     with pytest.raises(SystemExit, match="one kind"):
         train_once(src, tmp_path / "x", *extra, "--ahead", "1", "--val", str(results))
+
+
+def test_a_square_knows_how_likely_a_tile_fits_it():
+    squares, tiles = torch.zeros(1, 225, 85), torch.zeros(1, 27, 3)
+    tiles[0, 0], tiles[0, 3], tiles[0, 5] = torch.tensor([1.0, 0, 0.1]), torch.tensor([2.0, 0, 0.2]), torch.tensor([0.0, 0, 0.3])  # ?, C, E
+    squares[0, 1 * 15 + 2, 33 + 3 - 1] = squares[0, 1 * 15 + 2, 33 + 5 - 1] = 1  # row 1, column 2: C and E fit across
+    squares[0, 1 * 15 + 2, 59 + 5 - 1] = 1  # ... and only E down
+    lines = train.Net.line_inputs(squares, tiles).view(30, 15, 61)
+    assert lines[1, 2, 59:].tolist() == pytest.approx([0.2 + 0.3 + 0.1, 3 / 7])  # row 1: the blank fits too
+    assert lines[15 + 2, 1, 59:].tolist() == pytest.approx([0.3 + 0.1, 1 / 7])  # column 2
+    assert lines[..., 59:].count_nonzero() == 4 and torch.equal(lines[..., :59], train.Net.line_inputs(squares).view(30, 15, 59))
+
+
+@pytest.mark.parametrize("extra", [["--stem", "conv"], ["--fit"], ["--see-base"], ["--stem", "conv", "--fit", "--see-base", "--last-lr", "0.01"]])
+def test_other_designs_start_as_the_static_evaluation_and_learn(extra, tmp_path):
+    src = tmp_path / "s.tsv"
+    run(LEX, src, 40, 100009, "sample", 3, "candidates", 4, "deals", 4)
+    r = train_once(src, tmp_path / "a", "--view", "after", "--base", "static", "--tokens", "lines", "--deals", "4", "--ahead", "1", "--epochs", "2",
+                   "--val", str(src), "--selfplay", BIN, "--words", LEX, *extra)
+    assert r["epochs"][0]["train_loss"] == pytest.approx(1, abs=5e-3) and r["epochs"][-1]["validation"]["loss"] < r["epochs"][0]["validation"]["loss"]
+    net = train.Net(**train.net_args(r["config"]))
+    net.load_state_dict(torch.load(tmp_path / "a" / "model.pt", weights_only=True))
+    for bad in (["--tokens", "squares", "--stem", "conv"], ["--base", "none", "--see-base"]):
+        with pytest.raises(SystemExit, match="need"):
+            train_once(src, tmp_path / "x", "--view", "after", "--base", "static", "--tokens", "lines", "--val", str(src), *bad)

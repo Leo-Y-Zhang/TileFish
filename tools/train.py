@@ -95,16 +95,35 @@ AT = {name: ft.RECORD.fields[name][1] for name in ft.RECORD.names}  # where each
 TURNED = torch.arange(SQUARES).view(SIDE, SIDE).T.flatten()
 
 
-class Net(nn.Module):
-    def __init__(self, layers=6, width=128, heads=8, ff=4, tokens="squares", base="none"):
+class LineStem(nn.Module):
+    """A line's token from its 15 squares: each square's features to `channels` numbers, two rounds of looking `reach`
+    squares along the line, the same everywhere, and then all 15 together."""
+    def __init__(self, features, width, channels=32, reach=3):
         super().__init__()
-        self.base = base == "static"
+        self.square = nn.Linear(features, channels)
+        self.along = nn.ModuleList(nn.Conv1d(channels, channels, 2 * reach + 1, padding=reach) for _ in range(2))
+        self.join = nn.Linear(SIDE * channels, width)
+
+    def forward(self, lines):  # [n, 30, 15 * features]
+        n = len(lines)
+        x = self.square(lines.reshape(n * 2 * SIDE, SIDE, -1)).transpose(1, 2)
+        for conv in self.along:
+            x = x + conv(nn.functional.gelu(x))
+        return self.join(nn.functional.gelu(x).flatten(1)).view(n, 2 * SIDE, -1)
+
+
+class Net(nn.Module):
+    def __init__(self, layers=6, width=128, heads=8, ff=4, tokens="squares", base="none", stem="flat", fit=False, see_base=False):
+        super().__init__()
+        self.base, self.fit, self.see_base = base == "static", fit, see_base
         if tokens == "squares":
             self.squares = nn.Linear(ft.SQUARE_FEATURES, width)
+        elif stem == "conv":
+            self.lines = LineStem(LINE_FEATURES + 2 * fit, width)
         else:
-            self.lines = nn.Linear(SIDE * LINE_FEATURES, width)
+            self.lines = nn.Linear(SIDE * (LINE_FEATURES + 2 * fit), width)
         self.tiles = nn.Linear(3, width)
-        self.state = nn.Linear(6, width)
+        self.state = nn.Linear(6 + 2 * see_base, width)
         self.summary = nn.Parameter(torch.zeros(1, 1, width))
         self.place = nn.Parameter(torch.zeros(1, TOKENS if tokens == "squares" else LINE_TOKENS, width))
         nn.init.normal_(self.summary, std=0.02)
@@ -124,19 +143,30 @@ class Net(nn.Module):
         self.register_buffer("state_scale", torch.tensor(STATE_SCALE))
 
     @staticmethod
-    def line_inputs(squares):
-        """[n, 30, 885]: the 15 rows with the letters that fit across, then the 15 columns with those that fit down."""
+    def line_inputs(squares, tiles=None):
+        """[n, 30, 885]: the 15 rows with the letters that fit across, then the 15 columns with those that fit down.
+        With `tiles`, [n, 30, 915]: also how likely an unseen tile fits each square that way, and how many of 7 held do."""
         grid = squares.reshape(-1, SIDE, SIDE, ft.SQUARE_FEATURES)
         turned = grid.transpose(1, 2)
         columns = torch.cat([turned[..., :33], turned[..., LINE_FEATURES:]], dim=-1)
-        return torch.cat([grid[..., :LINE_FEATURES], columns], dim=1).flatten(2)
+        lines = torch.cat([grid[..., :LINE_FEATURES], columns], dim=1)
+        if tiles is not None:
+            letters = lines[..., 33:]  # [n, 30, 15, 26]; a blank fits wherever a letter does
+            counts = tiles[:, 1:, :] * tiles.new_tensor([1 / 7, 0.0, 1.0])
+            fit = torch.einsum("nlsk,nkc->nlsc", letters, counts[..., [2, 0]])
+            blank = (tiles[:, 0, :] * tiles.new_tensor([1 / 7, 0.0, 1.0]))[:, None, None, [2, 0]]
+            lines = torch.cat([lines, fit + letters.amax(-1, keepdim=True) * blank], dim=-1)
+        return lines.flatten(2)
 
     def forward(self, squares, tiles, state, base=None):
         """Loss, draw and win logits and the final spread; `base` [n, 2]: the static evaluation's spread and log-odds."""
         n = squares.shape[0]
-        board = self.squares(squares) if hasattr(self, "squares") else self.lines(self.line_inputs(squares))
+        board = self.squares(squares) if hasattr(self, "squares") else self.lines(self.line_inputs(squares, tiles if self.fit else None))
+        state = state / self.state_scale
+        if self.see_base:
+            state = torch.cat([state, base / base.new_tensor([200.0, 4.0])], dim=1)
         x = torch.cat([board, self.tiles(tiles / self.tile_scale),
-                       self.state(state / self.state_scale)[:, None], self.summary.expand(n, -1, -1)], dim=1)
+                       self.state(state)[:, None], self.summary.expand(n, -1, -1)], dim=1)
         h = self.norm(self.encoder(x + self.place))[:, -1]
         wdl, spread = self.wdl(h), self.spread(h).squeeze(-1)
         if self.base:
@@ -148,7 +178,8 @@ class Net(nn.Module):
 def net_args(config):
     """The net's shape from a run's settings (runs before 22 December 2026 all used squares)."""
     return {**{k: config[k] for k in ("layers", "width", "heads", "ff")}, "tokens": config.get("tokens", "squares"),
-            "base": config.get("base", "none")}
+            "base": config.get("base", "none"), "stem": config.get("stem", "flat"), "fit": config.get("fit", False),
+            "see_base": config.get("see_base", False)}
 
 
 def _int16(raw, at):
@@ -462,6 +493,9 @@ def parse(argv):
     a.add_argument("--ahead", type=float, default=0.0, help="weight of that look as a label, against 1 less it for the result")
     a.add_argument("--ahead-points", type=float, default=SPREAD_WEIGHT, help="weight of its spread's squared error")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
+    a.add_argument("--stem", choices=["flat", "conv"], default="flat", help="conv: a line's token looks along the line first (--tokens lines)")
+    a.add_argument("--fit", action="store_true", help="tell each square how likely unseen tiles fit it, and how many held ones do")
+    a.add_argument("--see-base", action="store_true", help="the static evaluation's numbers as inputs too (--base static)")
     a.add_argument("--layers", type=int, default=6)
     a.add_argument("--width", type=int, default=128)
     a.add_argument("--heads", type=int, default=8)
@@ -472,6 +506,7 @@ def parse(argv):
     a.add_argument("--lr", type=float, default=3e-4)
     a.add_argument("--weight-decay", type=float, default=0.01)
     a.add_argument("--warmup", type=float, default=0.02, help="share of the steps spent warming up")
+    a.add_argument("--last-lr", type=float, default=0.1, help="the rate at the end, as a share of --lr")
     a.add_argument("--no-turn", action="store_true", help="never swap rows and columns")
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--threads", type=int, default=0, help="CPU threads (0: PyTorch's default)")
@@ -486,6 +521,8 @@ def main(argv=None):
     started = time.time()
     args = parse(argv)
     rank, world, local = (int(os.environ.get(k, d)) for k, d in (("RANK", 0), ("WORLD_SIZE", 1), ("LOCAL_RANK", 0)))
+    if (args.see_base and args.base == "none") or ((args.stem != "flat" or args.fit) and args.tokens != "lines"):
+        raise SystemExit("train: --see-base needs --base static, --stem conv and --fit need --tokens lines")
     if (args.base != "none" or args.deals) and args.view != "after":
         raise SystemExit("train: --base static and --deals need --view after")
     if not 0 <= args.ahead <= 1 or (args.ahead > 0) != (args.deals > 0):
@@ -553,7 +590,8 @@ def main(argv=None):
     config = {k: getattr(args, k) for k in ("tokens", "layers", "width", "heads", "ff", "epochs", "batch", "piece", "lr",
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
     config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead,
-                  ahead_points=args.ahead_points, candidates=group)
+                  ahead_points=args.ahead_points, candidates=group, stem=args.stem, fit=args.fit, see_base=args.see_base,
+                  last_lr=args.last_lr)
     net = Net(**net_args(config)).to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)
@@ -561,7 +599,8 @@ def main(argv=None):
     steps = args.epochs * steps_in_a_pass(counts, size // group, args.batch // group, world)
     warm = max(1, int(args.warmup * steps))
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1.0, (s + 1) / warm) * (0.1 + 0.45 * (1 + math.cos(math.pi * min(1.0, s / max(1, steps))))))
+        opt, lambda s: min(1.0, (s + 1) / warm) * (
+            args.last_lr + (1 - args.last_lr) / 2 * (1 + math.cos(math.pi * min(1.0, s / max(1, steps))))))
     rng = np.random.default_rng(args.seed)
 
     record = {
