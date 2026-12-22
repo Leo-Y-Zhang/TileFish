@@ -4,8 +4,7 @@ name: nnstudy
 # engine file are made once; then 20 jobs share the positions out.
 on:
   push:
-    paths:
-      - tools/nnstudy.*
+    paths: # a study runs when its settings below change
       - .github/workflows/nnstudy.yml
 permissions:
   contents: read
@@ -15,6 +14,7 @@ env:
   FIRST: 240 # the first position's number
   EACH: 36 # positions a job
   # A study of second opinions: finalists 6 margin 0.05 sim 4 deals 128 play 1000 (positions 0 to 479 are done).
+  # Quick choices: positions 0 to 959 are done and kept in experiments/nnstudy-quick-dev.jsonl.gz.
   ARGS: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1 # of choices made in an instant
 jobs:
   build:

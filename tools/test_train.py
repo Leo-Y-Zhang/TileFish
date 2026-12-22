@@ -255,6 +255,15 @@ def test_a_net_can_learn_positions_right_after_a_move(shard, tmp_path):
             train_once(data, tmp_path / "x", "--view", view)
 
 
+@pytest.mark.parametrize("n", [0, 1, 2, 5])
+def test_the_static_evaluation_is_read_from_any_number_of_records(n):
+    recs = np.zeros(n, ft.RECORD_AFTER)
+    recs["base_spread"], recs["base_logit"] = np.arange(n) + 0.5, -np.arange(n)
+    got = train.static_base(torch.from_numpy(recs.view(np.uint8).reshape(n, ft.RECORD_AFTER.itemsize).copy()))
+    assert got.shape == (n, 2) and got.tolist() == [[i + 0.5, -i] for i in range(n)]
+    assert train.static_base(torch.zeros(n, ft.RECORD.itemsize, dtype=torch.uint8)) is None
+
+
 def test_a_net_with_a_base_starts_as_the_static_evaluation_and_improves_on_it(tmp_path):
     seen, held = tmp_path / "s.tsv", tmp_path / "v.tsv"
     run(LEX, seen, 60, 100007, "sample", "all")

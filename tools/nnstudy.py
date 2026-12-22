@@ -168,7 +168,7 @@ def main(argv=None):
         positions = judged(positions, load(args.truth)[0])
         s = {"positions": len(positions)}
     else:
-        s = {**summary(positions, total, args.boot)}
+        s = summary([p for p in positions if "d" in p], total, args.boot)  # without: a play-out ended its game
     s["quick"] = quick(positions, args.boot)
     if args.json:
         with open(args.json, "w", encoding="utf-8", newline="\n") as f:

@@ -11,14 +11,14 @@ permissions:
 jobs:
   trial:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { id: plain-1m, games: 200000, options: "--view after --tokens lines --width 64 --heads 4" }
-          - { id: base-1m, games: 200000, options: "--view after --base static --tokens lines --width 64 --heads 4" }
-          - { id: base-250k, games: 50000, options: "--view after --base static --tokens lines --width 64 --heads 4" }
+          # Done: plain-1m, base-1m and base-250k (width 64, 200,000 or 50,000 games).
+          - { id: base-10m, games: 2000000, options: "--view after --base static --tokens lines --width 64 --heads 4" }
+          - { id: base-3m-128, games: 600000, options: "--view after --base static --tokens lines --width 128 --heads 8" }
     env:
       GAMES: ${{ matrix.games }}
       OPTIONS: ${{ matrix.options }}
@@ -39,12 +39,12 @@ jobs:
         run: |
           grep -m1 'model name' /proc/cpuinfo
           /tmp/venv/bin/python tools/train.py --data train.tsv --val val.tsv --selfplay ./selfplay --words ENABLE.txt --out run \
-            $OPTIONS --batch 1024 --lr 1e-3 --epochs 1 --piece 65536 --seed 1 --max-hours 1.5
+            $OPTIONS --batch 1024 --lr 1e-3 --epochs 1 --piece 262144 --seed 1 --max-hours 4.6
       - name: First looks at positions judged before
         shell: bash
         run: |
           /tmp/venv/bin/python tools/export_net.py --model run/model.pt --record run/train.json --out net.nn
-          ./nnstudy ENABLE.txt net.nn 240 700001 finalists 30 margin 1 sim 0.3 deals 2 play 2 root 16 threads 4 > looks.jsonl
+          ./nnstudy ENABLE.txt net.nn 960 700001 finalists 30 margin 1 sim 0.3 deals 2 play 2 root 16 threads 4 > looks.jsonl
           { echo "**${{ matrix.id }}**"; echo '```'
             /tmp/venv/bin/python -c "import json; r = json.load(open('run/train.json')); print(r['parameters'], 'parameters'); [print(e) for e in r['epochs']]"
             /tmp/venv/bin/python tools/nnstudy.py looks.jsonl --truth experiments/nnstudy-quick-dev.jsonl.gz; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"

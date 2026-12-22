@@ -171,7 +171,8 @@ def expand(raw, premium, turn=None):
 def static_base(raw):
     """[n, 2] what the static evaluation says of records of the view after a move (None: of the other view)."""
     at = ft.RECORD.itemsize
-    return raw[:, at:at + 8].contiguous().view(torch.float32) if raw.shape[1] > at else None
+    # A copy, always: a slice of one record or none counts as contiguous where it is, off a float's boundary.
+    return raw[:, at:at + 8].clone(memory_format=torch.contiguous_format).view(torch.float32) if raw.shape[1] > at else None
 
 
 def open_shard(path):
