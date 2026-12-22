@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Tests of tools/nnstudy.py on made-up studies whose right answer is known."""
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nnstudy  # noqa: E402
+
+
+def study(net_is_right, n=400, deals=64, seed=3):
+    """Positions where the simulation misses part of the truth; the net sees that part, or its opposite, or nothing."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        missed = np.append(0.0, rng.normal(0, 0.03, 3))  # what the simulation does not know of each finalist
+        post = np.sort(rng.uniform(-0.02, 0, 4))[::-1] - 0.0
+        post -= post[0]
+        truth = post + missed
+        d = net_is_right * missed[:, None] + rng.normal(0, 0.05, (4, deals))
+        out.append({"i": i, "bag": 8 + i % 79, "spread": 0, "post": list(post), "d": d.tolist(), "ms": 5.0,
+                    "t": list(truth + np.append(0.0, rng.normal(0, 0.01, 3))), "tse": [0.0, 0.01, 0.01, 0.01], "t0": 0.5})
+    return out
+
+
+def rule(s, weight, tau, deals):
+    return next(r for r in s["rules"] if (r["weight"], r["tau"], r["deals"]) == (weight, tau, deals))
+
+
+def test_a_net_that_sees_what_the_simulation_misses_gains_and_its_opposite_loses():
+    right, wrong = (nnstudy.summary(study(k), 400, 400) for k in (1, -1))
+    assert rule(right, 1.0, 0.0, 64)["ci95"][0] > 0.5  # points of winning chance a move
+    assert rule(wrong, 1.0, 0.0, 64)["ci95"][1] < -0.5
+
+
+def test_the_fit_finds_the_weights_the_study_was_made_with():
+    best = nnstudy.summary(study(1, n=1500), 1500, 200)["best weights"]
+    assert best["simulation"]["weight"] == pytest.approx(1, abs=0.15)
+    assert best["net"]["weight"] == pytest.approx(1, abs=0.15)
+    assert nnstudy.summary(study(0), 400, 200)["best weights"]["net"]["ci95"][0] < 0.3
+
+
+def test_the_spread_of_true_gaps_leaves_out_the_luck_of_the_deals():
+    # True gaps are 0.03 apart; with 4 deals a gap's own error is about 0.035, so the raw spread is far larger.
+    few = [dict(p, d=np.asarray(p["d"])[:, :4].tolist()) for p in study(1, n=2000)]
+    assert nnstudy.spread_of_gaps(few)[1] == pytest.approx(0.03, abs=0.004)
+
+
+def test_the_rule_is_the_engines():
+    # Simulator::look: post + weight * tau^2/(tau^2 + error^2) * (mean gap to the first finalist).
+    p = {"post": [0.0, -0.01], "d": [[0.0, 0.0, 0.0, 0.0], [0.01, 0.05, 0.01, 0.05]]}
+    gap, err = nnstudy.gaps(p, 4)
+    assert gap[1] == pytest.approx(0.03) and err[1] == pytest.approx(0.02 / np.sqrt(3))
+    assert nnstudy.choose(p, 0.5, 0.0, 4) == 1  # -0.01 + 0.5 * 0.03 > 0
+    assert nnstudy.choose(p, 0.25, 0.0, 4) == 0
+    trust = 0.01**2 / (0.01**2 + err[1] ** 2)
+    assert 0.5 * trust * 0.03 < 0.01 and nnstudy.choose(p, 0.5, 0.01, 4) == 0
+
+
+def test_a_position_counted_twice_is_refused(tmp_path):
+    f = tmp_path / "a.jsonl"
+    f.write_text("\n".join(json.dumps(p) for p in study(1, n=2)) + "\n", encoding="utf-8")
+    assert len(nnstudy.load([str(f)])[0]) == 2
+    with pytest.raises(SystemExit, match="twice"):
+        nnstudy.load([str(f), str(f)])
