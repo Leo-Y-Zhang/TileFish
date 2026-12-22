@@ -4,9 +4,10 @@ This is the plan for Tilefish's next strength step and the rules its tests will 
 rules in "Registered evaluation" are fixed now, before any network is trained and before any
 game is played with one, and will not be relaxed after seeing data (the house rule in
 `experiments/README.md`). Built so far: the training data (stage 0), the network's inputs
-and its trainer (stage 1), and the trained net inside the engine (stage 2, off by default). The
-first net passed the offline check on 22 December 2026 ("Results" below). No match has been
-played with a net.
+and its trainer (stage 1), and the trained net inside the engine (stage 2, off by default). Two
+nets passed the offline check on 22 December 2026, and studies on development positions show
+that neither improves the choice of moves by enough to matter ("Results" below). No match has
+been played with a net.
 
 ## Why the evaluation, not the search
 
@@ -314,8 +315,45 @@ pass on a GitHub runner's processor), the same 235 positions:
 
 (These losses are of positions right after a move and cannot be compared with the first net's.)
 The static start removes the harm; at this size a net does not yet add anything, and four times
-the positions did not change that. The next nets are of this kind, larger, and trained on about
-105 million positions.
+the positions did not change that.
+
+**The second net, `nets/ENABLE-2` (22 December 2026).** A token a line, width 128, six layers,
+1,312,900 parameters, from the static evaluation, judging positions right after a move: one
+pass over 104,559,887 positions of 21 million games. On the 41,433 held-out positions the loss
+fell from 0.4816 (untrained: the static evaluation) to 0.4587. A net of width 256 trained the same
+way ended at 0.4592, so width is not what is missing, and the narrower net, which takes the
+engine about 2 ms a pass, went on.
+
+- **Offline check: passes.** Of the 20,000 registered positions 15,825 remain (the opening plies
+  and finished games are left out, as fixed above). Log-loss **0.4099 against 0.4220** for the win
+  model with the tiles kept at their leave value, a difference of -0.0120, 95% interval -0.0147 to
+  -0.0094. The second computation, by the engine and separate code, gives the same numbers.
+- **First look** at the moves of 938 development positions: +0.06 points a move against the best
+  static move (-0.05 to 0.17). Better than every net before it, not clearly above zero, and less
+  than a search of 0.1 s gives on the same positions (0.18, 0.06 to 0.29; 0.3 s 0.26; 1 s 0.41).
+- **Second opinion**, the first study's 480 positions and method: least squares now gives the
+  net's differences the same weight as the simulation's (0.75, 0.53 to 1.15, and 0.75), so what
+  it says is sound. But there is little to say: at the registered weight it changed 23 of 382
+  choices for **+0.04 points a move** (-0.01 to 0.09), about a seventh of what a judge without
+  error would add. Over a game that is a few tenths of a percentage point, far below what a match
+  of 416 deal pairs can show, so this net plays no registered match either.
+
+**Why it goes slowly.** Between moves within 12 points of the best static one, the true winning
+chance strays about 2.3 points from what the static evaluation says. How much of that do nets
+learn from the results of games? (Corrections of the net to the static evaluation, against 500
+play-outs to the end of each move; 823 of the 960 positions have such moves.)
+
+| net | positions | corrections stray by | of which real (weight in least squares) |
+| --- | ---: | ---: | ---: |
+| width 64 | 995,615 | 0.2 points | no signal to be seen |
+| width 128 | 2,988,180 | 0.8 | 0.89 (0.55 to 1.16) |
+| width 64 | 9,959,468 | 1.2 | 0.69 (0.46 to 0.93) |
+| `ENABLE-2` | 104,559,887 | 1.6 | 0.85 (0.60 to 1.08) |
+
+A game's result is a very noisy label for a difference of two points: it carries the luck of
+every draw to the end. What the static evaluation says two plies later, which is what the search
+averages, carries far less. `selfplay features ... after deals K` adds that label and `train.py
+--deals K --ahead A` learns from it; small nets trained so are next.
 
 ## Risks
 
