@@ -124,7 +124,8 @@ def summary(positions, total, boot):
 
 
 def judged(looks, truth):
-    """Positions judged before, with the net's first looks and the players' choices in `looks` at the same moves."""
+    """Positions judged before, with the net's first looks and the players' choices in `looks` at the same moves (or
+    the choices that were made when the positions were judged, if `looks` has none)."""
     seen, out = {p["i"]: p for p in looks if "a" in p}, []
     for p in truth:
         if p["i"] in seen:
@@ -134,7 +135,7 @@ def judged(looks, truth):
                 raise SystemExit(f"nnstudy: position {p['i']} is not the one judged before (no {missing[0]})")
             s, here = seen[p["i"]], {m: k for k, m in enumerate(p["m"])}
             picks = {name: here.get(s["m"][c], -1) if c >= 0 else -1 for name, c in s.get("q", {}).items()}
-            out.append({**p, **{k: [s[k][at[m]] for m in p["m"]] for k in ("a", "as") if k in s}, "q": {**p.get("q", {}), **picks}})
+            out.append({**p, **{k: [s[k][at[m]] for m in p["m"]] for k in ("a", "as") if k in s}, "q": picks or p.get("q", {})})
     return out
 
 

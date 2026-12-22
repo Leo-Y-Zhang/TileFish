@@ -81,7 +81,8 @@ def test_first_looks_are_scored_on_positions_judged_before(tmp_path):
     other = dict(truth, i=5)
     got = nnstudy.judged([looks], [truth, other])
     assert len(got) == 1 and got[0]["a"] == [0.50, 0.49, 0.53] and got[0]["as"] == [9.0, 8.0, 7.0] and got[0]["t"] == truth["t"]
-    assert got[0]["q"] == {"1": 0, "champion:time=1": 2, "champion:time=2": 1, "champion:time=3": -1}  # the same moves, by the old order
+    assert got[0]["q"] == {"champion:time=1": 2, "champion:time=2": 1, "champion:time=3": -1}  # the same moves, by the old order
+    assert nnstudy.judged([dict(looks, q={})], [truth])[0]["q"] == {"1": 0}
     rows = {r["choice"]: r["gain"] for r in nnstudy.quick(got + [dict(got[0], i=5)], 200)}
     assert rows["champion:time=1"] == pytest.approx(3) and "the study's search" not in rows  # it did not say what its search liked
     assert rows["net, first look at the spread"] == pytest.approx(1) and rows["net, first look + 0.0 x equity"] == pytest.approx(3)
