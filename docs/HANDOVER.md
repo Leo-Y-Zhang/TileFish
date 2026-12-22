@@ -139,8 +139,10 @@ same deals, −4.25 to +8.12). The play-outs changed the choice in about 21% of 
 moves, but no effect shows either way. The default stays.
 
 ## Defaults
-The engine's default search is unchanged since v2.2.1 (fixed-work checksum `349.2837`). The
-live app (GitHub Pages) plays the default. Options added and tested, all off by default:
+Since 22 December 2026 a search for a move to play that may take up to a second of one thread's
+time is shared out by halves (`halve`; section 15: 52.38% at 0.1 s, 51.28% at 0.3 s, 49.99% at 1 s
+against the old way, 16,000 games each). Longer searches, hints and reviews are unchanged since
+v2.2.1 (fixed-work checksum `349.2837`). The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
 `keep` (opponent-rack prior, no effect), `egk` (endgame look-ahead in late play-outs: +1.7
 points a game against Macondo, proven, but no extra wins, so not promoted), `deep` (below).
 
