@@ -21,6 +21,7 @@
 //
 //   g++ -O3 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
 //   ./selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]
+//              [candidates M deals D]
 //
 //   first G    number of the first game (shards: 0, GAMES, 2*GAMES, ...; default 0)
 //   sample K   positions kept a game, chosen uniformly without repeats (default 1);
@@ -28,6 +29,13 @@
 //   random P   for the first P plies of a game, a move chosen uniformly from the top K
 //              static moves (`topk`), so that games do not all open alike (default 4 and 5)
 //   threads T  games played at once (default 1)
+//   candidates M deals D   judge M moves of every position kept: the best static move, then others
+//              drawn from the 15 behind it (a position with fewer moves gives its last one again).
+//              Lines get a seventh field, MOVE|WIN|SPREAD;MOVE|WIN|SPREAD;...: the chance of winning
+//              and the spread that the static evaluation sees two plies after the move, averaged
+//              over D deals of the tiles the player cannot see (Simulator::look_ahead).  The moves
+//              of a position are judged on the same deals, so the luck they share drops out of the
+//              differences between them.  Positions with an empty bag are left out.
 //
 // The network's inputs (docs/NEURAL.md, stage 1), made from a shard so that training never
 // recomputes them:
@@ -55,6 +63,9 @@
 // follow: the same two things as a chance of winning and a spread, seen two plies later and
 // averaged over K deals of the tiles that player cannot see (Simulator::look_ahead).  A label with
 // far less luck in it than the game's result.
+//
+// A shard with `candidates M deals D` needs `after` and has these labels already: a line becomes M
+// records, one after each of its moves, in the line's order.
 #define main tilefish_main
 #include "../tilefish.cpp"
 #undef main
@@ -77,7 +88,9 @@ struct Options {
   u64 seed = 0;
   int sample = 1;  // 0 = all
   int random_plies = 4, topk = 5, threads = 1;
+  int candidates = 0, deals = 0;  // moves to judge in each position kept, and on how many deals (0: none)
 };
+const int AMONG = 16;  // the candidates are the best static move and others of the best 16
 
 struct Record {
   int ply, bag, mover;
@@ -97,7 +110,35 @@ std::string header(const Options& o, const App& app) {
   return std::string("# tilefish selfplay ") + VERSION + " lexicon=" + app.lex.name + " leaves=" +
          basename_of(app.leaves_src) + " seed=" + std::to_string(o.seed) + " first=" + std::to_string(o.first) +
          " games=" + std::to_string(o.games) + " sample=" + (o.sample ? std::to_string(o.sample) : std::string("all")) +
-         " random=" + std::to_string(o.random_plies) + " topk=" + std::to_string(o.topk);
+         " random=" + std::to_string(o.random_plies) + " topk=" + std::to_string(o.topk) +
+         (o.candidates ? " candidates=" + std::to_string(o.candidates) + " deals=" + std::to_string(o.deals) : "");
+}
+
+// Where the deals of a position's look ahead start: from the game and the ply alone.
+u64 look_seed(long long g, int ply) { return mix64((u64)g * 64 + (u64)ply) ^ 0x6168656164ULL; }
+
+// The seventh field of a line: moves of P (the side to move's view) and what a look ahead says after each.
+std::string judged(const App& app, MoveGen& gen, const Options& o, const Position& seen, u64 seed) {
+  Position P = seen;
+  P.has_opp_last = false;  // no inference: the opponent's rack is a uniform draw
+  std::vector<Move> mv;
+  gen.generate_all(P.board, P.rack, Simulator::ctx_for(P), mv);
+  if (mv.empty()) mv.push_back(Move());
+  sort_by_equity(mv);
+  mv.resize(std::min(mv.size(), (size_t)AMONG));
+  const Simulator sim(&app.lex, &app.leaves, &app.wm);
+  Rng rng(seed);
+  std::string out;
+  for (size_t j = 0; j < (size_t)o.candidates; ++j) {
+    if (j > 0 && j < mv.size()) std::swap(mv[j], mv[j + rng.below((u32)(mv.size() - j))]);
+    const Move& m = mv[std::min(j, mv.size() - 1)];
+    double win, spread;
+    sim.look_ahead(P, m, gen, 2, o.deals, seed, win, spread);
+    char label[64];
+    std::snprintf(label, sizeof label, "|%.6f|%.4f", win, spread);
+    out += (j ? ";" : "") + move_str(P.board, m) + label;
+  }
+  return out;
 }
 
 // Plays game g and returns its lines (empty if the game did not finish in 200 plies).
@@ -106,11 +147,13 @@ std::string play_game(const App& app, MoveGen& gen, const Options& o, long long 
   Game G;
   G.reset(rng);
   std::vector<Record> recs;
+  std::vector<Position> seen;  // of each record, if its moves are to be judged
   std::vector<Move> mv;
   int ply = 0;
   while (!G.over && ply < 200) {
     const Position P = Position::from_game(G);
     recs.push_back(Record{ply, G.bag.n, G.turn, to_cgp(G, app.lex.name, true)});
+    if (o.candidates) seen.push_back(P);
     const EvalCtx ctx = Simulator::ctx_for(P);
     Move m;
     if (ply < o.random_plies) {
@@ -131,8 +174,9 @@ std::string play_game(const App& app, MoveGen& gen, const Options& o, long long 
   plies += ply;
   if (!G.over) return std::string();
   // Which positions to keep: a partial Fisher-Yates shuffle, then back in game order.
-  std::vector<int> keep((size_t)recs.size());
-  for (size_t i = 0; i < keep.size(); ++i) keep[i] = (int)i;
+  std::vector<int> keep;
+  for (size_t i = 0; i < recs.size(); ++i)
+    if (!o.candidates || recs[i].bag > 0) keep.push_back((int)i);
   if (o.sample > 0 && (size_t)o.sample < keep.size()) {
     for (int i = 0; i < o.sample; ++i) {
       const int j = i + (int)rng.below((u32)(keep.size() - (size_t)i));
@@ -146,7 +190,9 @@ std::string play_game(const App& app, MoveGen& gen, const Options& o, long long 
     const Record& r = recs[(size_t)i];
     const int spread = G.score[r.mover] - G.score[1 - r.mover];
     out += std::to_string(g) + '\t' + std::to_string(r.ply) + '\t' + std::to_string(r.bag) + '\t' + r.cgp + '\t' +
-           std::to_string(spread) + '\t' + (spread > 0 ? "1" : spread == 0 ? "0.5" : "0") + '\n';
+           std::to_string(spread) + '\t' + (spread > 0 ? "1" : spread == 0 ? "0.5" : "0");
+    if (o.candidates) out += '\t' + judged(app, gen, o, seen[(size_t)i], look_seed(g, r.ply));
+    out += '\n';
   }
   return out;
 }
@@ -225,18 +271,24 @@ void put_le(std::string& b, u64 v, int bytes) {
   for (int i = 0; i < bytes; ++i) b.push_back((char)(u8)((v >> (8 * i)) & 0xFF));
 }
 
-// Appends the record of one shard line (game, ply, bag, CGP, final spread, result).
-// `mover`: record the position after its move there (null: before); `deals`: and what a look ahead says of it.
-bool feature_record(const App& app, const std::string& line, std::string& out, std::string& err, MoveGen* mover, int deals) {
+std::vector<std::string> split_at(const std::string& s, char sep) {
   std::vector<std::string> f;
   for (size_t p = 0;;) {
-    const size_t q = line.find('\t', p);
-    f.push_back(line.substr(p, q == std::string::npos ? std::string::npos : q - p));
-    if (q == std::string::npos) break;
+    const size_t q = s.find(sep, p);
+    f.push_back(s.substr(p, q == std::string::npos ? std::string::npos : q - p));
+    if (q == std::string::npos) return f;
     p = q + 1;
   }
-  if (f.size() != 6) {
-    err = "expected 6 tab-separated fields";
+}
+
+// Appends the record of one shard line (game, ply, bag, CGP, final spread, result).
+// `mover`: record the position after its move there (null: before); `deals`: and what a look ahead says of it.
+// `candidates`: the line names that many moves and what a look ahead said after each: a record after each move.
+bool feature_record(const App& app, const std::string& line, std::string& out, std::string& err, MoveGen* mover, int deals,
+                    int candidates) {
+  const std::vector<std::string> f = split_at(line, '\t');
+  if (f.size() != (candidates ? 7u : 6u)) {
+    err = candidates ? "expected 7 tab-separated fields" : "expected 6 tab-separated fields";
     return false;
   }
   const long long g = std::atoll(f[0].c_str());
@@ -254,46 +306,69 @@ bool feature_record(const App& app, const std::string& line, std::string& out, s
     err = "the bag column does not match the position";
     return false;
   }
-  double ahead[2] = {0, 0};
-  if (mover) {
-    P.has_opp_last = false;
+  // Appends the record of position A, and what a look ahead said of it.
+  auto put = [&](const Position& A, double win, double points) {
+    const StaticBase base(app.leaves, app.wm, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
+    const int scores[3] = {A.my_score, A.opp_score, spread};
+    for (int v : scores)
+      if (v < -32768 || v > 32767) {
+        err = "a score does not fit in 16 bits";
+        return false;
+      }
+    put_le(out, (u64)g, 8);
+    put_le(out, (u64)ply, 2);
+    put_le(out, (u64)A.bag_n, 1);
+    put_le(out, (u64)A.opp_n, 1);
+    put_le(out, (u64)std::min(A.zeros, 255), 1);
+    put_le(out, (u64)result, 1);
+    for (int v : scores) put_le(out, (u64)(u16)(int16_t)v, 2);
+    for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)A.rack.c[L], 1);
+    for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)A.unseen.c[L], 1);
+    for (int s = 0; s < NSQ; ++s) put_le(out, A.board.sq[s], 1);
+    for (int d = 0; d < 2; ++d)
+      for (int s = 0; s < NSQ; ++s) put_le(out, A.board.xchk[d][s], 4);
+    const float extra[4] = {base.spread, base.logit, (float)win, (float)points};
+    for (int i = 0; i < (mover ? deals > 0 ? 4 : 2 : 0); ++i) {
+      u32 bits;
+      std::memcpy(&bits, &extra[i], sizeof bits);
+      put_le(out, bits, 4);
+    }
+    return true;
+  };
+  if (!mover) return put(P, 0, 0);
+  P.has_opp_last = false;
+  if (!candidates) {
     const Move m = mover->generate_best(P.board, P.rack, Simulator::ctx_for(P));
-    if (deals > 0)
-      Simulator(&app.lex, &app.leaves, &app.wm)
-          .look_ahead(P, m, *mover, 2, deals, mix64((u64)g * 64 + (u64)ply) ^ 0x6168656164ULL, ahead[0], ahead[1]);
-    P = P.after(app.lex, m);
+    double win = 0, points = 0;
+    if (deals > 0) Simulator(&app.lex, &app.leaves, &app.wm).look_ahead(P, m, *mover, 2, deals, look_seed(g, ply), win, points);
+    return put(P.after(app.lex, m), win, points);
   }
-  const StaticBase base(app.leaves, app.wm, P.spread(), P.rack, P.unseen, P.bag_n, P.opp_n);
-  const int scores[3] = {P.my_score, P.opp_score, spread};
-  for (int v : scores)
-    if (v < -32768 || v > 32767) {
-      err = "a score does not fit in 16 bits";
+  const std::vector<std::string> moves = split_at(f[6], ';');
+  if (moves.size() != (size_t)candidates) {
+    err = "the line does not have the header's number of moves";
+    return false;
+  }
+  for (const std::string& text : moves) {
+    const std::vector<std::string> part = split_at(text, '|');
+    Move m;
+    if (part.size() != 3) {
+      err = "expected MOVE|WIN|SPREAD";
       return false;
     }
-  put_le(out, (u64)g, 8);
-  put_le(out, (u64)ply, 2);
-  put_le(out, (u64)P.bag_n, 1);
-  put_le(out, (u64)P.opp_n, 1);
-  put_le(out, (u64)std::min(P.zeros, 255), 1);
-  put_le(out, (u64)result, 1);
-  for (int v : scores) put_le(out, (u64)(u16)(int16_t)v, 2);
-  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)P.rack.c[L], 1);
-  for (int L = 0; L < NLET; ++L) put_le(out, (u64)(u8)P.unseen.c[L], 1);
-  for (int s = 0; s < NSQ; ++s) put_le(out, P.board.sq[s], 1);
-  for (int d = 0; d < 2; ++d)
-    for (int s = 0; s < NSQ; ++s) put_le(out, P.board.xchk[d][s], 4);
-  const float extra[4] = {base.spread, base.logit, (float)ahead[0], (float)ahead[1]};
-  for (int i = 0; i < (mover ? deals > 0 ? 4 : 2 : 0); ++i) {
-    u32 bits;
-    std::memcpy(&bits, &extra[i], sizeof bits);
-    put_le(out, bits, 4);
+    if (!parse_move(P.board, part[0], m, err) || !validate_move(app.lex, P.board, m, err)) return false;
+    if (m.type != MT_PASS && !P.rack.contains(m.used())) {
+      err = "the rack does not have the tiles of " + part[0];
+      return false;
+    }
+    m.score = score_move(P.board, m);
+    if (!put(P.after(app.lex, m), std::atof(part[1].c_str()), std::atof(part[2].c_str()))) return false;
   }
   return true;
 }
 
 int features_main(int argc, char** argv) {
   const bool after = argc >= 6 && std::string(argv[5]) == "after";
-  const int deals = argc == 8 && after && std::string(argv[6]) == "deals" ? std::atoi(argv[7]) : 0;
+  int deals = argc == 8 && after && std::string(argv[6]) == "deals" ? std::atoi(argv[7]) : 0;
   if (argc != 5 && !(after && (argc == 6 || deals > 0))) {
     std::fprintf(stderr, "usage: selfplay features LEXICON IN.tsv OUT.feat [after [deals K]]\n");
     return 2;
@@ -316,12 +391,24 @@ int features_main(int argc, char** argv) {
                  app.lex.name.c_str());
     return 3;
   }
+  auto number = [&](const std::string& key) {
+    const size_t at = head.find(" " + key + "=");
+    return at == std::string::npos ? 0 : std::atoi(head.c_str() + at + key.size() + 2);
+  };
+  const int candidates = number("candidates");
+  if (candidates) {
+    if (!after || deals) {
+      std::fprintf(stderr, "selfplay features: %s has moves judged already: use `after`, without `deals`\n", in.c_str());
+      return 2;
+    }
+    deals = number("deals");
+  }
   const int bytes = FEATURE_BYTES + (after ? BASE_BYTES : 0) + (deals > 0 ? BASE_BYTES : 0);
-  const size_t r = head.find(" random=");
-  const int random_plies = r == std::string::npos ? 0 : std::atoi(head.c_str() + r + 8);
+  const int random_plies = candidates ? 0 : number("random");  // a move judged need not be the one the game went on with
   std::string header = std::string("# tilefish features v1 lexicon=") + app.lex.name + " source=" + basename_of(in) +
                        " record=" + std::to_string(bytes) + (after ? " view=after" : "") +
-                       (deals > 0 ? " deals=" + std::to_string(deals) : "") + "\n# premium ";
+                       (deals > 0 ? " deals=" + std::to_string(deals) : "") +
+                       (candidates ? " candidates=" + std::to_string(candidates) : "") + "\n# premium ";
   for (int s = 0; s < NSQ; ++s) {  // 0 none, 1 double letter, 2 triple letter, 3 double word, 4 triple word
     const int code = PREM.wm[s] == 3 ? 4 : PREM.wm[s] == 2 ? 3 : PREM.lm[s] == 3 ? 2 : PREM.lm[s] == 2 ? 1 : 0;
     header += char('0' + code);
@@ -341,13 +428,14 @@ int features_main(int argc, char** argv) {
     if (line.empty() || line[0] == '#') continue;
     if (after && std::atoi(line.c_str() + line.find('\t') + 1) < random_plies) continue;
     rec.clear();
-    if (!feature_record(app, line, rec, err, after ? &gen : nullptr, deals) || rec.size() != (size_t)bytes) {
+    if (!feature_record(app, line, rec, err, after ? &gen : nullptr, deals, candidates) ||
+        rec.size() != (size_t)bytes * (size_t)std::max(1, candidates)) {
       std::fprintf(stderr, "selfplay features: %s line %lld: %s\n", in.c_str(), lineno, err.c_str());
       ok = false;
       break;
     }
     ok = std::fwrite(rec.data(), 1, rec.size(), f) == rec.size();
-    ++n;
+    n += std::max(1, candidates);
   }
   if (f && std::fclose(f) != 0) ok = false;
   if (!ok) {
@@ -372,11 +460,13 @@ bool parse_args(int argc, char** argv, Options& o) {
     else if (k == "random") o.random_plies = std::atoi(v.c_str());
     else if (k == "topk") o.topk = std::atoi(v.c_str());
     else if (k == "threads") o.threads = std::atoi(v.c_str());
+    else if (k == "candidates") o.candidates = std::atoi(v.c_str());
+    else if (k == "deals") o.deals = std::atoi(v.c_str());
     else return false;
   }
   if ((argc - 5) % 2) return false;
   return o.games > 0 && o.first >= 0 && o.sample >= 0 && o.random_plies >= 0 && o.topk >= 1 && o.threads >= 1 &&
-         o.threads <= 256;
+         o.threads <= 256 && (o.candidates == 0 ? o.deals == 0 : o.candidates >= 2 && o.candidates <= AMONG && o.deals >= 1);
 }
 
 }  // namespace
@@ -387,6 +477,7 @@ int main(int argc, char** argv) {
   if (!parse_args(argc, argv, o)) {
     std::fprintf(stderr,
                  "usage: selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]\n"
+                 "                [candidates M deals D]\n"
                  "       selfplay features LEXICON IN.tsv OUT.feat [after [deals K]]\n");
     return 2;
   }

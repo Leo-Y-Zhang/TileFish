@@ -36,6 +36,9 @@ records end with what the static evaluation says there: base_spread, the spread 
 kept at their leave value, and base_logit, the win model's log-odds of winning.  With `deals K`
 two more fields follow, ahead_win and ahead_spread: the chance of winning and the spread that the
 static evaluation sees two plies later, averaged over K deals.
+
+With candidates=M in the header too, every M records in a row are the positions after M moves of one
+position, the best static move first, all judged on the same K deals (selfplay, `candidates M`).
 """
 import numpy as np
 

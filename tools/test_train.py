@@ -362,3 +362,64 @@ def test_a_run_out_of_time_keeps_what_it_has(shard, tmp_path):
     assert rec["stopped_early"] and len(rec["epochs"]) == 2  # before training, and the pass it stopped in
     assert 0 < rec["epochs"][-1]["positions"] < rec["positions"]["train"]
     assert rec["epochs"][-1]["validation"]["loss"] > 0 and (tmp_path / "t" / "model.pt").exists()
+
+
+def test_the_loss_takes_a_positions_differences_and_its_mean_apart():
+    seen = torch.tensor([[0.4, 0.0], [0.4, 0.0], [0.3, 100.0], [0.1, -100.0]])
+    parts = train.judged_parts(torch.tensor([0.5, 0.7, 0.2, 0.2]), torch.tensor([10.0, 30.0, 0.0, 0.0]), seen, 2)
+    # Off by 0.1, 0.3 | -0.1, 0.1 in the chance of winning and by 0.1, 0.3 | -1, 1 hundred points.
+    assert parts.tolist() == pytest.approx([0.01, 0.505, 0.02, 0.02])
+    weights = train.judged_weights(4, parts)
+    assert float(parts @ weights) == pytest.approx(1) and (parts * weights).tolist() == pytest.approx([3 / 8, 3 / 8, 1 / 8, 1 / 8])
+
+
+def test_gain_is_what_the_nets_choice_of_move_is_worth():
+    class Second(torch.nn.Module):  # prefers the second move of every four
+        def forward(self, squares, tiles, state, base):
+            logits = torch.zeros(len(squares), 3)
+            logits[1::4, 2] = 1.0
+            return logits, base[:, 0] / 100
+
+    recs = np.zeros(8, ft.RECORD_AHEAD)
+    recs["ahead_win"] = [0.5, 0.6, 0.4, 0.3, 0.7, 0.2, 0.1, 0.1]
+    recs["base_spread"], recs["ahead_spread"] = 7, [7, 7, 7, 7, 8, 6, 7, 7]
+    raw = torch.from_numpy(recs.view(np.uint8).reshape(8, -1).copy())
+    got = train.evaluate_judged(Second(), raw, torch.zeros(225, dtype=torch.long), 5, 4)  # a batch holds whole positions
+    assert got["gain"] == pytest.approx(100 * (0.1 - 0.5) / 2) and got["gain_error"] == pytest.approx(30 / 2 ** 0.5, abs=1e-3)
+    assert got["judged"] == 2 and got["left"][1] == got["left"][3] == 1  # its spreads are the static evaluation's
+
+
+def test_moves_judged_together_train_a_net(shard, tmp_path):
+    src, feat, val = tmp_path / "s.tsv", tmp_path / "s.feat", tmp_path / "v.tsv"
+    run(LEX, src, 40, 100009, "sample", 3, "candidates", 4, "deals", 4)
+    run(LEX, val, 20, 900009, "sample", 3, "candidates", 8, "deals", 4)
+    run("features", LEX, src, feat, "after")
+    extra = ["--view", "after", "--base", "static", "--deals", "4", "--val", str(val), "--selfplay", BIN, "--words", LEX, "--epochs", "2"]
+    a = train_once(src, tmp_path / "a", "--ahead", "1", "--piece", "128", *extra)
+    b = train_once(feat, tmp_path / "b", "--ahead", "1", "--piece", "128", *extra)
+    assert [e["train_loss"] for e in a["epochs"]] == [e["train_loss"] for e in b["epochs"]]
+    assert [e["validation"] for e in a["epochs"]] == [e["validation"] for e in b["epochs"]]
+    assert a["config"]["candidates"] == 4 and a["positions"] == {"train": 480, "validation": 480}
+    before = a["epochs"][0]  # the static evaluation, on positions of 4 moves and of 8
+    assert before["train_loss"] == pytest.approx(1, abs=5e-3) and before["validation"]["loss"] == pytest.approx(1, abs=5e-3)
+    assert before["validation"]["left"] == pytest.approx([1] * 4, abs=0.02) and before["validation"]["judged"] == 60
+    assert a["epochs"][-1]["train_loss"] < before["train_loss"]
+
+    # A piece holds whole positions, their moves in order and turned alike, and two processes share out all of them.
+    s, seen = train.Shard(str(src), "ENABLE", BIN, LEX, "after", 4), []
+    for rank in (0, 1):
+        for _, raw, turn in train.pieces([s], [None], 64, np.random.default_rng(1), rank, 2):
+            recs, turn = np.frombuffer(raw.tobytes(), ft.RECORD_AHEAD).reshape(-1, 4), turn.reshape(-1, 4)
+            assert len(recs) <= 8 and (recs["game"] == recs["game"][:, :1]).all() and (recs["ply"] == recs["ply"][:, :1]).all()
+            assert len(turn) == len(recs) and (turn == turn[:, :1]).all()
+            seen += [(int(r["game"]), int(r["ply"])) for r in recs[:, 0]]
+    lines = [line.split("\t") for line in src.read_text(encoding="utf-8").splitlines()[1:]]
+    assert sorted(seen) == [(int(x[0]), int(x[1])) for x in lines] and len(seen) == 120
+
+    for bad, why in ((["--ahead", "0.9"], "--ahead 1"), (["--ahead", "1", "--batch", "62"], "multiple"), (["--ahead", "1", "--deals", "2"], "deals=4")):
+        with pytest.raises(SystemExit, match=why):
+            train_once(src, tmp_path / "x", *extra, *bad)
+    results = tmp_path / "r.tsv"
+    run(LEX, results, 4, 900010, "sample", "all")
+    with pytest.raises(SystemExit, match="one kind"):
+        train_once(src, tmp_path / "x", *extra, "--ahead", "1", "--val", str(results))
