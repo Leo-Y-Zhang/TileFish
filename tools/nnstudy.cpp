@@ -12,6 +12,8 @@
 //   ./nnstudy LEXICON NET.nn NPOS SEED [first F] [sim SECONDS] [deals D] [play N] [finalists K]
 //             [margin M] [root R] [quick T,T,...] [tries "PLAYER;PLAYER;..."] [lo BAG] [hi BAG] [threads T] > study.jsonl
 //
+// Late positions too (`lo 2 hi 7`), where the search plays out to the end of the game and no net is asked by it.
+//
 // Position number i depends only on SEED and i, so jobs with different `first` add up to one
 // study.  Each thread works on a position of its own.  One JSON object a line:
 //   i, bag, spread     the position's number, tiles in the bag, spread for the side to move
@@ -233,7 +235,7 @@ int main(int argc, char** argv) {
     else if (k == "threads") a.threads = (int)v;
     else ok = false;
   }
-  if (!ok || a.npos < 1 || a.lo < 8 || a.hi < a.lo || a.hi > 86 || a.deals < 2 || a.play < 2 || a.root < 1 || a.threads < 1) {
+  if (!ok || a.npos < 1 || a.lo < 1 || a.hi < a.lo || a.hi > 86 || a.deals < 2 || a.play < 2 || a.root < 1 || a.threads < 1) {
     std::fprintf(stderr, "usage: nnstudy LEXICON NET.nn NPOS SEED [first F] [sim SECONDS] [deals D] [play N] [finalists K]\n"
                          "               [margin M] [root R] [quick T,T,...] [tries \"PLAYER;PLAYER;...\"] [lo BAG] [hi BAG]\n"
                          "               [threads T]\n");

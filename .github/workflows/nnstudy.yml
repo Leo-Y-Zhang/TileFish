@@ -20,14 +20,16 @@ env:
   # Of quick choices: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1; positions 0 to 959 are in experiments/nnstudy-quick-dev.jsonl.gz.
   # Then 9,600 more positions whose moves were played out (finalists 30 margin 1 sim 0.3 deals 2 play 500 root 1), a yardstick
   # three times as fine for quick choices: experiments/nnstudy-dev-960.jsonl.gz.
-  # Now what whole settings of the engine choose in all 10,560 (TRIES), scored on the play-outs made before (TRUTH).
+  # Whole settings of the engine (TRIES), all 10,560 positions, scored on the play-outs made before (TRUTH): the default, halve=1 and
+  # nnprior=1.3 at 0.05 to 1 s (docs/NEURAL.md, Results).  Now the settings of halve=1.
   ARGS: finalists 30 margin 1 sim 0.05 deals 2 play 2 root 1
   TRUTH: experiments/nnstudy-quick-dev.jsonl.gz experiments/nnstudy-dev-960.jsonl.gz
   TRIES: >-
-    champion:time=0.05;champion:time=0.05,halve=1;champion:time=0.05,halve=1,nnprior=1.3;
-    champion:time=0.1;champion:time=0.1,halve=1;champion:time=0.1,nnprior=1.3;champion:time=0.1,halve=1,nnprior=1.3;
-    champion:time=0.3;champion:time=0.3,halve=1;champion:time=0.3,nnprior=1.3;champion:time=0.3,halve=1,nnprior=1.3;
-    champion:time=1;champion:time=1,halve=1;champion:time=1,halve=1,nnprior=1.3;champion:time=3
+    champion:time=0.1;champion:time=0.1,halve=1;champion:time=0.1,halve=1,tau=3;champion:time=0.1,halve=1,tau=6;
+    champion:time=0.1,halve=1,z=1.6;champion:time=0.1,halve=1,z=3.2;champion:time=0.1,halve=1,cands=15;champion:time=0.1,halve=1,plies=1;
+    champion:time=0.3;champion:time=0.3,halve=1;champion:time=0.3,halve=1,tau=3;champion:time=0.3,halve=1,tau=6;
+    champion:time=0.3,halve=1,z=1.6;champion:time=0.3,halve=1,z=3.2;champion:time=0.3,halve=1,cands=15;champion:time=0.3,halve=1,plies=3;
+    champion:time=0.6,halve=1
 jobs:
   build:
     runs-on: ubuntu-latest
