@@ -125,13 +125,14 @@ def summary(positions, total, boot):
 
 def judged(looks, truth):
     """Positions judged before, with the first looks of the net in `looks` at the same moves."""
-    seen, out = {p["i"]: dict(zip(p["m"], p["a"])) for p in looks if "a" in p}, []
+    seen, out = {p["i"]: p for p in looks if "a" in p}, []
     for p in truth:
         if p["i"] in seen:
-            missing = [m for m in p["m"] if m not in seen[p["i"]]]
+            at = {m: k for k, m in enumerate(seen[p["i"]]["m"])}
+            missing = [m for m in p["m"] if m not in at]
             if missing:
                 raise SystemExit(f"nnstudy: position {p['i']} is not the one judged before (no {missing[0]})")
-            out.append({**p, "a": [seen[p["i"]][m] for m in p["m"]]})
+            out.append({**p, **{k: [seen[p["i"]][k][at[m]] for m in p["m"]] for k in ("a", "as") if k in seen[p["i"]]}})
     return out
 
 
@@ -151,6 +152,8 @@ def quick(positions, boot):
         row("the study's search", [0] * len(positions))
         for b in EQUITY:
             row(f"net, first look + {b} x equity", [int(np.argmax(np.asarray(p["a"]) + b * np.asarray(p["st"]))) for p in positions])
+        if all("as" in p for p in positions):
+            row("net, first look at the spread", [int(np.argmax(p["as"])) for p in positions])
     return rows
 
 

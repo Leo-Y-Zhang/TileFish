@@ -22,7 +22,9 @@ after one, as the player who made it sees it before drawing (`selfplay features 
 With --base static such a net starts from what the static evaluation says there (the score, the
 value of the tiles kept, the win model) and learns only what to add to it.  With --deals K --ahead A
 it also learns, with weight A against 1 - A for the game's result, what the static evaluation
-says two plies later on the mean of K deals: a label with far less luck in it.
+says two plies later on the mean of K deals: a label with far less luck in it.  Its points tell
+moves apart best, and a few of them are lost in a loss made for final spreads: --ahead-points W
+gives their squared error (in hundreds of points) a weight of its own.
 
 From the summary token it predicts the final result for the side to move as win, draw or loss
 (cross-entropy) and the final spread in hundreds of points (squared error, weight 0.15).  The
@@ -334,9 +336,9 @@ def ahead(items):
         yield item
 
 
-def losses(net, inputs, amp=False, base=None, ahead=None, weight=0.0):
+def losses(net, inputs, amp=False, base=None, ahead=None, weight=0.0, points=SPREAD_WEIGHT):
     """(what is minimised, cross-entropy of the result, squared error of the spread, accuracy); `ahead` [n, 2] with
-    `weight` > 0 adds the look ahead's labels."""
+    `weight` > 0 adds the look ahead's labels, its spread with the weight `points`."""
     squares, tiles, state, wdl, spread = inputs
     with torch.autocast(squares.device.type, torch.float16, enabled=amp):
         logits, pred = net(squares, tiles, state, base)
@@ -347,7 +349,7 @@ def losses(net, inputs, amp=False, base=None, ahead=None, weight=0.0):
     if weight and len(logits):
         z = logits.log_softmax(1)  # the expected score, a draw counting half, and what is left of 1
         win, rest = torch.logaddexp(z[:, 2], z[:, 1] - math.log(2)), torch.logaddexp(z[:, 0], z[:, 1] - math.log(2))
-        seen = -(ahead[:, 0] * win + (1 - ahead[:, 0]) * rest).mean() + SPREAD_WEIGHT * nn.functional.mse_loss(pred, ahead[:, 1] / SPREAD_SCALE)
+        seen = -(ahead[:, 0] * win + (1 - ahead[:, 0]) * rest).mean() + points * nn.functional.mse_loss(pred, ahead[:, 1] / SPREAD_SCALE)
         total = (1 - weight) * total + weight * seen
     return total, ce, mse, (logits.argmax(1) == wdl).float().mean()
 
@@ -381,6 +383,7 @@ def parse(argv):
     a.add_argument("--base", choices=["none", "static"], default="none", help="static: learn what to add to the static evaluation")
     a.add_argument("--deals", type=int, default=0, help="deals of a look two plies ahead for each position (--view after)")
     a.add_argument("--ahead", type=float, default=0.0, help="weight of that look as a label, against 1 less it for the result")
+    a.add_argument("--ahead-points", type=float, default=SPREAD_WEIGHT, help="weight of its spread's squared error")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
     a.add_argument("--layers", type=int, default=6)
     a.add_argument("--width", type=int, default=128)
@@ -454,7 +457,7 @@ def main(argv=None):
 
     config = {k: getattr(args, k) for k in ("tokens", "layers", "width", "heads", "ff", "epochs", "batch", "piece", "lr",
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
-    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead)
+    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead, ahead_points=args.ahead_points)
     net = Net(**net_args(config)).to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)
@@ -520,7 +523,7 @@ def main(argv=None):
             for i in range(0, len(raw), share):
                 part = raw[i:i + share]
                 loss = losses(model, expand(part, premium, None if args.no_turn else turn[i:i + share]), amp, static_base(part),
-                              look_ahead(part), args.ahead)[0]
+                              look_ahead(part), args.ahead, args.ahead_points)[0]
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)

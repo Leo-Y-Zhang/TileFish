@@ -20,6 +20,7 @@
 //   d                  [finalist][deal]: the net's estimate less the win model's, 0 to 1
 //   a                  the net's estimate of the chance of winning after each finalist: one look each if the
 //                      net judges positions after a move, else the mean over R racks dealt to the opponent
+//   as                 the final spread it expects after each, in points (nets of the view after a move only)
 //   ms                 thousandths of a second a net pass took
 //   t, tse             chance of winning when played out, less the first finalist's, and its error
 //   e                  the same for the final spread, in points;  t0: the first one's own chance
@@ -98,7 +99,7 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
   }
   if (n < 2) return out + "}";
   {
-    std::vector<double> first((size_t)n, 0.0);
+    std::vector<double> first((size_t)n, 0.0), points;
     int asked = 0;
     SimParams stop = sp;  // play-outs that stop right after our move
     stop.plies = 0;
@@ -116,6 +117,12 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
     };
     sim.look(P, copy, stop, once, 1e9);
     if (asked == n * stop.nn_deals) out += ",\"a\":" + list(first, "%.5f");
+    for (int c = 0; app.nn.after && c < n; ++c) {
+      const Position A = P.after(app.lex, moves[(size_t)c]);
+      points.push_back(app.nn.eval_after(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros,
+                                         app.leaves, app.wm, ws).spread);
+    }
+    if (!points.empty()) out += ",\"as\":" + list(points, "%.3f");
   }
 
   // The net's look: on one thread it asks about deal 0 for every finalist, then deal 1, and so on.

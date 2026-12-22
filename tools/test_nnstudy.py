@@ -72,10 +72,12 @@ def test_quick_choices_are_set_against_the_best_static_move():
 
 def test_first_looks_are_scored_on_positions_judged_before(tmp_path):
     truth = {"i": 4, "bag": 30, "m": ["8D CAT", "8D ACT", "exch Q"], "st": [30.0, 35.0, 20.0], "t": [0.0, -0.01, 0.02], "q": {"1": 0}}
-    looks = {"i": 4, "bag": 30, "m": ["exch Q", "8D CAT", "8D ACT"], "a": [0.53, 0.50, 0.49], "q": {}}  # in another order
+    looks = {"i": 4, "bag": 30, "m": ["exch Q", "8D CAT", "8D ACT"], "a": [0.53, 0.50, 0.49], "as": [7.0, 9.0, 8.0], "q": {}}  # in another order
     other = dict(truth, i=5)
     got = nnstudy.judged([looks], [truth, other])
-    assert len(got) == 1 and got[0]["a"] == [0.50, 0.49, 0.53] and got[0]["t"] == truth["t"]
+    assert len(got) == 1 and got[0]["a"] == [0.50, 0.49, 0.53] and got[0]["as"] == [9.0, 8.0, 7.0] and got[0]["t"] == truth["t"]
+    rows = {r["choice"]: r["gain"] for r in nnstudy.quick(got * 2, 200)}
+    assert rows["net, first look at the spread"] == pytest.approx(1) and rows["net, first look + 0.0 x equity"] == pytest.approx(3)
     with pytest.raises(SystemExit, match="8D ACT"):
         nnstudy.judged([dict(looks, m=["exch Q", "8D CAT", "8D TAC"])], [truth])
 

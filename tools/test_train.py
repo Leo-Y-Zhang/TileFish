@@ -283,8 +283,9 @@ def test_the_look_ahead_is_what_a_net_learns_with_its_weight(tmp_path):
     inputs = (torch.zeros(4, 1), None, None, torch.full((4,), 2), torch.full((4,), 1.0))
     ahead = torch.tensor([[0.2, -50.0]] * 4)
 
-    def loss(weight):
-        return train.losses(lambda *_: (logits, pred), inputs, False, None, ahead, weight)[0]
+    def loss(weight, *points):
+        return train.losses(lambda *_: (logits, pred), inputs, False, None, ahead, weight, *points)[0]
+    assert float(loss(1.0, 8.0)) == pytest.approx(np.log(2) + 8 * 0.25) and float(loss(0.0, 8.0)) == float(loss(0.0))
     plain, seen = float(loss(0.0)), float(loss(1.0))
     assert plain == pytest.approx(np.log(3) + 0.15 * 1.0) and seen == pytest.approx(np.log(2) + 0.15 * 0.25)
     assert float(loss(0.3)) == pytest.approx(0.7 * plain + 0.3 * seen)

@@ -4,6 +4,7 @@ name: nnstudy
 # engine file are made once; then 20 jobs share the positions out.
 on:
   push:
+    branches-ignore: [main]
     paths: # a study runs when its settings below change
       - .github/workflows/nnstudy.yml
 permissions:
