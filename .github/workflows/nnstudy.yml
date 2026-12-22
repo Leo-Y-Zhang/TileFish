@@ -1,6 +1,6 @@
 name: nnstudy
 # Does the net's second opinion pick better moves? A study on development positions (docs/NEURAL.md, stage 2), with
-# tools/nnstudy.cpp and tools/nnstudy.py: no match games and none of the registered seeds. The program and the net's
+# tools/nnstudy.cpp and tools/nnstudy.py: no match games, and none of the registered seeds. The program and the net's
 # engine file are made once; then 20 jobs share the positions out.
 on:
   push:

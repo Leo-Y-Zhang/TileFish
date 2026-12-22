@@ -1,7 +1,7 @@
 name: nn-trial
 # Small nets trained on a runner's processor to compare designs before a design gets hours on a GPU (docs/NEURAL.md):
 # the held-out loss (base seed 900000, never 910000), then the first looks of each net at the moves of the development
-# positions judged before (experiments/nnstudy-quick-dev.jsonl.gz). No such net is played.
+# positions judged before (experiments/nnstudy-quick-dev.jsonl.gz). No net made here is played.
 on:
   push:
     paths:

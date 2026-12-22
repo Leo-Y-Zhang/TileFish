@@ -2408,7 +2408,7 @@ struct NeuralNet {
 
   bool lines = false;  // a token for each row and each column of the board; if false, one for each square
   bool after = false;  // judges a position right after a move (Position::after); if false, before one
-  bool base = false;   // its output is added to what the static evaluation says there (StaticBase)
+  bool from_static = false;  // its output is added to what the static evaluation says there (StaticBase)
   int layers = 0, width = 0, heads = 0, ff = 0, tokens = 0;
   std::string lexicon;                     // the word list it was trained with
   std::string sha256;                      // of the model.pt it was made from
@@ -2444,7 +2444,7 @@ struct NeuralNet {
     n.lines = field["tokens"] == "lines";
     const std::string view = field.count("view") ? field["view"] : "move";
     n.after = view == "after";
-    n.base = field.count("base") > 0;
+    n.from_static = field.count("base") > 0;
     n.layers = number("layers");
     n.width = number("width");
     n.heads = number("heads");
@@ -2452,7 +2452,7 @@ struct NeuralNet {
     n.lexicon = field["lexicon"];
     n.sha256 = field["sha256"];
     if ((!n.lines && field["tokens"] != "squares") || (!n.after && view != "move") ||
-        (n.base && (field["base"] != "static" || !n.after)) || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
+        (n.from_static && (field["base"] != "static" || !n.after)) || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
         n.width % 16 || n.heads < 1 || n.width % n.heads || n.ff < 1 || n.ff > 16) {
       err = "a net of a shape this engine does not run: " + head;
       return false;
@@ -2616,7 +2616,7 @@ struct NeuralNet {
   // One pass for a net that judges positions right after a move: `rack` holds the tiles kept.
   NetEval eval_after(const Board& b, const Rack& kept, const Rack& unseen, int my_score, int opp_score, int bag_n, int opp_n,
                      int zeros, const LeaveTable& lt, const WinModel& wm, Workspace& ws) const {
-    const StaticBase from = base ? StaticBase(lt, wm, my_score - opp_score, kept, unseen, bag_n, opp_n) : StaticBase();
+    const StaticBase from = from_static ? StaticBase(lt, wm, my_score - opp_score, kept, unseen, bag_n, opp_n) : StaticBase();
     return eval(b, kept, unseen, my_score, opp_score, bag_n, opp_n, zeros, ws, from);
   }
 
@@ -9829,7 +9829,7 @@ inline void App::cmd_selftest(bool quick) {
     }
     NeuralNet net;
     std::string err;
-    bool ok = net.parse(file, err) && net.after && net.base;
+    bool ok = net.parse(file, err) && net.after && net.from_static;
     EngineConfig ec;
     ok &= EngineConfig::parse("champion:nnblend=1,nnk=6,nnmargin=1,nntau=0,nndeals=6", ec, err);
     SimParams sp = ec.sim;
