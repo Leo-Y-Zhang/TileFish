@@ -59,7 +59,7 @@ def read_win(path):
 
 
 def read_leaves(path):
-    """{tiles kept: points}: the search's leave values as text, tiles in the order ?, A to Z."""
+    """{tiles kept: points}: the search's leave values as text, up to six tiles in the order A to Z, ?."""
     with open(path, encoding="ascii") as f:
         return {k: float(v) for k, v in (line.split() for line in f if line.strip() and line[0] != "#")}
 
@@ -67,8 +67,8 @@ def read_leaves(path):
 def after_logit(a, b, leaves, recs):
     """The win model for the player who has just moved and not drawn yet."""
     kept = recs["rack"].astype(np.int64)
-    names = ["".join(letter * n for letter, n in zip("?ABCDEFGHIJKLMNOPQRSTUVWXYZ", row)) for row in kept]
-    worth = np.array([leaves[n] if n and bag else 0.0 for n, bag in zip(names, recs["bag"])])
+    names = ["".join(letter * n for letter, n in zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ?", (*row[1:], row[0]))) for row in kept]
+    worth = np.array([leaves[n] if 0 < len(n) < 7 and bag else 0.0 for n, bag in zip(names, recs["bag"])])  # 7: a pass
     spread = recs["my_score"].astype(np.int64) - recs["opp_score"] + worth
     return -win_logit(a, b, -spread, recs["unseen"].sum(axis=1, dtype=np.int64) + kept.sum(1) - recs["opp_n"])
 

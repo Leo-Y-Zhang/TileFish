@@ -27,7 +27,8 @@ def positions(path, after):
     line of the shard; for a net that judges positions after a move, without the random opening."""
     out = []
     with open(path, encoding="ascii") as f:
-        opening = int(next(f).split(" random=")[1].split()[0]) if after else 0
+        head = next(f)
+        opening = int(head.split(" random=")[1].split()[0]) if after else 0
         for line in f:
             _, ply, bag, cgp, _, result = line.rstrip("\n").split("\t")
             if int(ply) < opening:
