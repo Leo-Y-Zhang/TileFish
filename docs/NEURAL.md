@@ -283,6 +283,40 @@ values stray by about 1 point from what the simulation says, and a judge without
 about 0.3 points a move. A lower log-loss, then, is not enough: most of what the net knows
 better than the win model is the same for every move in a position.
 
+**A net's first look, and nets that start from the static evaluation (22 December 2026).** What is
+a net worth without any search? For 960 development positions all 30 candidate moves were played
+out to the end 500 times by static players (`experiments/nnstudy-quick-dev.jsonl.gz`), so any
+way of choosing can be scored at once: the winning chance of its choice less that of the best
+static move, in points a move. On the first 240 of them (less five
+where a play-out ended its game before the net was asked):
+
+| choice | gain a move | 95% interval |
+| --- | ---: | ---: |
+| search of 0.1 s, one thread | 0.23 | 0.02 to 0.45 |
+| search of 0.3 s | 0.31 | 0.09 to 0.54 |
+| search of 1 s | 0.51 | 0.28 to 0.76 |
+| the first net, mean over 16 racks dealt to the opponent | **-0.85** | -1.20 to -0.53 |
+
+The first net compares moves worse than the static evaluation does. It had to learn from noisy
+results what the engine knows exactly, the score and the value of the tiles kept, and an error of
+a point or two there hides everything else it learned. So a net can now start from the static
+evaluation: with `--base static` its output is added to the win model's log-odds and to the
+spread with the tiles kept at their leave value, and it only learns what they miss. Small nets of
+that kind (a token a line, width 64, 361,540 parameters, judging positions right after a move, one
+pass on a GitHub runner's processor), the same 235 positions:
+
+| net | training positions | held-out loss | first look, points a move | 95% interval |
+| --- | ---: | ---: | ---: | ---: |
+| from nothing | 995,615 | 0.4769 | -1.03 | -1.38 to -0.68 |
+| from the static evaluation, untrained | 0 | 0.4746 | | |
+| from the static evaluation | 248,673 | 0.4664 | -0.03 | -0.10 to 0.04 |
+| from the static evaluation | 995,615 | 0.4661 | -0.04 | -0.11 to 0.03 |
+
+(These losses are of positions right after a move and cannot be compared with the first net's.)
+The static start removes the harm; at this size a net does not yet add anything, and four times
+the positions did not change that. The next nets are of this kind, larger, and trained on about
+105 million positions.
+
 ## Risks
 
 - Static players' games teach a net how static players convert positions; stronger play may
