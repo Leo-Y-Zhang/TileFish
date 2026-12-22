@@ -21,7 +21,7 @@
 //
 //   g++ -O3 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
 //   ./selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]
-//              [candidates M deals D]
+//              [candidates M deals D [net FILE]]
 //
 //   first G    number of the first game (shards: 0, GAMES, 2*GAMES, ...; default 0)
 //   sample K   positions kept a game, chosen uniformly without repeats (default 1);
@@ -36,6 +36,9 @@
 //              over D deals of the tiles the player cannot see (Simulator::look_ahead).  The moves
 //              of a position are judged on the same deals, so the luck they share drops out of the
 //              differences between them.  Positions with an empty bag are left out.
+//   net FILE   with them: what a small net (tools/export_net.py) adds to the static evaluation where the
+//              look ahead stops counts too, so that the next net learns from one that sees further.
+//              The header names it (net=, the SHA-256 of its weights).
 //
 // The network's inputs (docs/NEURAL.md, stage 1), made from a shard so that training never
 // recomputes them:
@@ -89,6 +92,7 @@ struct Options {
   int sample = 1;  // 0 = all
   int random_plies = 4, topk = 5, threads = 1;
   int candidates = 0, deals = 0;  // moves to judge in each position kept, and on how many deals (0: none)
+  std::string net;                // the net that judges where the look ahead stops (none: the static evaluation)
 };
 const int AMONG = 16;  // the candidates are the best static move and others of the best 16
 
@@ -111,7 +115,8 @@ std::string header(const Options& o, const App& app) {
          basename_of(app.leaves_src) + " seed=" + std::to_string(o.seed) + " first=" + std::to_string(o.first) +
          " games=" + std::to_string(o.games) + " sample=" + (o.sample ? std::to_string(o.sample) : std::string("all")) +
          " random=" + std::to_string(o.random_plies) + " topk=" + std::to_string(o.topk) +
-         (o.candidates ? " candidates=" + std::to_string(o.candidates) + " deals=" + std::to_string(o.deals) : "");
+         (o.candidates ? " candidates=" + std::to_string(o.candidates) + " deals=" + std::to_string(o.deals) : "") +
+         (o.net.empty() ? "" : " net=" + app.nn.sha256);
 }
 
 // Where the deals of a position's look ahead start: from the game and the ply alone.
@@ -130,14 +135,17 @@ std::string judged(const App& app, MoveGen& gen, const Options& o, const Positio
   if (at != mv.end()) std::rotate(mv.begin(), at, at + 1);
   else mv.insert(mv.begin(), own);
   mv.resize(std::min(mv.size(), (size_t)AMONG));
-  const Simulator sim(&app.lex, &app.leaves, &app.wm);
+  Simulator sim(&app.lex, &app.leaves, &app.wm);
+  sim.set_net(&app.nn);
+  Simulator::Second second;
+  second.weight = 1;
   Rng rng(seed);
   std::string out;
   for (size_t j = 0; j < (size_t)o.candidates; ++j) {
     if (j > 0 && j < mv.size()) std::swap(mv[j], mv[j + rng.below((u32)(mv.size() - j))]);
     const Move& m = mv[std::min(j, mv.size() - 1)];
     double win, spread;
-    sim.look_ahead(P, m, gen, 2, o.deals, seed, win, spread);
+    sim.look_ahead(P, m, gen, 2, o.deals, seed, win, spread, o.net.empty() ? nullptr : &second);
     char label[64];
     std::snprintf(label, sizeof label, "|%.6f|%.4f", win, spread);
     out += (j ? ";" : "") + move_str(P.board, m) + label;
@@ -409,10 +417,12 @@ int features_main(int argc, char** argv) {
   }
   const int bytes = FEATURE_BYTES + (after ? BASE_BYTES : 0) + (deals > 0 ? BASE_BYTES : 0);
   const int random_plies = candidates ? 0 : number("random");  // a move judged need not be the one the game went on with
+  const size_t net = head.find(" net=");  // the net that judged them, for the record
   std::string header = std::string("# tilefish features v1 lexicon=") + app.lex.name + " source=" + basename_of(in) +
                        " record=" + std::to_string(bytes) + (after ? " view=after" : "") +
                        (deals > 0 ? " deals=" + std::to_string(deals) : "") +
-                       (candidates ? " candidates=" + std::to_string(candidates) : "") + "\n# premium ";
+                       (candidates ? " candidates=" + std::to_string(candidates) : "") +
+                       (net == std::string::npos ? std::string() : head.substr(net, head.find(' ', net + 1) - net)) + "\n# premium ";
   for (int s = 0; s < NSQ; ++s) {  // 0 none, 1 double letter, 2 triple letter, 3 double word, 4 triple word
     const int code = PREM.wm[s] == 3 ? 4 : PREM.wm[s] == 2 ? 3 : PREM.lm[s] == 3 ? 2 : PREM.lm[s] == 2 ? 1 : 0;
     header += char('0' + code);
@@ -466,11 +476,13 @@ bool parse_args(int argc, char** argv, Options& o) {
     else if (k == "threads") o.threads = std::atoi(v.c_str());
     else if (k == "candidates") o.candidates = std::atoi(v.c_str());
     else if (k == "deals") o.deals = std::atoi(v.c_str());
+    else if (k == "net") o.net = v;
     else return false;
   }
   if ((argc - 5) % 2) return false;
   return o.games > 0 && o.first >= 0 && o.sample >= 0 && o.random_plies >= 0 && o.topk >= 1 && o.threads >= 1 &&
-         o.threads <= 256 && (o.candidates == 0 ? o.deals == 0 : o.candidates >= 2 && o.candidates <= AMONG && o.deals >= 1);
+         o.threads <= 256 && (o.candidates == 0 ? o.deals == 0 && o.net.empty() :
+                                                  o.candidates >= 2 && o.candidates <= AMONG && o.deals >= 1);
 }
 
 }  // namespace
@@ -481,16 +493,21 @@ int main(int argc, char** argv) {
   if (!parse_args(argc, argv, o)) {
     std::fprintf(stderr,
                  "usage: selfplay LEXICON OUT GAMES SEED [first G] [sample K|all] [random P] [topk K] [threads T]\n"
-                 "                [candidates M deals D]\n"
+                 "                [candidates M deals D [net FILE]]\n"
                  "       selfplay features LEXICON IN.tsv OUT.feat [after [deals K]]\n");
     return 2;
   }
   App app;
   if (!app.load_lexicon(o.lexicon, true)) return 1;
+  std::string err;
+  if (!o.net.empty() && (!app.nn.load(o.net, err) || !app.nn.after || app.nn.lexicon != app.lex.name)) {
+    std::fprintf(stderr, "selfplay: %s\n", err.empty() ? "the net must judge positions after a move and know this word list" : err.c_str());
+    return 1;
+  }
   const std::string head = header(o, app);
 
   // Start a new file, or resume an existing one written with the same settings.
-  std::string old, keep = head + "\n", err;
+  std::string old, keep = head + "\n";
   long long start = o.first;
   if (read_file(o.out, old) && !old.empty()) {
     if (!resume_point(old, head, o.first, keep, start, err)) {

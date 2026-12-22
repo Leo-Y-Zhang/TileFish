@@ -13,6 +13,7 @@ that the numbers mean anything.
 
 runs no test and writes the same nets to DIR, to time the engine with `nn bench`.
 """
+import hashlib
 import json
 import os
 import re
@@ -172,6 +173,41 @@ def test_a_net_of_the_view_after_judges_moves(kind, base, path, nets, tmp_path):
     # Each kind of net answers only its own question.
     assert "nn moves" in engine([f"nn load {file}", f"position cgp {cgps[0]}", "nn eval"])[1]
     assert "nn eval" in engine([f"nn load {plain}", f"position cgp {cgps[0]}", "nn moves"])[1]
+
+
+def test_a_net_judges_the_look_ahead_of_the_training_positions(nets, tmp_path):
+    """A net that always expects 10 points more for the player who has just moved, who after two more turns is again the
+    one whose move is judged: every spread seen is 10 points more, every chance of winning what it was."""
+    net, model, record, any_net = nets("fast")
+    weights = {k: v.clone() for k, v in net.state_dict().items()}
+    for k in weights:
+        if not k.endswith("_scale"):
+            weights[k].zero_()
+    weights["wdl.bias"][1], weights["spread.bias"][0] = -60, 10 / train.SPREAD_SCALE
+    torch.save(weights, tmp_path / "ten.pt")
+    export_net.main(["--model", str(tmp_path / "ten.pt"), "--record", record, "--out", str(tmp_path / "ten.nn")])
+
+    def judged(name, *more):
+        r = subprocess.run([SELFPLAY, LEX, str(tmp_path / name), "6", "100005", "sample", "all", "candidates", "3", "deals", "2", *more],
+                           capture_output=True, text=True, timeout=900)
+        assert r.returncode == 0, r.stdout + r.stderr
+        head, *lines = (tmp_path / name).read_text(encoding="utf-8").splitlines()
+        moves = [[m.split("|") for m in line.split("\t")[6].split(";")] for line in lines]
+        bags = [int(line.split("\t")[2]) for line in lines]
+        early = [m for bag, ms in zip(bags, moves) if bag > 21 for m in ms]  # no game ends within two turns
+        return head, [m[0] for m in early], np.array([[float(m[1]), float(m[2])] for m in early])
+    head, moves, plain = judged("plain.tsv")
+    head_ten, moves_ten, ten = judged("ten.tsv", "net", str(tmp_path / "ten.nn"))
+    _, _, other = judged("other.tsv", "net", any_net)
+    assert moves == moves_ten and len(moves) > 100
+    assert " net=" not in head and head_ten == head + " net=" + hashlib.sha256((tmp_path / "ten.pt").read_bytes()).hexdigest()
+    assert np.abs(ten[:, 1] - plain[:, 1] - 10).max() < 1e-3 and np.abs(ten[:, 0] - plain[:, 0]).max() < 1e-5
+    assert np.abs(other[:, 0] - plain[:, 0]).max() > 0.01
+    r = subprocess.run([SELFPLAY, "features", LEX, str(tmp_path / "ten.tsv"), str(tmp_path / "ten.feat"), "after"], capture_output=True, text=True)
+    assert r.returncode == 0 and ft.read(tmp_path / "ten.feat")[0]["net"] == head_ten.split("net=")[1], r.stderr
+    with pytest.raises(SystemExit, match="same net"):
+        train.main(["--data", str(tmp_path / "ten.tsv"), "--val", str(tmp_path / "plain.tsv"), "--selfplay", SELFPLAY, "--words", LEX, "--out",
+                    str(tmp_path / "no"), "--view", "after", "--base", "static", "--deals", "2", "--ahead", "1", "--tokens", "fast", "--batch", "48"])
 
 
 def test_the_header_names_the_net(nets):

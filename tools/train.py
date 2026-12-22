@@ -375,6 +375,7 @@ class Shard:
             self.n, seen_as = len(self.recs), meta.get("view", "move")
         # `group` records in a row belong together, the moves judged in one position; n counts such groups.
         self.group, found, made_with = int(meta.get("candidates", 1)), int(meta.get("deals", 0)), meta.get("lexicon", "")
+        self.net = meta.get("net", "")  # the net that judged where the look ahead stopped, if one did
         self.deals = deals if self.text and self.group == 1 else found
         if self.deals != deals and (deals or self.group == 1):
             raise SystemExit(f"train: {path} was made with deals={found}, not {deals} (--deals)")
@@ -617,6 +618,8 @@ def main(argv=None):
         keep, val_rows = [np.flatnonzero(~m) for m in masks], [np.flatnonzero(m) for m in masks]
     if any(s.group != held[0].group for s in held) or (held[0].group > 1) != (group > 1):
         raise SystemExit("train: held-out shards must be of one kind, with moves judged in a position if --data has them")
+    if len({s.net for s in shards + held}) > 1:
+        raise SystemExit("train: the shards' moves were not all judged by the same net")
     counts = [s.n if k is None else len(k) for s, k in zip(shards, keep)]
     if not sum(counts):
         raise SystemExit("train: no training positions")
@@ -648,7 +651,7 @@ def main(argv=None):
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
     config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead,
                   ahead_points=args.ahead_points, candidates=group, stem=args.stem, fit=args.fit, see_base=args.see_base,
-                  last_lr=args.last_lr)
+                  last_lr=args.last_lr, judged_by=shards[0].net)
     net = make(net_args(config))
     if args.init:
         try:

@@ -25,6 +25,7 @@ import sys
 HEADER_PREFIX = "# tilefish selfplay v1 "
 HEADER_KEYS = ("lexicon", "leaves", "seed", "first", "games", "sample", "random", "topk")
 JUDGED_KEYS = ("candidates", "deals")  # both or neither
+NET_KEY = "net"  # with them, if a net judged where the look ahead stops: the SHA-256 of its weights
 
 
 class CheckError(Exception):
@@ -37,7 +38,7 @@ def parse_header(line):
     fields = {}
     for item in line[len(HEADER_PREFIX):].split():
         key, sep, value = item.partition("=")
-        if not sep or key not in HEADER_KEYS + JUDGED_KEYS or key in fields:
+        if not sep or key not in HEADER_KEYS + JUDGED_KEYS + (NET_KEY,) or key in fields:
             raise CheckError("line 1: bad header field %r" % item)
         fields[key] = value
     missing = [k for k in HEADER_KEYS if k not in fields]
@@ -45,6 +46,8 @@ def parse_header(line):
         raise CheckError("line 1: header lacks " + ", ".join(missing))
     if len([k for k in JUDGED_KEYS if k in fields]) == 1:
         raise CheckError("line 1: candidates and deals go together")
+    if NET_KEY in fields and ("deals" not in fields or len(fields[NET_KEY]) != 64):
+        raise CheckError("line 1: a net judges moves (candidates, deals) and is named by a SHA-256")
     for key in ("seed", "first", "games", "random", "topk") + tuple(k for k in JUDGED_KEYS if k in fields):
         if not fields[key].isdigit():
             raise CheckError("line 1: %s must be a whole number" % key)

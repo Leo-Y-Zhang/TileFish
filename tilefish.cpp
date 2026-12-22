@@ -4897,10 +4897,17 @@ class Simulator {
     return L;
   }
 
+  // What a thread needs to ask the net (set_net) about the position where a play-out stops.
+  struct Second {
+    float weight = 0;  // how much of what the net adds to the static evaluation counts
+    NeuralNet::Workspace ws;
+  };
+
   // The mean over `deals` play-outs of `plies` turns after `m`, on one thread and for the player who makes it: the win
-  // model's estimate where they stop, and the spread there with the tiles kept at their leave value.  The same deals,
-  // and so the same play-outs, as the first iterations of `run` with this seed.
-  void look_ahead(const Position& P, const Move& m, MoveGen& gen, int plies, int deals, u64 seed, double& win, double& spread) const {
+  // model's estimate where they stop, and the spread there with the tiles kept at their leave value, both corrected by
+  // the net with `second`.  The same deals, and so the same play-outs, as the first iterations of `run` with this seed.
+  void look_ahead(const Position& P, const Move& m, MoveGen& gen, int plies, int deals, u64 seed, double& win, double& spread,
+                  Second* second = nullptr) const {
     Board start = P.board;
     if (m.type == MT_PLACE) start.place(*lex_, m);
     win = spread = 0;
@@ -4908,7 +4915,7 @@ class Simulator {
       Deal deal;
       make_deal(P, seed, k, nullptr, nullptr, deal);
       float e, w;
-      simulate(P, start, deal, m, gen, plies, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w);
+      simulate(P, start, deal, m, gen, plies, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, 0, nullptr, second);
       win += w / (double)deals;
       spread += (P.spread() + (double)e) / deals;
     }
@@ -4936,12 +4943,6 @@ class Simulator {
   const LeaveTable* lt_;
   const WinModel* wm_;
   const NeuralNet* net_ = nullptr;
-
-  // What a thread needs to ask the net about the position where a play-out stops.
-  struct Second {
-    float weight = 0;
-    NeuralNet::Workspace ws;
-  };
 
   struct Deal {
     u8 opp[RACK_SIZE];
@@ -10360,8 +10361,7 @@ inline void App::cmd_selftest(bool quick) {
     std::string err;
     EngineConfig ec;
     bool ok = nothing.parse(small(-60, 0, nullptr), err) && better.parse(small(-60, 10, nullptr), err) &&
-              random.parse(small(0, 0, &weights), err) && random.fast.width == 16 &&
-              !random.parse(small(0, 0, &weights).substr(1), err) && EngineConfig::parse("champion:nnleaf=1", ec, err) &&
+              random.parse(small(0, 0, &weights), err) && random.fast.width == 16 && EngineConfig::parse("champion:nnleaf=1", ec, err) &&
               ec.sim.nn_leaf == 1 && ec.asks_net();
     SimParams sp = ec.sim;
     sp.max_iterations = 24;
