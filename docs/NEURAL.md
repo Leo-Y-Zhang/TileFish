@@ -192,6 +192,16 @@ default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
    judgement of the same ones, and average the two as above. The exact rule (which
    candidates, how many positions, how much of the move's time) will be written here before the
    first match game, from speed measurements and development positions only.
+   *Note, 22 December 2026 (before any match).* Two findings from development positions
+   ("The first study" under Results). The first net's opinion does not improve the choice, so it
+   plays no match; and since even a perfect judge of the finalists would add only about 0.3 points
+   of winning chance a move, the net has to be a good one to be worth its time. The nets that
+   follow are therefore trained to judge the position **right after a move** (`--view after`: the
+   board with the move on it and the tiles its player kept, before drawing). Nothing in that view
+   is hidden, so one pass a candidate is enough, as this option was first written; and where a
+   play-out stops such a net is asked as the player who moved last, which takes the luck of the
+   last draw out of the answer. Which of the two uses becomes `nnblend` in the registered screen
+   will be decided by the same study on development positions and written here first.
 2. **Prior (`nnprior`).** The net's estimate replaces static equity as the prior the
    simulation shrinks towards. It matters most in short searches (the page's levels and
    hints); at 60 s the simulation's own samples swamp it. It needs its own registered section.
@@ -216,6 +226,12 @@ its full size and reported whatever the outcome. Screens never promote an option
    the net's P(win) + P(draw)/2 and the win model's probability for the spread and the unseen
    tiles. The interval comes from 10,000 resamples of the games. `tools/offline_check.py` does
    all of this and refuses any shard the net has seen; `tools/test_offline_check.py` tests it.
+   *For a net that judges positions after a move (fixed on 22 December 2026, before any such net
+   had been trained):* the same 20,000 positions, each right after the static player's move there.
+   Positions from the first four plies are left out, because the game did not go on with that
+   move, and so are positions where the move ended the game. The win model is asked as the search
+   asks it where a play-out stops: the opponent is to move, and the tiles kept count with their
+   leave value. Everything else stands.
 2. **Screen (does not promote).** `nnblend` against the frozen default (`main` at the commit
    that adds the option), in the net's lexicon, 200 deal pairs, 20 s a move, one thread each,
    seed 9701. It passes if the candidate scores above 50% with a positive spread (the
@@ -252,6 +268,20 @@ This says that the net predicts how static players' games end better than the wi
 does not say that a search using it plays better: that is what the matches are for.
 `.github/workflows/offline-check.yml` repeats the check from the weights in the repository, then
 works it out a second time with the engine's own forward pass and separate code.
+
+**The first study (22 December 2026): the first net does not choose better moves.** 480 positions
+of games between static players (`tools/nnstudy.cpp`, base seed 700001, which nothing else uses;
+383 had more than one finalist within 5 points of winning chance). For each finalist of a
+4-second simulation the study holds the net's estimate less the win model's where 128 of its
+play-outs stopped, and its winning chance when static players play the position out to the end
+1,000 times, on deals no rule has seen. Least squares gives the simulation's differences between
+moves a weight of 0.75 (95% interval 0.64 to 0.85) and the net's 0.23 (0.05 to 0.45): there is a
+signal, but a weak one. At the registered weight of 0.5 the net changed 32 of those 383 choices
+for a gain of **-0.04 points of winning chance a move** (-0.09 to 0.01), and no weight or shrinking
+tried gains anything. The first 240 positions also say what there is to gain: the finalists' true
+values stray by about 1 point from what the simulation says, and a judge without error would add
+about 0.3 points a move. A lower log-loss, then, is not enough: most of what the net knows
+better than the win model is the same for every move in a position.
 
 ## Risks
 

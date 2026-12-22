@@ -30,6 +30,7 @@ SELFPLAY = os.environ.get("SELFPLAY_BIN", os.path.join(ROOT, "selfplay"))
 LEX = os.path.join(ROOT, "ENABLE.txt")
 sys.path.append(os.path.join(ROOT, "tools"))  # after the standard library: tools/profile.py
 import export_net  # noqa: E402
+import offline_check as oc  # noqa: E402
 import features as ft  # noqa: E402
 import train  # noqa: E402
 
@@ -147,8 +148,13 @@ def test_a_net_of_the_view_after_judges_moves(nets, tmp_path):
         want = torch.softmax(net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")))[0].double(), 1).numpy()
     loaded, *got = engine([f"nn load {file}", *(c for cgp in cgps for c in (f"position cgp {cgp}", "nn moves 1"))])
     assert "after a move" in loaded and len(got) == len(cgps) == len(recs) >= 150, (loaded, len(got), len(recs))
-    p = np.array([[g["p_loss"], g["p_draw"], g["p_win"]] for g in map(json.loads, got)])
+    got = [json.loads(line) for line in got]
+    p = np.array([[g["p_loss"], g["p_draw"], g["p_win"]] for g in got])
     assert want.std(axis=0).max() > 0.01 and np.abs(p - want).max() <= 1e-4
+    # The win model it is set against in the offline check: the engine's own sum and the check's.
+    a, b = oc.read_win(LEX.replace(".txt", ".win"))
+    model = 1 / (1 + np.exp(-oc.after_logit(a, b, oc.read_leaves(LEX.replace(".txt", ".leaves")), recs)))
+    assert np.abs(np.array([g["win_model"] for g in got]) - model).max() <= 1e-4 and model.std() > 0.1
     # Each kind of net answers only its own question.
     assert "nn moves" in engine([f"nn load {file}", f"position cgp {cgps[0]}", "nn eval"])[1]
     assert "nn eval" in engine([f"nn load {plain}", f"position cgp {cgps[0]}", "nn moves"])[1]

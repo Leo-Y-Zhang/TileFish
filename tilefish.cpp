@@ -7751,10 +7751,14 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     }
     if (what == "moves") {  // the N best moves by static equity, and how the net expects the game to end after each
       for (const Move& m : Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 10))) {
-        const NetEval e = judge(P.after(lex, m));
+        const Position A = P.after(lex, m);
+        const NetEval e = judge(A);
+        // The win model there, as where a play-out stops: the opponent to move, the tiles kept worth their value.
+        const float ahead = (float)A.spread() + (A.bag_n > 0 ? leaves.value(A.rack) : 0.f);
+        const float model = 1.f - wm.win(-ahead, A.unseen.n + A.rack.n - A.opp_n);
         std::cout << "{\"move\":" << json_str(move_str(P.board, m)) << ",\"p_win\":" << json_num(e.win, 7) << ",\"p_draw\":"
                   << json_num(e.draw, 7) << ",\"p_loss\":" << json_num(e.loss, 7) << ",\"score\":" << json_num(e.score(), 7)
-                  << ",\"spread\":" << json_num(e.spread, 4) << "}\n";
+                  << ",\"spread\":" << json_num(e.spread, 4) << ",\"win_model\":" << json_num(model, 7) << "}\n";
       }
       return;
     }
