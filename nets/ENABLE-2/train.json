@@ -1,0 +1,332 @@
+{
+ "network": "docs/NEURAL.md stage 1",
+ "config": {
+  "tokens": "lines",
+  "layers": 6,
+  "width": 128,
+  "heads": 8,
+  "ff": 4,
+  "epochs": 1,
+  "batch": 2048,
+  "piece": 524288,
+  "lr": 0.0005,
+  "weight_decay": 0.01,
+  "warmup": 0.02,
+  "seed": 1,
+  "val_fraction": 0.05,
+  "lexicon": "ENABLE",
+  "turn": true,
+  "precision": "half",
+  "view": "after",
+  "base": "static"
+ },
+ "parameters": 1312900,
+ "tokens": 59,
+ "targets": {
+  "wdl": "cross-entropy (loss, draw, win)",
+  "spread": "squared error of spread/100",
+  "spread_weight": 0.15
+ },
+ "data": [
+  {
+   "file": "enable-s200000-000000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490232,
+   "sha256": "fbf5adb07f0b6beed837ebb1159279a63eb789edb04310676515bac5a7358c86"
+  },
+  {
+   "file": "enable-s200000-000500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489365,
+   "sha256": "9784288fb329a5ee8c0ea090a866ac7033b9b61658e6a4bd426c1c6ba20945af"
+  },
+  {
+   "file": "enable-s200000-001000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490151,
+   "sha256": "594cae8ce39d51de4ffdb6e4b9d8c5011fd9e671c5500919d306efbb8085ecae"
+  },
+  {
+   "file": "enable-s200000-001500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2491081,
+   "sha256": "d1e3a6d44737eef52a02de0556f9f9e009c6b80bbba95a104e09ed261a7ff00c"
+  },
+  {
+   "file": "enable-s200000-002000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488730,
+   "sha256": "564b81fc786270101e7116bb9f1ef81706ef89f8fd6f181f5eaa99a9c7632e0d"
+  },
+  {
+   "file": "enable-s200000-002500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489858,
+   "sha256": "a20634da179c0f5db96af90f60c9643a4413765a4ed28d5b4766a31e98d8280b"
+  },
+  {
+   "file": "enable-s200000-003000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489549,
+   "sha256": "95904a254150aa2d0b65ad1ac4f8bcd5728364e644d66ac855b67b75e73ce43f"
+  },
+  {
+   "file": "enable-s200000-003500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489203,
+   "sha256": "8d499a02b6d899f80ed49828c568d4d4dbab0e2ff281726778e3f33572372f07"
+  },
+  {
+   "file": "enable-s200000-004000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489215,
+   "sha256": "eb56cfd19c45870902239c085c1660d27ef5d74a0eeab22fb602505fd7b0d704"
+  },
+  {
+   "file": "enable-s200000-004500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489115,
+   "sha256": "d53388818b00b1dd06be12d93479a8d5b97977b1d8aa2cee855660ff9bae4492"
+  },
+  {
+   "file": "enable-s200000-005000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488855,
+   "sha256": "fcacc466b8e60155d01bf301223b9df6656f966ad91d97f8d9c6114b3ae44fbc"
+  },
+  {
+   "file": "enable-s200000-005500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489015,
+   "sha256": "ed3019790edf627838e09ee63d3856ff441982efac1877bd28938172bf472b58"
+  },
+  {
+   "file": "enable-s200000-006000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488729,
+   "sha256": "9911d008c4baf4e78b18e4156398098fee8317958f0af54771af624e3edda907"
+  },
+  {
+   "file": "enable-s200000-006500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489230,
+   "sha256": "a50efc008ee8b144bad1a28e571295cfdf3dda13beb725833b93b7be0d953660"
+  },
+  {
+   "file": "enable-s200000-007000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489513,
+   "sha256": "f0189645ad9d4c78dc2c991fd04ae1c2a6ad7b3f871de180bbfacb2af5c20487"
+  },
+  {
+   "file": "enable-s200000-007500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489906,
+   "sha256": "de8dc3a2dee9a959667de02c90794d267a9c4418adc0b61612667732c0778e39"
+  },
+  {
+   "file": "enable-s200000-008000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489288,
+   "sha256": "a919348b3826a4631d586a7a723aaf09980841d6dac45ff6283c8f8f511ea4bf"
+  },
+  {
+   "file": "enable-s200000-008500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489894,
+   "sha256": "e7eab1aad924fe5ceda6c66a5ce32119a2d33e9b6e155b66bf33fe013567c1bc"
+  },
+  {
+   "file": "enable-s200000-009000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489150,
+   "sha256": "7f2fa18d8f0be2a3ac5816db27c79627476c774d143d28754eb66ac995116ac9"
+  },
+  {
+   "file": "enable-s200000-009500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490303,
+   "sha256": "3077b72fb7b24d8af3fba5bf914cce57373efe5c26101c18f9963b611e714cdc"
+  },
+  {
+   "file": "enable-s200000-010000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489473,
+   "sha256": "c2f9bc766af56d60b90f6543cc6f12e1895d29d61a07755c73250841f31285cc"
+  },
+  {
+   "file": "enable-s200000-010500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489130,
+   "sha256": "d844b819930835d3b12e13eb7579ce933faf1c882ba5889ce5fbd7e8b7a39c73"
+  },
+  {
+   "file": "enable-s200000-011000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490257,
+   "sha256": "a8f9852d6d64928c1311dbe45e78284dba2f594ca0d90f089ae3924cc1df482b"
+  },
+  {
+   "file": "enable-s200000-011500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490131,
+   "sha256": "1df7f7c30757283f4035166ab484594f4cf0f0b252df824e8d23b73703180b34"
+  },
+  {
+   "file": "enable-s200000-012000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488425,
+   "sha256": "dd8432e8267f5c17239b2759d6d8e1f1524d1ee1fb8cb3b4b486c1a83a5803e8"
+  },
+  {
+   "file": "enable-s200000-012500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488612,
+   "sha256": "f2d5d14f45f8447440ee1555858119ab1cf52008118f3786853417331f039eff"
+  },
+  {
+   "file": "enable-s200000-013000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2491158,
+   "sha256": "881373953609fe28aa1beceb2ed74523fe62b7e73eb4b0938e7f2c014da28767"
+  },
+  {
+   "file": "enable-s200000-013500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489746,
+   "sha256": "564f7abbbb66c93c1536e3f1f867d33b8153c7c4c31fc423ab66b4e60233bcab"
+  },
+  {
+   "file": "enable-s200000-014000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489986,
+   "sha256": "c39ff990b998e9e07d01196305540b9f6ae47f5735f4c96eb212533604566856"
+  },
+  {
+   "file": "enable-s200000-014500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489154,
+   "sha256": "09feed3c661f1f4a79a3c8d0da81766388683eef7ad3a55d86870bfd2ac64b0d"
+  },
+  {
+   "file": "enable-s200000-015000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489658,
+   "sha256": "91e6349d7619bf5d0451134f4cc593eebd784d28c7a624f02df9ccf3b49196dd"
+  },
+  {
+   "file": "enable-s200000-015500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488939,
+   "sha256": "e82349f30a21aed7c78948b140e49aeca5038525ef2bb1a9cbf07d15423495fa"
+  },
+  {
+   "file": "enable-s200000-016000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490628,
+   "sha256": "0fefc4a4459ecb66234c554dd12349302335d9a543ab078f96dea0e3520ac48f"
+  },
+  {
+   "file": "enable-s200000-016500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489166,
+   "sha256": "23ebbbf1f89f532658b5e2dd172d12b12630c6748ea359e95fae39fc0da72a21"
+  },
+  {
+   "file": "enable-s200000-017000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489168,
+   "sha256": "98d068640db6c668bb2b0c025e2dee611db320ad8d3613b3ba069b63cc41c813"
+  },
+  {
+   "file": "enable-s200000-017500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488888,
+   "sha256": "3b0693d3b7c7e57381978d270b92af1112db49828e02f1d56168e076504507a1"
+  },
+  {
+   "file": "enable-s200000-018000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489866,
+   "sha256": "1104fd0f6a10ef1a1801c4cd93f227198aca9779643813b8ba2b9e4879d4639e"
+  },
+  {
+   "file": "enable-s200000-018500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489689,
+   "sha256": "f4a3714b368ff87f7b3d3b082fbb365b749852e714ded070340111ef92306bba"
+  },
+  {
+   "file": "enable-s200000-019000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488786,
+   "sha256": "ca4f2fb1f6a26327031a859b22dd96fe084b89ee8215a54f943c291e59d0c89a"
+  },
+  {
+   "file": "enable-s200000-019500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2488929,
+   "sha256": "60c28884db0c77666b7cc0bd765de35d94ace005e24def47f5affc81e1b2ee18"
+  },
+  {
+   "file": "enable-s200000-020000000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2489532,
+   "sha256": "46755a47f3dd34747256d8d01add6ed32c6a981e1ab1965250b39e0db7558a50"
+  },
+  {
+   "file": "enable-s200000-020500000.tsv",
+   "lexicon": "ENABLE",
+   "positions": 2490184,
+   "sha256": "51b52710d15addf4bd64948f2dcdb36e22ba069565eb862e1a70822fb07dfed2"
+  }
+ ],
+ "validation": [
+  {
+   "file": "val.tsv",
+   "lexicon": "ENABLE",
+   "positions": 41433,
+   "sha256": "eeccf2f3293b9f01c83e77ee8715732d8f4290f0cc4fd0795e832eed3ff85856"
+  }
+ ],
+ "positions": {
+  "train": 104559887,
+  "validation": 41433
+ },
+ "software": {
+  "python": "3.13.16",
+  "torch": "2.11.0+cu130",
+  "numpy": "2.1.3",
+  "device": "Tesla T4",
+  "processes": 2,
+  "threads": 1
+ },
+ "stopped_early": false,
+ "epochs": [
+  {
+   "epoch": 0,
+   "train_loss": 0.478457,
+   "validation": {
+    "loss": 0.481584,
+    "wdl_ce": 0.419765,
+    "spread_mse": 0.412127,
+    "wdl_accuracy": 0.801173
+   },
+   "positions": 0,
+   "seconds": 0.0
+  },
+  {
+   "epoch": 1,
+   "train_loss": 0.463381,
+   "validation": {
+    "loss": 0.458685,
+    "wdl_ce": 0.404953,
+    "spread_mse": 0.358215,
+    "wdl_accuracy": 0.805831
+   },
+   "positions": 104559868,
+   "seconds": 12860.6,
+   "positions_per_second": 8130
+  }
+ ]
+}
