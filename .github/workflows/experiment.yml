@@ -7,6 +7,8 @@ name: experiment
 #   -f b_ref=magpie@375ad953e20d -f b_spec=full       MAGPIE's PlayChooser (sim, peg, endgame)
 #   -f b_ref=macondo@14c080b57608 -f b_spec="simming 5"   Macondo with BestBot's settings
 #   -f b_ref=macondo@14c080b57608 -f b_spec="infer 5"     ... with its rack inference
+#   -f b_ref=crab@52e998af7a -f b_spec=uniform        Crab's CPU engine over SIU (tools/siu_bot.py)
+#   -f b_ref=crab@52e998af7a -f b_spec=bayesian:3 -f history=b      ... with its rack inference
 # (CSW24 or NWL23; each opponent uses the data its own project ships, see tools/).
 # Development screens use seeds 1000-8999; keep 9000 and up for confirmation matches.
 on:
@@ -85,7 +87,7 @@ jobs:
           echo "CPU_LINE=$cpu" >> "$GITHUB_ENV"
           for side in a b; do
             if [ $side = a ]; then ref=$A_REF; spec=$A_SPEC; else ref=$B_REF; spec=$B_SPEC; fi
-            case "$ref" in magpie@*|macondo@*) continue ;; esac
+            case "$ref" in magpie@*|macondo@*|crab@*) continue ;; esac
             git show "$ref:tilefish.cpp" > "tf_$side.cpp"
             g++ -O3 -march=native -std=c++17 -pthread "tf_$side.cpp" -o "tf_$side"
             { echo "engine: Tilefish"; echo "commit: $(git rev-parse "$ref^{commit}") ($ref)"; echo "setting: $spec"; echo "toolchain: $(g++ --version | head -n 1), -O3 -march=native"; echo "$cpu"; } > "$side.info"
@@ -135,6 +137,24 @@ jobs:
           { cat "$M/bin/macondo_bot.provenance"; echo "bot and plies: ${B_SPEC}"; echo "data: Macondo's strategy and letterdistributions; $LEX.kwg/.klv2 from get-lexicon"; echo "$CPU_LINE"; } > b.info
           cat b.info
           echo "B_CMD=proto:$M/bin/macondo_bot $D $LEX $THREADS $B_SPEC" >> "$GITHUB_ENV"
+          echo "B_INIT=" >> "$GITHUB_ENV"
+      - name: Build Crab
+        if: startsWith(inputs.b_ref, 'crab@')
+        run: |
+          M="$HOME/crab"
+          git clone -q https://github.com/Tomodovodoo/Crab.git "$M" && git -C "$M" checkout -q "${B_REF#crab@}"
+          sh tools/build_crab_bot.sh "$M"
+          D="$HOME/crab-data"
+          mkdir -p "$D/lexica/gaddag" && cp "$LEX.kwg" "$LEX.klv2" "$D/lexica/gaddag/"
+          # "static": its best move without search; anything else names its model of the opponent's rack.
+          if [ "$B_SPEC" = static ]; then S="--search gen"; else S="--set X-Crab-RackModel=$B_SPEC"; fi
+          # That model runs on helper threads: with one thread a side, all of Crab stays on one CPU.
+          if [ "$THREADS" = 1 ]; then S="--one-cpu $S"; fi
+          B="python3 tools/siu_bot.py --lexicon $LEX --data $D --threads $THREADS $S -- env CRAB_OFFLINE=1 $M/crab siu"
+          { cat "$M/crab.provenance"; echo "mode: $B_SPEC ($S)"; echo "data: $LEX.kwg/.klv2 from research-lexicon.sh (MAGPIE's leave values); no RackNet, which knows NWL23 only"; echo "$CPU_LINE"; } > b.info
+          cat b.info
+          printf '%s\n' isready "position cgp 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15 AEINQT?/ 0/0 0" "go movetime 100" quit | $B
+          echo "B_CMD=proto:$B" >> "$GITHUB_ENV"
           echo "B_INIT=" >> "$GITHUB_ENV"
       - name: Play
         run: |
