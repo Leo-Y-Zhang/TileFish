@@ -252,9 +252,9 @@ def test_the_search_asks_the_net_before_the_first_deal(nets, tmp_path):
     def go(*setup):
         out = engine([*setup, f"position cgp {cgp}", "go movetime 400"])
         return next(line for line in out if '"phase"' in line)
-    seen = go(f"nn load {after}", "player champion:nnprior=0.5,nnptau=2,halve=1")
+    seen = go(f"nn load {after}", "player champion:nnprior=0.5,nnptau=40,halve=1")  # few are left out before the first deal
     look = json.loads(re.search(r'"nnp":(\{[^{}]*\})', seen).group(1))
-    assert look["w"] == 0.5 and 2 <= look["k"] <= 30 and look["t"] < 0.4 and '"tau":2,' in seen
+    assert look["w"] == 0.5 and 2 <= look["k"] <= 30 and look["t"] < 0.4 and '"tau":40,' in seen
     alloc = json.loads(re.search(r'"alloc":(\[[^\]]*\])', seen).group(1))
     assert len(alloc) == look["k"] and len(set(alloc)) >= 3  # rounds: not all candidates get the same deals
     assert '"nnp":' not in go(f"nn load {after}", "player champion")  # only on request

@@ -1,5 +1,5 @@
 name: tmp-mutants
-# Temporary: the sound code must pass its new tests; then each job breaks one thing on purpose and must see the test meant
+# Temporary (again, two of the tests were wrong): the sound code must pass its new tests; then each job breaks one thing on purpose and must see the test meant
 # for it fail. Removed once it has.
 on:
   push:

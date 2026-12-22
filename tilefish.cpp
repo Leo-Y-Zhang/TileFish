@@ -4509,7 +4509,9 @@ class Simulator {
     if (P.bag_n <= sp.playout_bag) rp.shrink_tau *= 2.5;  // static equity is a weaker guide near the end
     int rounds = 1, round = 1;  // `halve`: how many rounds there are, and the one the search is in
     if (sp.halve) {
-      leave_behind(R, rp, point_worth(P, sp));
+      float best = R.cands[0].static_eq;
+      for (const auto& c : R.cands) best = std::max(best, c.static_eq);
+      leave_behind(R, rp, point_worth(P, best, sp));
       int field = 0;
       for (const auto& c : R.cands) field += c.active;
       while ((2 << (rounds - 1)) < field) ++rounds;
@@ -4999,11 +5001,11 @@ class Simulator {
     for (size_t i = 2; i < in.size(); ++i)
       in[i].second->active = in[0].first - in[i].first <= sp.prune_z * std::sqrt(2.0) * sp.shrink_tau * point;
   }
-  // What a point of spread is worth in units of the objective, by the win model and where the game stands.
-  double point_worth(const Position& P, const SimParams& sp) const {
+  // What a point of spread is worth in units of the objective after a move of this equity, by the win model.
+  double point_worth(const Position& P, float equity, const SimParams& sp) const {
     if (!sp.win_objective) return 1;
     const int t = std::min(P.unseen.n, MAX_UNSEEN);
-    const double p = 1 / (1 + std::exp((double)wm_->a[t] - (double)wm_->b[t] * P.spread()));
+    const double p = wm_->win(-(P.spread() + equity), t);  // the opponent's chance, who is then to move
     return (double)wm_->b[t] * p * (1 - p) + sp.equity_tiebreak;
   }
   // Sets every candidate's `post`: the simulated difference from the most-simulated one, shrunk towards the prior's.
@@ -10034,11 +10036,11 @@ inline void App::cmd_selftest(bool quick) {
     std::string err;
     EngineConfig sure, unsure, plain, two;
     bool ok = net.parse(small_net(rr), err);
-    ok &= EngineConfig::parse("champion:nnprior=0.5,nnptau=0.001,iters=40,time=600,cands=12,inf=0", sure, err);
-    ok &= EngineConfig::parse("champion:nnprior=0.5,nnptau=100,iters=40,time=600,cands=12,inf=0", unsure, err);
+    ok &= EngineConfig::parse("champion:nnprior=4,nnptau=0.001,iters=40,time=600,cands=12,inf=0", sure, err);
+    ok &= EngineConfig::parse("champion:nnprior=4,nnptau=100,iters=40,time=600,cands=12,inf=0", unsure, err);
     ok &= EngineConfig::parse("champion:tau=100,iters=40,time=600,cands=12,inf=0", plain, err);
     ok &= EngineConfig::parse("champion:nnprior=0.5,time=0.000001,cands=12,inf=0", two, err);
-    ok &= sure.sim.nn_prior == 0.5 && sure.sim.nn_prior_tau == 0.001 && sure.asks_net() && !plain.asks_net();
+    ok &= sure.sim.nn_prior == 4 && sure.sim.nn_prior_tau == 0.001 && sure.asks_net() && !plain.asks_net();
     Engine engine(&lex, &leaves, &wm);
     engine.set_net(&net);
     int tested = 0, own = 0, other = 0, same = 0, late = 0;
@@ -10058,8 +10060,8 @@ inline void App::cmd_selftest(bool quick) {
         const Position A = P.after(lex, all[i]);
         const StaticBase from(leaves, wm, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
         const NetEval e = net.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws, from);
-        const double win = 0.5 * wm.win(from.spread, std::min(A.unseen.n + A.rack.n - A.opp_n, MAX_UNSEEN)) + 0.5 * e.score();
-        off = std::max(off, std::abs(said[i] - win - 0.0008 * 0.5 * (from.spread + e.spread)));
+        const double win = 4 * e.score() - 3 / (1 + std::exp(-(double)from.logit));  // the static chance and 4 times the correction
+        off = std::max(off, std::abs(said[i] - win - 0.0008 * (4 * e.spread - 3 * from.spread)));
         if (said[i] > said[(size_t)best]) best = (int)i;
       }
       const Decision D = engine.choose(P, sure);
