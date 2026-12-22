@@ -238,3 +238,25 @@ def test_the_search_asks_the_net_about_its_finalists(nets):
     assert '"nn":' not in telemetry(f"nn load {file}", "player champion")  # only on request
     refused = engine(["player champion:nnblend=0.5"])  # never quietly without a net
     assert any("nnblend needs a net" in line for line in refused)
+
+
+def test_the_search_asks_the_net_before_the_first_deal(nets, tmp_path):
+    _, model, record, before = nets("tiny-lines")
+    with open(record, encoding="utf-8") as f:
+        config = {**json.load(f)["config"], "view": "after", "base": "static"}
+    (tmp_path / "after.json").write_text(json.dumps({"config": config}), encoding="utf-8")
+    after = tmp_path / "after.nn"
+    export_net.main(["--model", model, "--record", str(tmp_path / "after.json"), "--out", str(after)])
+    cgp = "15/15/15/15/15/15/15/7CAT5/15/15/15/15/15/15/15 EIOURST/ 0/10 0"
+
+    def go(*setup):
+        out = engine([*setup, f"position cgp {cgp}", "go movetime 400"])
+        return next(line for line in out if '"phase"' in line)
+    seen = go(f"nn load {after}", "player champion:nnprior=0.5,nnptau=2,halve=1")
+    look = json.loads(re.search(r'"nnp":(\{[^{}]*\})', seen).group(1))
+    assert look["w"] == 0.5 and 2 <= look["k"] <= 30 and look["t"] < 0.4 and '"tau":2,' in seen
+    alloc = json.loads(re.search(r'"alloc":(\[[^\]]*\])', seen).group(1))
+    assert len(alloc) == look["k"] and len(set(alloc)) >= 3  # rounds: not all candidates get the same deals
+    assert '"nnp":' not in go(f"nn load {after}", "player champion")  # only on request
+    assert any("nnprior needs a net" in line for line in engine(["player champion:nnprior=1"]))
+    assert any("after a move" in line for line in engine([f"nn load {before}", "player champion:nnprior=1"]) if "error" in line)

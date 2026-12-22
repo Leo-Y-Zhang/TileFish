@@ -4315,6 +4315,13 @@ struct SimParams {
   double nn_margin = 0.03;   // ... and no further than this behind the leader (win probability)
   double nn_tau = 0.02;      // how far apart the two judges' differences between moves usually are (0: any)
   int nn_deals = 1000000;    // deals, at most (in practice the clock decides)
+  // The net's look at every candidate before the first deal (docs/NEURAL.md, `nnprior`), which then stands in
+  // for static equity as the prior.  Nets of the view after a move, with more than playout_bag tiles in the bag.
+  double nn_prior = 0;        // weight of what it adds to the static evaluation (0: off)
+  double nn_prior_tau = 3.0;  // how far off the two together usually are, in points (shrink_tau's part)
+  // For short searches: candidates that the prior alone puts far behind are left out, and the time is cut into as
+  // many rounds as it takes to halve the others down to two; after each, the better half goes on.
+  bool halve = false;
   u64 seed = 0;                   // 0 = random
   bool verbose = false;
 };
@@ -4378,6 +4385,7 @@ struct SimCandidate {
   std::vector<float> eq, win;
   int n = 0;
   bool active = true;
+  double prior = NAN;  // what a net expects, in units of the objective (NaN: static equity is the prior)
   double post = 0;  // posterior objective relative to the most-simulated candidate (ranking key)
   double prior_w = NAN;  // share of the posterior's precision that comes from the static prior (0..1)
   double sim_diff = NAN;  // simulated difference from the reference candidate (objective units)
@@ -4461,8 +4469,9 @@ class Simulator {
     return ctx;
   }
 
+  // `priors`: what a net expects of each candidate, in units of the objective (null: static equity is the prior).
   SimResult run(const Position& P, const std::vector<Move>& cand_moves, const SimParams& sp, const OppModel* opp = nullptr,
-                const std::function<void(const SimResult&)>& progress = nullptr) const {
+                const std::function<void(const SimResult&)>& progress = nullptr, const std::vector<double>* priors = nullptr) const {
     SimResult R;
     const double t0 = now_s();
     const u64 seed = sp.seed ? sp.seed : time_seed();
@@ -4470,6 +4479,7 @@ class Simulator {
     for (size_t i = 0; i < cand_moves.size(); ++i) {
       R.cands[i].move = cand_moves[i];
       R.cands[i].static_eq = cand_moves[i].equity;
+      if (priors) R.cands[i].prior = (*priors)[i];
     }
     if (cand_moves.size() <= 1) {
       R.seconds = now_s() - t0;
@@ -4495,6 +4505,15 @@ class Simulator {
     int iters = 0;
     int last_prune_check = 0;
     double per_iter = 0;  // seconds per iteration in the last batch
+    SimParams rp = sp;    // for the ranking
+    if (P.bag_n <= sp.playout_bag) rp.shrink_tau *= 2.5;  // static equity is a weaker guide near the end
+    int rounds = 1, round = 1;  // `halve`: how many rounds there are, and the one the search is in
+    if (sp.halve) {
+      leave_behind(R, rp, point_worth(P, sp));
+      int field = 0;
+      for (const auto& c : R.cands) field += c.active;
+      while ((2 << (rounds - 1)) < field) ++rounds;
+    }
     while (true) {
       int n_active = 0;
       for (auto& c : R.cands) n_active += c.active;
@@ -4505,13 +4524,14 @@ class Simulator {
       // stays small; the batch also shrinks to the time left, so the clock is respected.
       int batch;
       if (iters > 0) {
-        const double left = sp.time_limit - (now_s() - t0);
+        const double left = sp.time_limit * round / rounds - (now_s() - t0);
         batch = std::max(nthreads, std::min(std::max(sp.batch, iters / 16), (int)(left / std::max(1e-7, per_iter)) + 1));
       } else {
         batch = std::max(nthreads, std::min(sp.batch, 2 * nthreads));
       }
       const double t_batch = now_s();
-      const int it0 = iters, it1 = std::min(sp.max_iterations, iters + batch);
+      const int it0 = iters;
+      const int it1 = std::min(std::max(it0 + 1, (int)((long long)sp.max_iterations * round / rounds)), iters + batch);
       for (auto& c : R.cands)
         if (c.active) {
           c.eq.resize(it1);
@@ -4550,11 +4570,11 @@ class Simulator {
         last_prune_check = iters;
         prune(R, sp);
       }
+      for (; round < rounds && std::max((now_s() - t0) / sp.time_limit, (double)iters / sp.max_iterations) >= (double)round / rounds; ++round)
+        better_half(R, rp);
       if (progress) progress(R);
     }
     R.iterations = iters;
-    SimParams rp = sp;
-    if (P.bag_n <= sp.playout_bag) rp.shrink_tau *= 2.5;  // static equity is a weaker guide near the end
     rank(R, rp);
     R.seconds = now_s() - t0;
     R.positions = positions.load();
@@ -4956,6 +4976,38 @@ class Simulator {
   //     posterior = (sim_diff / se^2 + static_diff / prior_var) / (1/se^2 + 1/prior_var)
   // With few iterations the static ranking dominates, with many the simulation does.
   static void rank(SimResult& R, const SimParams& sp) {
+    posterior(R, sp);
+    std::stable_sort(R.cands.begin(), R.cands.end(), [&](const SimCandidate& a, const SimCandidate& b) {
+      return sp.halve && a.active != b.active ? a.active : a.post > b.post;  // `halve`: one of those that went on to the end
+    });
+  }
+  // `halve`: only the better half of the candidates still simulated goes on, but at least two.
+  static void better_half(SimResult& R, const SimParams& sp) {
+    posterior(R, sp);
+    std::vector<SimCandidate*> in;
+    for (auto& c : R.cands)
+      if (c.active) in.push_back(&c);
+    std::stable_sort(in.begin(), in.end(), [](const SimCandidate* a, const SimCandidate* b) { return a->post > b->post; });
+    for (size_t i = std::max<size_t>(2, (in.size() + 1) / 2); i < in.size(); ++i) in[i]->active = false;
+  }
+  // `halve`, before the first deal: leaves out the candidates that the prior alone puts prune_z standard errors behind
+  // its favourite (never all but one).  `point`: what a point is worth in units of the objective.
+  static void leave_behind(SimResult& R, const SimParams& sp, double point) {
+    std::vector<std::pair<double, SimCandidate*>> in;
+    for (auto& c : R.cands) in.push_back({std::isnan(c.prior) ? point * c.static_eq : c.prior, &c});
+    std::stable_sort(in.begin(), in.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (size_t i = 2; i < in.size(); ++i)
+      in[i].second->active = in[0].first - in[i].first <= sp.prune_z * std::sqrt(2.0) * sp.shrink_tau * point;
+  }
+  // What a point of spread is worth in units of the objective, by the win model and where the game stands.
+  double point_worth(const Position& P, const SimParams& sp) const {
+    if (!sp.win_objective) return 1;
+    const int t = std::min(P.unseen.n, MAX_UNSEEN);
+    const double p = 1 / (1 + std::exp((double)wm_->a[t] - (double)wm_->b[t] * P.spread()));
+    return (double)wm_->b[t] * p * (1 - p) + sp.equity_tiebreak;
+  }
+  // Sets every candidate's `post`: the simulated difference from the most-simulated one, shrunk towards the prior's.
+  static void posterior(SimResult& R, const SimParams& sp) {
     auto obj = [&](const SimCandidate& c, int k) {
       return sp.win_objective ? (double)c.win[k] + sp.equity_tiebreak * c.eq[k] : (double)c.eq[k];
     };
@@ -4983,7 +5035,8 @@ class Simulator {
       scale = slope + sp.equity_tiebreak;
     }
     for (auto& c : R.cands) {
-      const double prior_mean = scale * ((double)c.static_eq - (double)Rc.static_eq);
+      const double prior_mean = std::isnan(c.prior) || std::isnan(Rc.prior) ? scale * ((double)c.static_eq - (double)Rc.static_eq)
+                                                                            : c.prior - Rc.prior;
       const double prior_var = 2.0 * std::pow(scale * sp.shrink_tau, 2);
       if (&c == &Rc) {
         c.post = 0;
@@ -5011,7 +5064,6 @@ class Simulator {
       c.prior_w = (1.0 / prior_var) / (1.0 / se2 + 1.0 / prior_var);
       c.sim_diff = m;
     }
-    std::stable_sort(R.cands.begin(), R.cands.end(), [](const SimCandidate& a, const SimCandidate& b) { return a.post > b.post; });
   }
 
   static void prune(SimResult& R, const SimParams& sp) {
@@ -6226,6 +6278,7 @@ struct EngineConfig {
   std::string leaves_file;  // optional per-player data (matches between trained sets)
   std::string win_file;
   std::string include;      // analysis only: this move is simulated too, even if the cut drops it
+  bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
   // "static", "sim", "champion", optionally followed by ":key=value,key=value".
   static bool parse(const std::string& spec, EngineConfig& c, std::string& err) {
@@ -6289,6 +6342,9 @@ struct EngineConfig {
       else if (k == "nnmargin") c.sim.nn_margin = clampd(v, 0, 1);
       else if (k == "nntau") c.sim.nn_tau = clampd(v, 0, 1);
       else if (k == "nndeals") c.sim.nn_deals = (int)clampd(v, 1, 1000000);
+      else if (k == "nnprior") c.sim.nn_prior = clampd(v, 0, 5);
+      else if (k == "nnptau") c.sim.nn_prior_tau = clampd(v, 0.001, 100);
+      else if (k == "halve") c.sim.halve = v != 0;
       else if (k == "threads") c.threads = (int)v;
       else if (k == "z") c.sim.prune_z = v;
       else if (k == "tau") c.sim.shrink_tau = v;
@@ -6358,8 +6414,38 @@ class Engine {
   Engine(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm)
       : lex_(lex), lt_(lt), wm_(wm), sim_(lex, lt, wm), eg_(lex, 20), peg_(lex, lt), inf_(lex, lt) {}
 
-  // The net `nnblend` asks (kept by the caller; null: none).
+  // The net `nnblend` and `nnprior` ask (kept by the caller; null: none).
   void set_net(const NeuralNet* net) { net_ = net; }
+
+  // What the net expects of each candidate, in the units of the simulation's objective: the static evaluation right
+  // after the move, and nn_prior times what the net adds to it.  Candidates come best first by static equity, and
+  // those the net does not get to in half of the move's time are taken off the list (never with `all`).
+  std::vector<double> expected(const Position& P, std::vector<Move>& cands, const SimParams& sp, bool all) const {
+    const double t0 = now_s();
+    std::vector<double> out(cands.size(), 0.0);
+    std::atomic<int> next{0};
+    auto worker = [&]() {
+      NeuralNet::Workspace ws;
+      while (all || next.load() < 2 || now_s() - t0 < 0.5 * sp.time_limit) {
+        const int i = next.fetch_add(1);
+        if (i >= (int)cands.size()) break;
+        const Position A = P.after(*lex_, cands[(size_t)i]);
+        const StaticBase from(*lt_, *wm_, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
+        const NetEval e = net_->eval_after(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, *lt_, *wm_, ws);
+        const double win = 1 / (1 + std::exp(-(double)from.logit));
+        const double points = from.spread + sp.nn_prior * (e.spread - from.spread);
+        out[(size_t)i] = sp.win_objective ? win + sp.nn_prior * (e.score() - win) + sp.equity_tiebreak * points : points;
+      }
+    };
+    std::vector<std::thread> more;
+    for (int k = 1; k < sp.threads; ++k) more.emplace_back(worker);
+    worker();
+    for (auto& x : more) x.join();
+    const size_t seen = std::min(cands.size(), (size_t)next.load());
+    cands.resize(seen);
+    out.resize(seen);
+    return out;
+  }
 
   Decision choose(const Position& P, const EngineConfig& cfg, bool verbose = false) {
     const double t_start = now_s();
@@ -6477,6 +6563,17 @@ class Engine {
         SimParams sp = cfg.sim;
         sp.threads = std::max(sp.threads, cfg.threads);
         sp.time_limit = std::max(0.02, cfg.sim.time_limit - (now_s() - t_start));
+        const bool can_ask = net_ && net_->loaded() && net_->after;
+        std::vector<double> priors;
+        const double t_net0 = now_s();
+        if (sp.nn_prior > 0 && can_ask && P.bag_n > sp.playout_bag) {
+          priors = expected(P, cands, sp, has_keep);
+          sp.shrink_tau = sp.nn_prior_tau;
+          sp.time_limit = std::max(0.01, sp.time_limit - (now_s() - t_net0));
+        } else if (sp.nn_prior > 0 && !can_ask) {
+          D.report.push_back("nnprior: no net of the view after a move is loaded, so it is off");
+        }
+        const double t_net = now_s() - t_net0;
         const bool deep = sp.deep_k >= 2 && P.bag_n > sp.playout_bag && (int)cands.size() > sp.deep_k;
         const double sim_time = sp.time_limit;
         if (deep) sp.time_limit *= sp.deep_frac;
@@ -6503,7 +6600,7 @@ class Engine {
           for (const auto& c : R.cands) it = std::max(it, c.n);
           snaps.push_back({el, it, copy.cands[0].move});
         };
-        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress);
+        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice
         Simulator::Look seen;
         if (look) {
@@ -6570,6 +6667,8 @@ class Engine {
               << ",\"t1\":" << jnum(sr.seconds) << ",\"t2\":" << jnum(dr.seconds) << ",\"it2\":" << dr.iterations
               << ",\"s1\":\"" << move_str(P.board, sr.cands[0].move) << "\",\"same\":"
               << (sr.cands[0].move.same_as(D.move) ? 1 : 0) << "}";
+          if (!priors.empty())
+            o << ",\"nnp\":{\"w\":" << sp.nn_prior << ",\"k\":" << priors.size() << ",\"t\":" << jnum(t_net) << "}";
           if (look) {
             o << ",\"nn\":{\"w\":" << sp.nn_weight << ",\"k\":" << seen.finalists << ",\"deals\":" << seen.deals
               << ",\"passes\":" << seen.passes << ",\"t\":" << jnum(seen.seconds) << ",\"s1\":\"" << move_str(P.board, simmed)
@@ -8696,8 +8795,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       std::cout << "error: " << err << "\n";
       return;
     }
-    if (ca.sim.nn_weight > 0 || cb.sim.nn_weight > 0) {
-      std::cout << "error: these matches do not load nets; play nnblend with tools/referee.py\n";
+    if (ca.asks_net() || cb.asks_net()) {
+      std::cout << "error: these matches do not load nets; play nnblend and nnprior with tools/referee.py\n";
       return;
     }
     int th = threads;
@@ -9121,8 +9220,10 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
         std::string err;
         EngineConfig c;
         if (!EngineConfig::parse(args[0], c, err)) std::cout << "error: " << err << "\n";
-        else if (c.sim.nn_weight > 0 && (!nn.loaded() || nn.lexicon != lex.name))
-          std::cout << "error: nnblend needs a net trained on " << lex.name << ": nn load FILE first\n";
+        else if (c.asks_net() && (!nn.loaded() || nn.lexicon != lex.name))
+          std::cout << "error: " << (c.sim.nn_weight > 0 ? "nnblend" : "nnprior") << " needs a net trained on " << lex.name << ": nn load FILE first\n";
+        else if (c.sim.nn_prior > 0 && !nn.after)
+          std::cout << "error: nnprior needs a net that judges positions after a move (view=after)\n";
         else {
           cfg = c;
           cfg.threads = threads;
@@ -9835,24 +9936,28 @@ inline void App::cmd_selftest(bool quick) {
     check(agreed == tested && moved == tested && ignored == tested,
           fmt("it keeps the order when it agrees and lifts what it prefers (%d, %d and %d of %d)", agreed, moved, ignored, tested));
   }
-  // 7c. A net that judges positions after a move, asked where a play-out stops, takes the side of the player
-  //     who moved last: when the play-outs stop right after our own move, it must say what it says of
-  //     Position::after itself, whatever was dealt.  (A small net with weights drawn at random.)
-  {
+  // The file of a small net of the view after a move, its weights drawn at random.
+  const auto small_net = [](Rng& rr) {
     const int W = 16, T = 2 * N + NLET + 2, F = W;
     const size_t total = 13 + (size_t)W * (15 * 59 + T + 19) + 4 * W * W + 2 * F * W + F + 9 * W;
     std::string file = fmt("tilefish-nn v1 tokens=lines layers=1 width=%d heads=2 ff=1 lexicon=ENABLE view=after base=static sha256=0\n", W);
     const float scale[9] = {7, 12, 1, 100, 100, 100, 100, 7, 6};
-    Rng rr(23);
     for (size_t i = 0; i < total; ++i) {
       const float x = i < 9 ? scale[i] : (float)(rr.below(2001) - 1000.0) / 1000.f;
       u32 v;
       std::memcpy(&v, &x, sizeof v);
       for (int b = 0; b < 4; ++b) file += (char)(u8)(v >> (8 * b));
     }
+    return file;
+  };
+  // 7c. A net that judges positions after a move, asked where a play-out stops, takes the side of the player
+  //     who moved last: when the play-outs stop right after our own move, it must say what it says of
+  //     Position::after itself, whatever was dealt.  (A small net with weights drawn at random.)
+  {
+    Rng rr(23);
     NeuralNet net;
     std::string err;
-    bool ok = net.parse(file, err) && net.after && net.from_static;
+    bool ok = net.parse(small_net(rr), err) && net.after && net.from_static;
     EngineConfig ec;
     ok &= EngineConfig::parse("champion:nnblend=1,nnk=6,nnmargin=1,nntau=0,nndeals=6", ec, err);
     SimParams sp = ec.sim;
@@ -9920,6 +10025,109 @@ inline void App::cmd_selftest(bool quick) {
       g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
     }
     check(looked >= 16 && same == looked && most > 1e-3, fmt("a look ahead is the simulation on the same deals (%d of %d)", same, looked));
+  }
+  // 7e. The net's look at every candidate before the first deal (nnprior): with a prior that is never doubted the
+  //     choice is the net's own, and with one that counts for nothing the search is what it was.
+  {
+    Rng rr(31);
+    NeuralNet net;
+    std::string err;
+    EngineConfig sure, unsure, plain, two;
+    bool ok = net.parse(small_net(rr), err);
+    ok &= EngineConfig::parse("champion:nnprior=0.5,nnptau=0.001,iters=40,time=600,cands=12,inf=0", sure, err);
+    ok &= EngineConfig::parse("champion:nnprior=0.5,nnptau=100,iters=40,time=600,cands=12,inf=0", unsure, err);
+    ok &= EngineConfig::parse("champion:tau=100,iters=40,time=600,cands=12,inf=0", plain, err);
+    ok &= EngineConfig::parse("champion:nnprior=0.5,time=0.000001,cands=12,inf=0", two, err);
+    ok &= sure.sim.nn_prior == 0.5 && sure.sim.nn_prior_tau == 0.001 && sure.asks_net() && !plain.asks_net();
+    Engine engine(&lex, &leaves, &wm);
+    engine.set_net(&net);
+    int tested = 0, own = 0, other = 0, same = 0, late = 0;
+    double off = 0;
+    Game g;
+    g.reset(rr);
+    NeuralNet::Workspace ws;
+    for (int turn = 0; ok && turn < 9 && !g.over; ++turn) {
+      Position P = Position::from_game(g);
+      P.has_opp_last = false;
+      sure.sim.seed = unsure.sim.seed = plain.sim.seed = 91 + (u64)turn;
+      std::vector<Move> cands = engine.simulator().candidates(P, 12);
+      const std::vector<Move> all = cands;
+      const std::vector<double> said = engine.expected(P, cands, sure.sim, true);
+      int best = 0;
+      for (size_t i = 0; i < all.size(); ++i) {
+        const Position A = P.after(lex, all[i]);
+        const StaticBase from(leaves, wm, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
+        const NetEval e = net.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws, from);
+        const double win = 0.5 * wm.win(from.spread, std::min(A.unseen.n + A.rack.n - A.opp_n, MAX_UNSEEN)) + 0.5 * e.score();
+        off = std::max(off, std::abs(said[i] - win - 0.0008 * 0.5 * (from.spread + e.spread)));
+        if (said[i] > said[(size_t)best]) best = (int)i;
+      }
+      const Decision D = engine.choose(P, sure);
+      ++tested;
+      own += D.move.same_as(all[(size_t)best]);
+      other += best != 0;
+      same += engine.choose(P, unsure).move.same_as(engine.choose(P, plain).move);
+      SimParams hurry = two.sim;
+      hurry.threads = 1;
+      cands = all;
+      late += engine.expected(P, cands, hurry, false).size() == 2 && cands.size() == 2 && engine.expected(P, cands, hurry, true).size() == 2;
+      g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+    }
+    check(ok && tested == 9 && off < 1e-5 && own == tested && other >= 3 && same == tested && late == tested,
+          fmt("the net's look before the first deal: %d, %d, %d and %d of %d, off by %.1e%s", own, other, same, late, tested, off, err.c_str()));
+  }
+  // 7f. Short searches shared out by halves (halve): the better half goes on after every round, two reach the end,
+  //     and what is chosen is about as good as the best by a search many times as long.
+  {
+    EngineConfig ec;
+    std::string err;
+    bool ok = EngineConfig::parse("champion:halve=1", ec, err) && ec.sim.halve;
+    SimParams sp = ec.sim;
+    sp.threads = std::min(2, std::max(1, threads));
+    sp.time_limit = 600;
+    sp.max_iterations = 640;
+    int tested = 0, halved = 0, cut = 0;
+    double lost = 0;
+    long work = 0, uniform = 0;
+    Rng rr(37);
+    Game g;
+    g.reset(rr);
+    for (int turn = 0; ok && turn < 10 && !g.over; ++turn) {
+      const Position P = Position::from_game(g);
+      if (P.bag_n > sp.playout_bag) {
+        sp.seed = 11 + (u64)turn;
+        const std::vector<Move> cands = eng().simulator().candidates(P, 20);
+        const SimResult sr = eng().simulator().run(P, cands, sp);
+        std::map<int, int> at;  // iterations: how many candidates stopped there
+        int in = 0;
+        for (const auto& c : sr.cands) {
+          ++at[c.n];
+          in += c.n > 0;
+          work += c.n;
+          uniform += 640;
+        }
+        ++tested;
+        cut += in < (int)cands.size();
+        // A round's end is a share of the 640; the search's own test may also drop a candidate in between.
+        halved += at[640] == 2 && sr.cands[0].n == 640 && sr.cands[1].n == 640 && at.rbegin()->first == 640;
+        SimParams longer = sp;
+        longer.halve = false;
+        longer.max_iterations = 4000;
+        longer.min_iterations = 1 << 30;
+        longer.seed = 1000 + (u64)turn;
+        const SimResult judge = eng().simulator().run(P, cands, longer);
+        double best = -1e9, mine = -1e9;
+        for (const auto& c : judge.cands) {
+          best = std::max(best, c.objective(true, sp.equity_tiebreak));
+          if (c.move.same_as(sr.cands[0].move)) mine = c.objective(true, sp.equity_tiebreak);
+        }
+        lost += best - mine;
+      }
+      g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+    }
+    check(tested >= 8 && halved == tested && cut >= 1 && work * 3 < uniform && lost / tested < 0.01,
+          fmt("short searches by halves: %d of %d end with two moves, %.0f%% of the work, %.4f a move lost", halved, tested,
+              100.0 * (double)work / (double)std::max(1L, uniform), lost / std::max(1, tested)));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).

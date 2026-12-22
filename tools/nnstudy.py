@@ -34,7 +34,7 @@ SEED = 1
 
 
 def load(paths):
-    """The positions with at least two finalists and a whole net's look, by number, and how many there were in all."""
+    """The positions with at least two finalists, by number, and how many there were in all."""
     seen, out = set(), []
     for path in paths:
         with (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8") as f:
@@ -43,7 +43,7 @@ def load(paths):
                 if p["i"] in seen:
                     raise SystemExit(f"nnstudy: position {p['i']} is there twice ({path})")
                 seen.add(p["i"])
-                if "d" in p or "q" in p:
+                if "t" in p:
                     out.append(p)
     return sorted(out, key=lambda p: p["i"]), len(seen)
 
@@ -124,7 +124,7 @@ def summary(positions, total, boot):
 
 
 def judged(looks, truth):
-    """Positions judged before, with the first looks of the net in `looks` at the same moves."""
+    """Positions judged before, with the net's first looks and the players' choices in `looks` at the same moves."""
     seen, out = {p["i"]: p for p in looks if "a" in p}, []
     for p in truth:
         if p["i"] in seen:
@@ -132,24 +132,35 @@ def judged(looks, truth):
             missing = [m for m in p["m"] if m not in at]
             if missing:
                 raise SystemExit(f"nnstudy: position {p['i']} is not the one judged before (no {missing[0]})")
-            out.append({**p, **{k: [seen[p["i"]][k][at[m]] for m in p["m"]] for k in ("a", "as") if k in seen[p["i"]]}})
+            s, here = seen[p["i"]], {m: k for k, m in enumerate(p["m"])}
+            picks = {name: here.get(s["m"][c], -1) if c >= 0 else -1 for name, c in s.get("q", {}).items()}
+            out.append({**p, **{k: [s[k][at[m]] for m in p["m"]] for k in ("a", "as") if k in s}, "q": {**p.get("q", {}), **picks}})
     return out
 
 
 def quick(positions, boot):
-    """What choosing in an instant gains over the best static move (studies made with `quick`)."""
+    """What choosing in an instant gains over the best static move (studies made with `quick` or `tries`).  `less`: a
+    choice's gain less that of the first one of the study, on the same positions, so that luck in common cancels."""
     rng, rows = np.random.default_rng(SEED), []
     positions = [p for p in positions if "q" in p and "a" in p]
+    first = None
 
-    def row(name, pick):
-        gain = [100 * (p["t"][c] - p["t"][int(np.argmax(p["st"]))]) for p, c in zip(positions, pick) if c >= 0]
+    def row(name, pick, compare=False):
+        nonlocal first
+        gain = {p["i"]: 100 * (p["t"][c] - p["t"][int(np.argmax(p["st"]))]) for p, c in zip(positions, pick) if c >= 0}
         if gain:
-            mean, lo, hi = interval(gain, boot, rng)
+            mean, lo, hi = interval(list(gain.values()), boot, rng)
             rows.append({"choice": name, "positions": len(gain), "gain": round(mean, 3), "ci95": [round(lo, 3), round(hi, 3)]})
+            if compare and first is None:
+                first = gain
+            elif compare and len(gain.keys() & first.keys()) > 1:
+                mean, lo, hi = interval([gain[i] - first[i] for i in sorted(gain.keys() & first.keys())], boot, rng)
+                rows[-1]["less"] = {"gain": round(mean, 3), "ci95": [round(lo, 3), round(hi, 3)]}
     if positions:
-        for t in positions[0]["q"]:
-            row(f"search {t} s", [p["q"][t] for p in positions])
-        row("the study's search", [0] * len(positions))
+        for t in dict.fromkeys(name for p in positions for name in p["q"]):
+            row(f"search {t} s" if t.replace(".", "", 1).isdigit() else t, [p["q"].get(t, -1) for p in positions], True)
+        if all("post" in p for p in positions):
+            row("the study's search", [0] * len(positions))
         for b in EQUITY:
             row(f"net, first look + {b} x equity", [int(np.argmax(np.asarray(p["a"]) + b * np.asarray(p["st"]))) for p in positions])
         if all("as" in p for p in positions):
@@ -187,7 +198,8 @@ def main(argv=None):
     if s["quick"]:
         print("choice, against the best static move (points of winning chance a move)")
     for r in s["quick"]:
-        print(f"{r['choice']:36} {r['positions']:5} {r['gain']:7.3f}  {r['ci95'][0]:.3f} to {r['ci95'][1]:.3f}")
+        less = f"   less the first: {r['less']['gain']:.3f}  {r['less']['ci95'][0]:.3f} to {r['less']['ci95'][1]:.3f}" if "less" in r else ""
+        print(f"{r['choice']:36} {r['positions']:5} {r['gain']:7.3f}  {r['ci95'][0]:.3f} to {r['ci95'][1]:.3f}{less}")
     return 0
 
 
