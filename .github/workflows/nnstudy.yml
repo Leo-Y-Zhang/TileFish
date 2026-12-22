@@ -12,11 +12,12 @@ permissions:
 env:
   NET: nets/ENABLE-2
   SEED: 700001 # development positions only
-  FIRST: 0 # the first position's number
-  EACH: 24 # positions a job
+  FIRST: 960 # the first position's number
+  EACH: 480 # positions a job
   # Of second opinions, the first net: the settings below, positions 0 to 479 (docs/NEURAL.md, Results).
   # Of quick choices: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1; positions 0 to 959 are in experiments/nnstudy-quick-dev.jsonl.gz.
-  ARGS: finalists 6 margin 0.05 sim 4 deals 128 play 1000
+  # Now 9,600 more positions whose moves are played out, a yardstick three times as fine for quick choices.
+  ARGS: finalists 30 margin 1 sim 0.3 deals 2 play 500 root 1
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -45,7 +46,7 @@ jobs:
   study:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       matrix:
         job: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
