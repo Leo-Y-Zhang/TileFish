@@ -22,7 +22,7 @@ const NOTES = {
   OXENDICT: "British English in Oxford spelling (realize, colour), a free list that comes with Tilefish. Built from the English Speller Database: not the Oxford English Dictionary's own list.",
   beginner: "Plays short, everyday words, scores modestly and rarely bingos: a gentle game for learning.",
   easy: "A friendly club player: sound moves, the odd bingo, and now and then a slip.",
-  casual: "Plays at once, from its evaluation of each move, with exact endgames. Already strong.",
+  casual: "Plays at once, from its evaluation of each move, with an endgame search. Already strong.",
   strong: "Simulates its 15 best candidates up to 600 times each: about a second a move on one core, less on several.",
   champion: "Its full search, up to 10 seconds a move (about half that on a multi-core device, searching more).",
   play: "A game against Tilefish with no help. Your clock keeps running if you switch tabs.",
