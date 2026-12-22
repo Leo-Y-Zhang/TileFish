@@ -4516,6 +4516,7 @@ class Simulator {
       for (const auto& c : R.cands) field += c.active;
       while ((2 << (rounds - 1)) < field) ++rounds;
     }
+    const auto last_iteration = [&](int r) { return (int)((long long)sp.max_iterations * r / rounds); };  // of round r
     while (true) {
       int n_active = 0;
       for (auto& c : R.cands) n_active += c.active;
@@ -4533,7 +4534,7 @@ class Simulator {
       }
       const double t_batch = now_s();
       const int it0 = iters;
-      const int it1 = std::min(std::max(it0 + 1, (int)((long long)sp.max_iterations * round / rounds)), iters + batch);
+      const int it1 = std::min(std::max(it0 + 1, last_iteration(round)), iters + batch);
       for (auto& c : R.cands)
         if (c.active) {
           c.eq.resize(it1);
@@ -4572,7 +4573,7 @@ class Simulator {
         last_prune_check = iters;
         prune(R, sp);
       }
-      for (; round < rounds && std::max((now_s() - t0) / sp.time_limit, (double)iters / sp.max_iterations) >= (double)round / rounds; ++round)
+      for (; round < rounds && (iters >= last_iteration(round) || now_s() - t0 >= sp.time_limit * round / rounds); ++round)
         better_half(R, rp);
       if (progress) progress(R);
     }
@@ -10088,6 +10089,7 @@ inline void App::cmd_selftest(bool quick) {
     sp.threads = std::min(2, std::max(1, threads));
     sp.time_limit = 600;
     sp.max_iterations = 640;
+    sp.min_iterations = 1 << 30;  // without the search's own test, so that only the rounds drop anybody
     int tested = 0, halved = 0, cut = 0, rounds = 0, better = 0;
     double lost = 0;
     long work = 0, uniform = 0;
@@ -10122,12 +10124,15 @@ inline void App::cmd_selftest(bool quick) {
           else if (c.n > 0) out += sum, ++stopped;
         }
         if (went && stopped) ++rounds, better += on / went > out / stopped;
-        // A round's end is a share of the 640; the search's own test may also drop a candidate in between.
-        halved += at[640] == 2 && sr.cands[0].n == 640 && sr.cands[1].n == 640 && at.rbegin()->first == 640;
+        // Two reach the end, and the others stop where a round does: at a share of the 640.
+        int field = in, parts = 1;
+        while ((2 << (parts - 1)) < field) ++parts;
+        bool ends = at[640] == 2 && sr.cands[0].n == 640 && sr.cands[1].n == 640;
+        for (int k = 1; ends && k < parts; ++k, field = (field + 1) / 2) ends = at[640 * k / parts] == field / 2;
+        halved += ends;
         SimParams longer = sp;
         longer.halve = false;
         longer.max_iterations = 4000;
-        longer.min_iterations = 1 << 30;
         longer.seed = 1000 + (u64)turn;
         const SimResult judge = eng().simulator().run(P, cands, longer);
         double best = -1e9, mine = -1e9;
