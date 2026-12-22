@@ -265,7 +265,8 @@ def test_moves_judged_in_a_position_become_records_that_share_their_deals(tmp_pa
         assert (k is None) == (r["ply"] < 4)  # the game did not go on with it in the random opening
         if k is not None:
             compared += 1
-            assert all(np.array_equal(r[n], k[n]) for n in ft.RECORD_AFTER.names)
+            for n in ft.RECORD_AFTER.names:
+                assert np.array_equal(r[n], k[n]), n
             assert abs(r["ahead_win"] - k["ahead_win"]) < 1e-5 and abs(r["ahead_spread"] - k["ahead_spread"]) < 1e-3
     assert compared > 500
 

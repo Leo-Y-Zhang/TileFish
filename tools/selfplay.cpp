@@ -123,8 +123,12 @@ std::string judged(const App& app, MoveGen& gen, const Options& o, const Positio
   P.has_opp_last = false;  // no inference: the opponent's rack is a uniform draw
   std::vector<Move> mv;
   gen.generate_all(P.board, P.rack, Simulator::ctx_for(P), mv);
-  if (mv.empty()) mv.push_back(Move());
   sort_by_equity(mv);
+  // The static player's own choice comes first, also where another move is worth the same.
+  const Move own = gen.generate_best(P.board, P.rack, Simulator::ctx_for(P));
+  const auto at = std::find_if(mv.begin(), mv.end(), [&](const Move& m) { return m.same_as(own); });
+  if (at != mv.end()) std::rotate(mv.begin(), at, at + 1);
+  else mv.insert(mv.begin(), own);
   mv.resize(std::min(mv.size(), (size_t)AMONG));
   const Simulator sim(&app.lex, &app.leaves, &app.wm);
   Rng rng(seed);

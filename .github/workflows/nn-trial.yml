@@ -1,7 +1,8 @@
 name: nn-trial
 # Small nets trained on a runner's processor to compare designs before a design gets hours on a GPU (docs/NEURAL.md):
-# the held-out loss (base seed 900000, never 910000), then the first looks of each net at the moves of the development
-# positions judged before (experiments/nnstudy-quick-dev.jsonl.gz). No net made here is played.
+# how much better than the static evaluation each net chooses among 16 moves of 5,000 held-out positions, by a look ahead
+# (base seed 900000, never 910000), then its first looks at the moves of the development positions judged by play-outs
+# (experiments/nnstudy-quick-dev.jsonl.gz). No net made here is played.
 on:
   push:
     branches-ignore: [main]
@@ -17,14 +18,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Done: plain-1m, base-1m, base-250k, base-10m (width 64) and base-3m-128 (docs/NEURAL.md, Results).
-          # Then: ahead-1m, ahead-1m-only, ahead-1m-8 and ahead-4m (--deals 2 or 8, --ahead 0.9 or 1).
-          - { id: steps-1m, games: 200000, options: "--width 64 --heads 4 --batch 256" }
-          - { id: points-1m, games: 200000, options: "--width 64 --heads 4 --batch 256 --deals 2 --ahead 0.9 --ahead-points 10" }
-          - { id: points-1m-x4, games: 200000, options: "--width 64 --heads 4 --batch 256 --deals 2 --ahead 0.9 --ahead-points 10 --epochs 4" }
-          - { id: points-2m-128, games: 400000, options: "--width 128 --heads 8 --batch 256 --deals 2 --ahead 0.9 --ahead-points 10" }
+          # Done, all without `judge` and with the results of 20,000 held-out games instead (docs/NEURAL.md, Results):
+          # plain-1m, base-250k, base-1m, base-10m, base-3m-128, steps-1m; ahead-1m, ahead-1m-only, ahead-1m-8, ahead-4m,
+          # points-1m, points-1m-x4 and points-2m-128 (--deals 2 or 8, --ahead 0.9 or 1, --ahead-points 0.15 or 10).
+          - { id: judged-1m, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8" }
+          - { id: judged-1m-2-deals, games: 42000, judge: "candidates 4 deals 2", options: "--width 64 --heads 4 --deals 2" }
+          - { id: judged-1m-8-moves, games: 21000, judge: "candidates 8 deals 4", options: "--width 64 --heads 4 --deals 4" }
+          - { id: judged-4m, games: 168000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8" }
+          - { id: judged-2m-128, games: 84000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8" }
     env:
       GAMES: ${{ matrix.games }}
+      JUDGE: ${{ matrix.judge }}
       OPTIONS: ${{ matrix.options }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,15 +39,15 @@ jobs:
             /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu) & install=$!
           g++ -O3 -std=c++17 -pthread -Wall -Werror tools/nnstudy.cpp -o nnstudy & study=$!
           g++ -O3 -std=c++17 -pthread -Wall -Werror tools/selfplay.cpp -o selfplay
-          ./selfplay ENABLE.txt train.tsv "$GAMES" 200000 first 850000000 sample 6 threads 4
-          ./selfplay ENABLE.txt val.tsv 20000 900000 sample 1 threads 4
+          ./selfplay ENABLE.txt train.tsv "$GAMES" 200000 first 850000000 sample 6 $JUDGE threads 4
+          ./selfplay ENABLE.txt val.tsv 5000 900000 sample 1 candidates 16 deals 16 threads 4
           wait $install
           wait $study
       - name: Train
         run: |
           grep -m1 'model name' /proc/cpuinfo
           /tmp/venv/bin/python tools/train.py --data train.tsv --val val.tsv --selfplay ./selfplay --words ENABLE.txt --out run \
-            --view after --base static --tokens lines --batch 1024 --lr 1e-3 --epochs 1 --piece 262144 --seed 1 --max-hours 4.6 $OPTIONS
+            --view after --base static --ahead 1 --tokens lines --batch 256 --lr 1e-3 --epochs 1 --piece 262144 --seed 1 --max-hours 4.6 $OPTIONS
       - name: First looks at positions judged before
         shell: bash
         run: |

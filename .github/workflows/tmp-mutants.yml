@@ -19,16 +19,8 @@ jobs:
           - { id: sound, file: "", old: "", new: "", test: selfplay features train, only: "" }
           - { id: deals-of-their-own, file: tools/selfplay.cpp, old: "sim.look_ahead(P, m, gen, 2, o.deals, seed, win, spread);", new: "sim.look_ahead(P, m, gen, 2, o.deals, seed + j, win, spread);", test: features, only: share_their_deals }
           - { id: best-not-first, file: tools/selfplay.cpp, old: "    if (j > 0 && j < mv.size()) std::swap", new: "    if (j < mv.size()) std::swap", test: features, only: share_their_deals }
-          - { id: empty-bag-kept, file: tools/selfplay.cpp, old: "if (!o.candidates || recs[i].bag > 0) keep", new: "keep", test: selfplay, only: judges_moves }
           - { id: no-points, file: tools/selfplay.cpp, old: "    m.score = score_move(P.board, m);\n", new: "", test: features, only: share_their_deals }
           - { id: rack-not-checked, file: tools/selfplay.cpp, old: "if (m.type != MT_PASS && !P.rack.contains(m.used())) {", new: "if (false) {", test: features, only: share_their_deals }
-          - { id: turned-apart, file: tools/train.py, old: "np.repeat(turn[i:i + n][rank::world], group)", new: "np.tile(turn[i:i + n][rank::world], group)", test: train, only: judged_together }
-          - { id: wrong-moves-together, file: tools/train.py, old: ".view(-1, group, 2)\n    mean = off.mean(1, keepdim=True)", new: ".view(group, -1, 2).transpose(0, 1)\n    mean = off.mean(1, keepdim=True)", test: train, only: takes_a_positions }
-          - { id: gain-over-the-mean, file: tools/train.py, old: "[:, 0] - label[:, 0])", new: "[:, 0] - label.mean(1))", test: train, only: gain_is }
-          - { id: positions-cut, file: tools/train.py, old: "raw.split(max(1, batch // group) * group)", new: "raw.split(batch)", test: train, only: gain_is }
-          - { id: any-field, file: tools/selfplay_check.py, old: "        return len(moves) == count and", new: "        return True or len(moves) == count and", test: selfplay, only: judges_moves }
-          - { id: records-for-positions, file: tools/train.py, old: "            self.n, rest = divmod(self.n, self.group)", new: "            rest = 0", test: train, only: judged_together }
-          - { id: one-weight, file: tools/train.py, old: "size.new_tensor([group - 1, group - 1, 1, 1]) / (2 * group)", new: "size.new_tensor([1, 1, 1, 1]) / 4", test: train, only: takes_a_positions }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Break it, then run the test meant for it
