@@ -12,7 +12,7 @@ permissions:
 env:
   NET: nets/ENABLE-1
   SEED: 700001 # development positions only
-  FIRST: 240 # the first position's number (0 to 239 are done)
+  FIRST: 240 # the first position's number; 0 to 239 are done
   EACH: 12 # positions a job
 jobs:
   build:
