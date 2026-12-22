@@ -1,0 +1,58 @@
+name: tmp-mutants
+# Temporary: each job breaks one thing on purpose and must see the test meant for it fail. Removed once it has.
+on:
+  push:
+    paths:
+      - .github/workflows/tmp-mutants.yml
+permissions:
+  contents: read
+jobs:
+  mutant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: score, file: tilefish.cpp, old: "if (m.type == MT_PLACE) A.my_score += m.score;", new: "", test: features }
+          - { id: opening, file: tools/selfplay.cpp, old: "< random_plies) continue;", new: "< 0) continue;", test: features }
+          - { id: plain-inputs, file: tools/train.py, old: 'after = ["after"] if self.view == "after" else []', new: "after = []", test: train }
+          - { id: all-plies, file: tools/train.py, old: '>= int(made_with["random"])', new: ">= 0", test: train }
+          - { id: wrong-side, file: tilefish.cpp, old: "  return 1.f - net.eval(l.board, l.kept", new: "  return net.eval(l.board, l.kept", test: selftest }
+          - { id: drew-already, file: tilefish.cpp, old: "        for (int k = 0; k < m.ntiles && bp < bn; ++k) r.add(bag[bp++]);\n", new: "        for (int k = 0; k < m.ntiles && bp < bn; ++k) r.add(bag[bp++]);\n        if (leaf) leaf->kept = r;\n", test: selftest }
+          - { id: before-the-move, file: tilefish.cpp, old: "const NetEval e = judge(P.after(lex, m));", new: "const NetEval e = judge(P);", test: engine }
+          - { id: none, file: "", old: "", new: "", test: selftest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Break it, then run the test meant for it
+        env:
+          FILE: ${{ matrix.file }}
+          OLD: ${{ matrix.old }}
+          NEW: ${{ matrix.new }}
+          TEST: ${{ matrix.test }}
+        run: |
+          set -eu
+          python3 - <<'EOF'
+          import os
+          f, old, new = os.environ["FILE"], os.environ["OLD"], os.environ["NEW"]
+          if f:
+              s = open(f, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+              assert s.count(old) == 1, s.count(old)
+              open(f, "w", encoding="utf-8", newline="").write(s.replace(old, new))
+          EOF
+          if [ "$TEST" != selftest ]; then
+            (python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest numpy
+             [ "$TEST" = features ] || /tmp/venv/bin/pip install --quiet --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu) & install=$!
+            g++ -O1 -std=c++17 -pthread tools/selfplay.cpp -o selfplay
+            wait $install
+          fi
+          case "$TEST" in selftest | engine) g++ -O1 -std=c++17 -pthread tilefish.cpp -o tilefish ;; esac
+          case "$TEST" in
+            features) run="/tmp/venv/bin/python -m pytest -q tools/test_features.py -k right_after" ;;
+            train) run="/tmp/venv/bin/python -m pytest -q tools/test_train.py -k right_after" ;;
+            engine) run="/tmp/venv/bin/python -m pytest -q tools/test_nn_engine.py -k view_after" ;;
+            selftest) run="./tilefish --threads 2 selftest" ;;
+          esac
+          if [ "$TEST" = selftest ]; then ./tilefish --threads 2 "selftest quick" > out.txt 2>&1 && ok=1 || ok=0; else $run > out.txt 2>&1 && ok=1 || ok=0; fi
+          grep -aE "judge sees whole|view after a move|FAIL|^E  |passed|failed|self-tests" out.txt | head -12 || tail -20 out.txt
+          if [ -z "$FILE" ]; then test $ok = 1; else test $ok = 0 && echo "SEEN FAILING"; fi
