@@ -268,7 +268,7 @@ def test_run_meta_records_basename_and_hash(tmp_path):
     args = SimpleNamespace(positions=str(out), lexicon=str(lex), a="", b="", a_name="A", b_name="B",
                            a_init="", b_init="", a_info="", b_info="", a_history=False, b_history=False,
                            prefix="", prefix_init="", prefix_until_bag=7, games=1, first_pair=0, single=False,
-                           movetime=1000, parallel=1, seed=1)
+                           movetime=1000, b_movetime=0, parallel=1, seed=1)
     meta = referee.run_meta(args)
     assert meta["positions"] == out.name
     assert meta["positions_sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
