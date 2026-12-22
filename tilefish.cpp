@@ -2381,6 +2381,24 @@ struct NetEval {
   float score() const { return win + 0.5f * draw; }
 };
 
+// What the static evaluation makes of a position right after a move, for the player who made it: the spread
+// with the tiles kept at their leave value, and the win model's log-odds of winning with the opponent to move.
+// A net whose file says base=static was trained to add to it, so it only had to learn what is missing there.
+struct StaticBase {
+  float spread = 0, logit = 0;
+  StaticBase() = default;
+  StaticBase(const LeaveTable& lt, const WinModel& wm, int ahead, const Rack& kept, const Rack& unseen, int bag_n, int opp_n) {
+    const int t = std::min(unseen.n + kept.n - opp_n, MAX_UNSEEN);  // what the opponent has not seen
+    if (t <= 0) {  // the move ended the game: twice the opponent's tiles, and nothing left to doubt
+      spread = (float)(ahead + 2 * unseen.face());
+      logit = spread > 0 ? 8.f : spread < 0 ? -8.f : 0.f;
+      return;
+    }
+    spread = (float)ahead + (bag_n > 0 ? lt.value(kept) : 0.f);
+    logit = wm.b[t] * spread - wm.a[t];
+  }
+};
+
 struct NeuralNet {
   // One thread's scratch memory: `eval` makes it fit the net, so one may serve several nets in turn.
   struct Workspace {
@@ -2390,6 +2408,7 @@ struct NeuralNet {
 
   bool lines = false;  // a token for each row and each column of the board; if false, one for each square
   bool after = false;  // judges a position right after a move (Position::after); if false, before one
+  bool base = false;   // its output is added to what the static evaluation says there (StaticBase)
   int layers = 0, width = 0, heads = 0, ff = 0, tokens = 0;
   std::string lexicon;                     // the word list it was trained with
   std::string sha256;                      // of the model.pt it was made from
@@ -2425,13 +2444,15 @@ struct NeuralNet {
     n.lines = field["tokens"] == "lines";
     const std::string view = field.count("view") ? field["view"] : "move";
     n.after = view == "after";
+    n.base = field.count("base") > 0;
     n.layers = number("layers");
     n.width = number("width");
     n.heads = number("heads");
     n.ff = number("ff");
     n.lexicon = field["lexicon"];
     n.sha256 = field["sha256"];
-    if ((!n.lines && field["tokens"] != "squares") || (!n.after && view != "move") || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
+    if ((!n.lines && field["tokens"] != "squares") || (!n.after && view != "move") ||
+        (n.base && (field["base"] != "static" || !n.after)) || n.layers < 1 || n.layers > 64 || n.width < 16 || n.width > 2048 ||
         n.width % 16 || n.heads < 1 || n.width % n.heads || n.ff < 1 || n.ff > 16) {
       err = "a net of a shape this engine does not run: " + head;
       return false;
@@ -2526,7 +2547,7 @@ struct NeuralNet {
   // the number of tiles on that rack and `zeros` the scoreless turns so far (as in Position).  Any number
   // of threads may call this at once, each with a workspace of its own.  A net must be loaded.
   NetEval eval(const Board& b, const Rack& rack, const Rack& unseen, int my_score, int opp_score, int bag_n, int opp_n,
-               int zeros, Workspace& ws) const {
+               int zeros, Workspace& ws, const StaticBase& from = StaticBase()) const {
     const NetKernels& kn = *kernels;
     const int T = tokens, W = width, D = W / heads, F = W * ff;
     const int columns = up16(T), D16 = up16(D);  // tokens and a head's values in whole panels
@@ -2582,14 +2603,21 @@ struct NeuralNet {
       for (int i = 0; i < W; ++i) z += (double)a.data()[(size_t)out * W + i] * normed[i];
       return z;
     };
-    const double z[3] = {output(wdl, 0, 3), output(wdl, 1, 3), output(wdl, 2, 3)}, top = std::max({z[0], z[1], z[2]});
+    const double z[3] = {output(wdl, 0, 3) - from.logit / 2, output(wdl, 1, 3), output(wdl, 2, 3) + from.logit / 2}, top = std::max({z[0], z[1], z[2]});
     const double p[3] = {std::exp(z[0] - top), std::exp(z[1] - top), std::exp(z[2] - top)}, sum = p[0] + p[1] + p[2];
     NetEval e;
     e.loss = (float)(p[0] / sum);
     e.draw = (float)(p[1] / sum);
     e.win = (float)(p[2] / sum);
-    e.spread = (float)(100 * output(spread, 0, 1));  // trained in hundreds of points
+    e.spread = (float)(100 * output(spread, 0, 1)) + from.spread;  // trained in hundreds of points
     return e;
+  }
+
+  // One pass for a net that judges positions right after a move: `rack` holds the tiles kept.
+  NetEval eval_after(const Board& b, const Rack& kept, const Rack& unseen, int my_score, int opp_score, int bag_n, int opp_n,
+                     int zeros, const LeaveTable& lt, const WinModel& wm, Workspace& ws) const {
+    const StaticBase from = base ? StaticBase(lt, wm, my_score - opp_score, kept, unseen, bag_n, opp_n) : StaticBase();
+    return eval(b, kept, unseen, my_score, opp_score, bag_n, opp_n, zeros, ws, from);
   }
 
  private:
@@ -6157,10 +6185,12 @@ class Inference {
 
 // What a net thinks of the position where a play-out stopped, for the player to move there.  A net that judges
 // positions after a move is asked as the other player, who has just moved and has not seen its new tiles.
-inline float net_opinion(const NeuralNet& net, const Simulator::Leaf& l, NeuralNet::Workspace& ws) {
+inline float net_opinion(const NeuralNet& net, const Simulator::Leaf& l, const LeaveTable& lt, const WinModel& wm,
+                         NeuralNet::Workspace& ws) {
   if (!net.after) return net.eval(l.board, l.rack, l.unseen, l.score[0], l.score[1], l.bag, l.opp_n, l.zeros, ws).score();
   const Rack unseen = unseen_from(l.board, l.kept);
-  return 1.f - net.eval(l.board, l.kept, unseen, l.score[1], l.score[0], unseen.n - l.rack.n, l.rack.n, l.zeros, ws).score();
+  return 1.f - net.eval_after(l.board, l.kept, unseen, l.score[1], l.score[0], unseen.n - l.rack.n, l.rack.n, l.zeros, lt, wm, ws)
+                   .score();
 }
 
 struct EngineConfig {
@@ -6461,7 +6491,7 @@ class Engine {
         Simulator::Look seen;
         if (look) {
           std::vector<NeuralNet::Workspace> ws((size_t)std::max(1, sp.threads));
-          const auto judge = [&](const Simulator::Leaf& l, int tid) { return net_opinion(*net_, l, ws[(size_t)tid]); };
+          const auto judge = [&](const Simulator::Leaf& l, int tid) { return net_opinion(*net_, l, *lt_, *wm_, ws[(size_t)tid]); };
           seen = sim_.look(P, sr, sp, judge, std::max(0.02, sim_time - (now_s() - t_sim0)), opp.empty() ? nullptr : &opp);
         }
         SimResult dr;
@@ -7742,7 +7772,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     const Position P = Position::from_game(game);
     NeuralNet::Workspace ws;
     auto judge = [&](const Position& Q) {
-      return nn.eval(Q.board, Q.rack, Q.unseen, Q.my_score, Q.opp_score, Q.bag_n, Q.opp_n, Q.zeros, ws);
+      return nn.after ? nn.eval_after(Q.board, Q.rack, Q.unseen, Q.my_score, Q.opp_score, Q.bag_n, Q.opp_n, Q.zeros, leaves, wm, ws)
+                      : nn.eval(Q.board, Q.rack, Q.unseen, Q.my_score, Q.opp_score, Q.bag_n, Q.opp_n, Q.zeros, ws);
     };
     if (what == (nn.after ? "eval" : "moves")) {
       std::cout << (nn.after ? "This net judges positions after a move. Use: nn moves [N]\n"
@@ -7753,9 +7784,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       for (const Move& m : Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 10))) {
         const Position A = P.after(lex, m);
         const NetEval e = judge(A);
-        // The win model there, as where a play-out stops: the opponent to move, the tiles kept worth their value.
-        const float ahead = (float)A.spread() + (A.bag_n > 0 ? leaves.value(A.rack) : 0.f);
-        const float model = 1.f - wm.win(-ahead, A.unseen.n + A.rack.n - A.opp_n);
+        const StaticBase now(leaves, wm, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
+        const float model = 1.f / (1.f + std::exp(-now.logit));
         std::cout << "{\"move\":" << json_str(move_str(P.board, m)) << ",\"p_win\":" << json_num(e.win, 7) << ",\"p_draw\":"
                   << json_num(e.draw, 7) << ",\"p_loss\":" << json_num(e.loss, 7) << ",\"score\":" << json_num(e.score(), 7)
                   << ",\"spread\":" << json_num(e.spread, 4) << ",\"win_model\":" << json_num(model, 7) << "}\n";
@@ -9788,7 +9818,7 @@ inline void App::cmd_selftest(bool quick) {
   {
     const int W = 16, T = 2 * N + NLET + 2, F = W;
     const size_t total = 13 + (size_t)W * (15 * 59 + T + 19) + 4 * W * W + 2 * F * W + F + 9 * W;
-    std::string file = fmt("tilefish-nn v1 tokens=lines layers=1 width=%d heads=2 ff=1 lexicon=ENABLE view=after sha256=0\n", W);
+    std::string file = fmt("tilefish-nn v1 tokens=lines layers=1 width=%d heads=2 ff=1 lexicon=ENABLE view=after base=static sha256=0\n", W);
     const float scale[9] = {7, 12, 1, 100, 100, 100, 100, 7, 6};
     Rng rr(23);
     for (size_t i = 0; i < total; ++i) {
@@ -9799,7 +9829,7 @@ inline void App::cmd_selftest(bool quick) {
     }
     NeuralNet net;
     std::string err;
-    bool ok = net.parse(file, err) && net.after;
+    bool ok = net.parse(file, err) && net.after && net.base;
     EngineConfig ec;
     ok &= EngineConfig::parse("champion:nnblend=1,nnk=6,nnmargin=1,nntau=0,nndeals=6", ec, err);
     SimParams sp = ec.sim;
@@ -9819,12 +9849,13 @@ inline void App::cmd_selftest(bool quick) {
       std::vector<double> said, want;
       for (const auto& c : sr.cands) {
         const Position A = P.after(lex, c.move);
-        want.push_back(net.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws).score());
+        const StaticBase from(leaves, wm, A.spread(), A.rack, A.unseen, A.bag_n, A.opp_n);
+        want.push_back(net.eval(A.board, A.rack, A.unseen, A.my_score, A.opp_score, A.bag_n, A.opp_n, A.zeros, ws, from).score());
       }
       SimParams stop = sp;
       stop.plies = 0;
       eng().simulator().look(P, sr, stop, [&](const Simulator::Leaf& l, int) {
-        const float s = net_opinion(net, l, ws);
+        const float s = net_opinion(net, l, leaves, wm, ws);
         said.push_back(1.0 - s);
         return s;
       }, 600);

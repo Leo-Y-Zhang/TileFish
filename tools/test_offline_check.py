@@ -151,6 +151,10 @@ def test_a_net_that_judges_moves_is_checked_after_them(trained, tmp_path):
     recs = train.open_shard(str(held[1]))[2]
     ended = int(((recs["bag"] == 0) & (recs["rack"].sum(axis=1) == 0)).sum())
     assert 5 <= ended <= 12 and r["positions"] == len(late) - ended and r["view"] == "after"
+    # The record's own static evaluation (the engine's) against the check's: leave values and win model read here.
+    going = (recs["bag"] > 0) | (recs["rack"].sum(axis=1) > 0)
+    assert np.allclose(oc.after_logit(*oc.read_win(WIN), oc.read_leaves(LEAVES), recs[going]), recs["base_logit"][going], atol=1e-3)
+    assert recs["base_logit"].std() > 0.5
     assert r["win_model_loss"] < 0.6 and r["difference"] == pytest.approx(r["net_loss"] - r["win_model_loss"], abs=2e-6)
     with pytest.raises(SystemExit, match="leaves"):
         oc.main(args(tmp_path / "run", held, tmp_path / "o.json"))

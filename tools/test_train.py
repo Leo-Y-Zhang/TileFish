@@ -255,6 +255,32 @@ def test_a_net_can_learn_positions_right_after_a_move(shard, tmp_path):
             train_once(data, tmp_path / "x", "--view", view)
 
 
+def test_a_net_with_a_base_starts_as_the_static_evaluation_and_improves_on_it(tmp_path):
+    seen, held = tmp_path / "s.tsv", tmp_path / "v.tsv"
+    run(LEX, seen, 60, 100007, "sample", "all")
+    run(LEX, held, 30, 900007, "sample", "all")
+    feat = tmp_path / "v.feat"
+    run("features", LEX, held, feat, "after")
+    _, premium, recs = ft.read(str(feat))
+    extra = ["--view", "after", "--epochs", "3", "--lr", "0.003", "--val", str(held), "--selfplay", BIN, "--words", LEX]
+    r = train_once(seen, tmp_path / "a", "--base", "static", "--tokens", "lines", *extra)
+    plain = train_once(seen, tmp_path / "b", "--tokens", "lines", *extra)
+    # Before training: the win model's log-odds with a little left for a draw, and the static spread.
+    odds = recs["base_logit"].astype(float) / 2
+    z = np.stack([-odds, np.full(len(recs), -4.0), odds], 1)
+    model = (np.log(np.exp(z).sum(1)) - z[np.arange(len(recs)), recs["result"]]).mean()
+    first, last = r["epochs"][0]["validation"], r["epochs"][-1]["validation"]
+    assert first["wdl_ce"] == pytest.approx(model, rel=1e-4)
+    assert first["spread_mse"] == pytest.approx((((recs["final_spread"] - recs["base_spread"]) / 100) ** 2).mean(), rel=1e-3)
+    assert min(e["train_loss"] for e in r["epochs"][1:]) < r["epochs"][0]["train_loss"]
+    assert last["loss"] < plain["epochs"][-1]["validation"]["loss"]  # a few games do not teach the rest
+    assert r["config"]["base"] == "static" and plain["config"]["base"] == "none"
+    net = train.Net(**train.net_args(r["config"]))
+    net.load_state_dict(torch.load(tmp_path / "a" / "model.pt", weights_only=True))
+    with pytest.raises(SystemExit, match="view after"):
+        train_once(seen, tmp_path / "x", "--base", "static")
+
+
 def test_two_processes_train_like_one(shard, tmp_path):
     val = make_shard(tmp_path, LEX, 4, 900001)
     cmd = [os.path.join(ROOT, "tools", "train.py"), "--data", str(shard), "--val", str(val), "--seed", "7", "--epochs", "2",

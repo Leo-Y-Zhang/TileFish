@@ -2,6 +2,11 @@
 """Reads studies made by tools/nnstudy.cpp and scores ways of adding the net's opinion to the search.
 
     python3 tools/nnstudy.py study-*.jsonl [--boot 2000] [--json summary.json]
+    python3 tools/nnstudy.py looks.jsonl --truth experiments/nnstudy-quick-dev.jsonl.gz
+
+The second form takes only the net's first looks from the study (`play 2` will do) and everything
+else from positions judged before, so that a new net is measured in a minute (tools/nnstudy.cpp:
+finalists 30 margin 1 sim 0.3 deals 2 play 2 root 16, the same SEED and positions).
 
 For every finalist of every position a study holds the simulation's value, the net's estimate
 less the win model's on the same deals, and the chance of winning when static players play the
@@ -16,6 +21,7 @@ own, in percentage points of winning chance a move; the choice never sees the pl
 score it, so luck does not favour any rule.  Intervals are 95%, from a bootstrap over positions.
 """
 import argparse
+import gzip
 import json
 import sys
 
@@ -31,13 +37,13 @@ def load(paths):
     """The positions with at least two finalists and a whole net's look, by number, and how many there were in all."""
     seen, out = set(), []
     for path in paths:
-        with open(path, encoding="utf-8") as f:
+        with (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8") as f:
             for line in f:
                 p = json.loads(line)
                 if p["i"] in seen:
                     raise SystemExit(f"nnstudy: position {p['i']} is there twice ({path})")
                 seen.add(p["i"])
-                if "d" in p:
+                if "d" in p or "q" in p:
                     out.append(p)
     return sorted(out, key=lambda p: p["i"]), len(seen)
 
@@ -117,6 +123,18 @@ def summary(positions, total, boot):
     return s
 
 
+def judged(looks, truth):
+    """Positions judged before, with the first looks of the net in `looks` at the same moves."""
+    seen, out = {p["i"]: dict(zip(p["m"], p["a"])) for p in looks if "a" in p}, []
+    for p in truth:
+        if p["i"] in seen:
+            missing = [m for m in p["m"] if m not in seen[p["i"]]]
+            if missing:
+                raise SystemExit(f"nnstudy: position {p['i']} is not the one judged before (no {missing[0]})")
+            out.append({**p, "a": [seen[p["i"]][m] for m in p["m"]]})
+    return out
+
+
 def quick(positions, boot):
     """What choosing in an instant gains over the best static move (studies made with `quick`)."""
     rng, rows = np.random.default_rng(SEED), []
@@ -141,11 +159,16 @@ def main(argv=None):
     a.add_argument("studies", nargs="+")
     a.add_argument("--boot", type=int, default=2000)
     a.add_argument("--json", help="write the whole summary here too")
+    a.add_argument("--truth", nargs="+", help="positions judged before: score only the first looks of the net")
     args = a.parse_args(argv)
     positions, total = load(args.studies)
     if len(positions) < 2:
         raise SystemExit("nnstudy: too few positions with a choice")
-    s = summary(positions, total, args.boot)
+    if args.truth:
+        positions = judged(positions, load(args.truth)[0])
+        s = {"positions": len(positions)}
+    else:
+        s = {**summary(positions, total, args.boot)}
     s["quick"] = quick(positions, args.boot)
     if args.json:
         with open(args.json, "w", encoding="utf-8", newline="\n") as f:
@@ -154,8 +177,9 @@ def main(argv=None):
     for k, v in s.items():
         if k not in ("rules", "quick"):
             print(f"{k}: {json.dumps(v)}")
-    print(f"{'deals':>5} {'tau':>5} {'weight':>6} {'changed':>7} {'gain':>7}  95% interval (points of winning chance a move)")
-    for r in s["rules"]:
+    if s.get("rules"):
+        print(f"{'deals':>5} {'tau':>5} {'weight':>6} {'changed':>7} {'gain':>7}  95% interval (points of winning chance a move)")
+    for r in s.get("rules", []):
         print(f"{r['deals']:5} {r['tau']:5} {r['weight']:6} {r['changed']:7} {r['gain']:7.3f}  {r['ci95'][0]:.3f} to {r['ci95'][1]:.3f}")
     if s["quick"]:
         print("choice, against the best static move (points of winning chance a move)")

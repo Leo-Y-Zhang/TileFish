@@ -129,14 +129,17 @@ def test_the_engine_gives_pytorchs_numbers(name, path, nets, positions):
     assert " ms a pass" in bench and bench.split()[-1] == path, bench
 
 
-def test_a_net_of_the_view_after_judges_moves(nets, tmp_path):
+@pytest.mark.parametrize("base", ["none", "static"])
+def test_a_net_of_the_view_after_judges_moves(base, nets, tmp_path):
     net, model, record, plain = nets("tiny-lines")
     with open(record, encoding="utf-8") as f:
-        config = {**json.load(f)["config"], "view": "after"}
+        config = {**json.load(f)["config"], "view": "after", "base": base}
+    weights, net = net.state_dict(), train.Net(**train.net_args(config)).eval()
+    net.load_state_dict(weights)
     (tmp_path / "after.json").write_text(json.dumps({"config": config}), encoding="utf-8")
     file, tsv, feat = tmp_path / "after.nn", tmp_path / "s.tsv", tmp_path / "s.feat"
     head = export_net.main(["--model", model, "--record", str(tmp_path / "after.json"), "--out", str(file)])
-    assert " view=after " in head
+    assert " view=after " in head and (" base=static " in head) == (base == "static")
     for args in ([LEX, tsv, 12, 100004, "sample", "all"], ["features", LEX, tsv, feat, "after"]):
         r = subprocess.run([SELFPLAY] + [str(a) for a in args], capture_output=True, text=True, timeout=900)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -145,16 +148,20 @@ def test_a_net_of_the_view_after_judges_moves(nets, tmp_path):
     _, premium, recs = ft.read(feat)
     x = ft.tensors(recs, premium)
     with torch.no_grad():
-        want = torch.softmax(net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")))[0].double(), 1).numpy()
+        start = torch.from_numpy(np.stack([recs["base_spread"], recs["base_logit"]], 1))
+        logits, spread = net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")), start)
+        want = torch.softmax(logits.double(), 1).numpy()
     loaded, *got = engine([f"nn load {file}", *(c for cgp in cgps for c in (f"position cgp {cgp}", "nn moves 1"))])
     assert "after a move" in loaded and len(got) == len(cgps) == len(recs) >= 150, (loaded, len(got), len(recs))
     got = [json.loads(line) for line in got]
     p = np.array([[g["p_loss"], g["p_draw"], g["p_win"]] for g in got])
     assert want.std(axis=0).max() > 0.01 and np.abs(p - want).max() <= 1e-4
+    assert np.abs(np.array([g["spread"] for g in got]) - spread.numpy() * train.SPREAD_SCALE).max() <= 0.05
     # The win model it is set against in the offline check: the engine's own sum and the check's.
     a, b = oc.read_win(LEX.replace(".txt", ".win"))
     model = 1 / (1 + np.exp(-oc.after_logit(a, b, oc.read_leaves(LEX.replace(".txt", ".leaves")), recs)))
-    assert np.abs(np.array([g["win_model"] for g in got]) - model).max() <= 1e-4 and model.std() > 0.1
+    going = (recs["bag"] > 0) | (recs["rack"].sum(axis=1) > 0)  # where the move ended the game the engine knows the winner
+    assert np.abs(np.array([g["win_model"] for g in got]) - model)[going].max() <= 1e-4 and model.std() > 0.1
     # Each kind of net answers only its own question.
     assert "nn moves" in engine([f"nn load {file}", f"position cgp {cgps[0]}", "nn eval"])[1]
     assert "nn eval" in engine([f"nn load {plain}", f"position cgp {cgps[0]}", "nn moves"])[1]

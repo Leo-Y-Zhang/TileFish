@@ -9,6 +9,7 @@ with nothing in between:
     tilefish-nn v1 tokens=lines layers=6 width=256 heads=8 ff=4 lexicon=ENABLE sha256=(of model.pt)
 
 A net trained with --view after also has view=after there: it judges positions right after a move.
+With --base static it has base=static too: the engine adds the static evaluation to its output.
 
     tile_scale [3], state_scale [6]                  what the raw inputs are divided by
     squares.weight [width, 85], squares.bias [width]     (tokens=squares)
@@ -76,7 +77,7 @@ def export(model, record, out):
     if sorted(names) != sorted(weights):
         raise SystemExit(f"export_net: {MAGIC} has no place for {sorted(set(weights) ^ set(names))}")
     fields = [f"{k}={shape[k]}" for k in ("tokens", "layers", "width", "heads", "ff")]
-    view = [] if config.get("view", "move") == "move" else [f"view={config['view']}"]
+    view = [f"{k}={config[k]}" for k, plain in (("view", "move"), ("base", "none")) if config.get(k, plain) != plain]
     head = " ".join([MAGIC, *fields, f"lexicon={lexicon}", *view, f"sha256={train.sha256(model)}"])
     with open(out, "wb") as f:
         f.write(head.encode("ascii") + b"\n")

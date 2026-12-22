@@ -123,7 +123,8 @@ def net_logits(net, recs, premium, batch):
     with torch.no_grad():
         for i in range(0, len(recs), batch):
             x = ft.tensors(np.asarray(recs[i:i + batch]), premium)
-            out.append(net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")))[0].double().numpy())
+            base = np.stack([recs[k][i:i + batch] for k in ("base_spread", "base_logit")], 1) if net.base else np.zeros((0, 2), np.float32)
+            out.append(net(*(torch.from_numpy(x[k]) for k in ("squares", "tiles", "state")), torch.from_numpy(base))[0].double().numpy())
     return np.concatenate(out)
 
 
@@ -170,6 +171,8 @@ def main(argv=None):
     unseen = recs["unseen"].sum(axis=1, dtype=np.int64)
     mine = loss_from_wdl(y, net_logits(net, recs, premium, args.batch))
     model = win_logit(*read_win(args.win), spread, unseen) if view == "move" else after_logit(*read_win(args.win), read_leaves(args.leaves), recs)
+    if view == "after" and np.abs(model - recs["base_logit"]).max() > 0.01:
+        raise SystemExit("offline_check: the features were made with another win model or other leave values")
     theirs = loss_from_logit(y, model)
 
     bag = np.asarray(recs["bag"])

@@ -49,7 +49,9 @@
 // draws, as that player sees it (Position::after): the board with the move on it, the tiles kept
 // in place of the rack, and the score with the move's points.  The result stays the same
 // player's.  Outside the first `random` plies of a game that move is the one the game went on
-// with, so positions from those plies are left out.
+// with, so positions from those plies are left out.  Such a record has 8 more bytes at its end:
+// what the static evaluation says there (StaticBase), the spread with the tiles kept at their
+// leave value and the win model's log-odds, as two 32-bit floats.
 #define main tilefish_main
 #include "../tilefish.cpp"
 #undef main
@@ -214,6 +216,7 @@ FILE* open_out(const std::string& path) {
 // ---- features: the network's inputs (docs/NEURAL.md, stage 1; read by tools/features.py) ----
 
 const int FEATURE_BYTES = 8 + 2 + 4 + 6 + 2 * NLET + NSQ + 2 * 4 * NSQ;  // 2,099
+const int BASE_BYTES = 2 * 4;  // more with `after`: the static evaluation there (StaticBase)
 
 void put_le(std::string& b, u64 v, int bytes) {
   for (int i = 0; i < bytes; ++i) b.push_back((char)(u8)((v >> (8 * i)) & 0xFF));
@@ -249,6 +252,7 @@ bool feature_record(const App& app, const std::string& line, std::string& out, s
     return false;
   }
   if (mover) P = P.after(app.lex, mover->generate_best(P.board, P.rack, Simulator::ctx_for(P)));
+  const StaticBase base(app.leaves, app.wm, P.spread(), P.rack, P.unseen, P.bag_n, P.opp_n);
   const int scores[3] = {P.my_score, P.opp_score, spread};
   for (int v : scores)
     if (v < -32768 || v > 32767) {
@@ -267,6 +271,12 @@ bool feature_record(const App& app, const std::string& line, std::string& out, s
   for (int s = 0; s < NSQ; ++s) put_le(out, P.board.sq[s], 1);
   for (int d = 0; d < 2; ++d)
     for (int s = 0; s < NSQ; ++s) put_le(out, P.board.xchk[d][s], 4);
+  if (mover)
+    for (float v : {base.spread, base.logit}) {
+      u32 bits;
+      std::memcpy(&bits, &v, sizeof bits);
+      put_le(out, bits, 4);
+    }
   return true;
 }
 
@@ -294,10 +304,11 @@ int features_main(int argc, char** argv) {
                  app.lex.name.c_str());
     return 3;
   }
+  const int bytes = FEATURE_BYTES + (after ? BASE_BYTES : 0);
   const size_t r = head.find(" random=");
   const int random_plies = r == std::string::npos ? 0 : std::atoi(head.c_str() + r + 8);
   std::string header = std::string("# tilefish features v1 lexicon=") + app.lex.name + " source=" + basename_of(in) +
-                       " record=" + std::to_string(FEATURE_BYTES) + (after ? " view=after" : "") + "\n# premium ";
+                       " record=" + std::to_string(bytes) + (after ? " view=after" : "") + "\n# premium ";
   for (int s = 0; s < NSQ; ++s) {  // 0 none, 1 double letter, 2 triple letter, 3 double word, 4 triple word
     const int code = PREM.wm[s] == 3 ? 4 : PREM.wm[s] == 2 ? 3 : PREM.lm[s] == 3 ? 2 : PREM.lm[s] == 2 ? 1 : 0;
     header += char('0' + code);
@@ -317,7 +328,7 @@ int features_main(int argc, char** argv) {
     if (line.empty() || line[0] == '#') continue;
     if (after && std::atoi(line.c_str() + line.find('\t') + 1) < random_plies) continue;
     rec.clear();
-    if (!feature_record(app, line, rec, err, after ? &gen : nullptr) || rec.size() != (size_t)FEATURE_BYTES) {
+    if (!feature_record(app, line, rec, err, after ? &gen : nullptr) || rec.size() != (size_t)bytes) {
       std::fprintf(stderr, "selfplay features: %s line %lld: %s\n", in.c_str(), lineno, err.c_str());
       ok = false;
       break;
@@ -331,7 +342,7 @@ int features_main(int argc, char** argv) {
     if (f) std::remove(out.c_str());  // never leave a file that looks whole but is not
     return 1;
   }
-  std::fprintf(stderr, "selfplay features: %lld positions, %d bytes each\n", n, FEATURE_BYTES);
+  std::fprintf(stderr, "selfplay features: %lld positions, %d bytes each\n", n, bytes);
   return 0;
 }
 

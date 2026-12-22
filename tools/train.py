@@ -19,6 +19,8 @@ is a transformer encoder (6 layers, width 128, 8 heads by default) over one toke
 
 and judges a position before a move, as the player to move sees it, or with --view after right
 after one, as the player who made it sees it before drawing (`selfplay features ... after`).
+With --base static such a net starts from what the static evaluation says there (the score, the
+value of the tiles kept, the win model) and learns only what to add to it.
 
 From the summary token it predicts the final result for the side to move as win, draw or loss
 (cross-entropy) and the final spread in hundreds of points (squared error, weight 0.15).  The
@@ -82,8 +84,9 @@ TURNED = torch.arange(SQUARES).view(SIDE, SIDE).T.flatten()
 
 
 class Net(nn.Module):
-    def __init__(self, layers=6, width=128, heads=8, ff=4, tokens="squares"):
+    def __init__(self, layers=6, width=128, heads=8, ff=4, tokens="squares", base="none"):
         super().__init__()
+        self.base = base == "static"
         if tokens == "squares":
             self.squares = nn.Linear(ft.SQUARE_FEATURES, width)
         else:
@@ -100,6 +103,11 @@ class Net(nn.Module):
         self.norm = nn.LayerNorm(width)
         self.wdl = nn.Linear(width, 3)
         self.spread = nn.Linear(width, 1)
+        if self.base:  # before training the net says what the static evaluation says
+            for p in (self.wdl.weight, self.wdl.bias, self.spread.weight, self.spread.bias):
+                nn.init.zeros_(p)
+            with torch.no_grad():
+                self.wdl.bias[1] = -4.0  # draws are rare
         self.register_buffer("tile_scale", torch.tensor(TILE_SCALE))
         self.register_buffer("state_scale", torch.tensor(STATE_SCALE))
 
@@ -111,18 +119,24 @@ class Net(nn.Module):
         columns = torch.cat([turned[..., :33], turned[..., LINE_FEATURES:]], dim=-1)
         return torch.cat([grid[..., :LINE_FEATURES], columns], dim=1).flatten(2)
 
-    def forward(self, squares, tiles, state):
+    def forward(self, squares, tiles, state, base=None):
+        """Loss, draw and win logits and the final spread; `base` [n, 2]: the static evaluation's spread and log-odds."""
         n = squares.shape[0]
         board = self.squares(squares) if hasattr(self, "squares") else self.lines(self.line_inputs(squares))
         x = torch.cat([board, self.tiles(tiles / self.tile_scale),
                        self.state(state / self.state_scale)[:, None], self.summary.expand(n, -1, -1)], dim=1)
         h = self.norm(self.encoder(x + self.place))[:, -1]
-        return self.wdl(h), self.spread(h).squeeze(-1)
+        wdl, spread = self.wdl(h), self.spread(h).squeeze(-1)
+        if self.base:
+            wdl = wdl + base[:, 1:] * base.new_tensor([-0.5, 0.0, 0.5])
+            spread = spread + base[:, 0] / SPREAD_SCALE
+        return wdl, spread
 
 
 def net_args(config):
     """The net's shape from a run's settings (runs before 22 December 2026 all used squares)."""
-    return {**{k: config[k] for k in ("layers", "width", "heads", "ff")}, "tokens": config.get("tokens", "squares")}
+    return {**{k: config[k] for k in ("layers", "width", "heads", "ff")}, "tokens": config.get("tokens", "squares"),
+            "base": config.get("base", "none")}
 
 
 def _int16(raw, at):
@@ -154,17 +168,23 @@ def expand(raw, premium, turn=None):
     return squares, tiles, state.float(), raw[:, AT["result"]].long(), _int16(raw, AT["final_spread"]).float() / SPREAD_SCALE
 
 
+def static_base(raw):
+    """[n, 2] what the static evaluation says of records of the view after a move (None: of the other view)."""
+    at = ft.RECORD.itemsize
+    return raw[:, at:at + 8].contiguous().view(torch.float32) if raw.shape[1] > at else None
+
+
 def open_shard(path):
     """(meta, premium, records) like features.read, with the records memory-mapped."""
     with open(path, "rb") as f:
         head = f.read(65536)
     meta, premium, start = ft.parse_header(head, path)
-    size = os.path.getsize(path) - start
-    if size % ft.RECORD.itemsize:
+    size, kind = os.path.getsize(path) - start, ft.record_type(meta)
+    if size % kind.itemsize:
         raise ValueError(f"{path}: {size} bytes of records is not a whole number of records (cut short?)")
     if size == 0:
-        return meta, premium, np.zeros(0, ft.RECORD)
-    return meta, premium, np.memmap(path, dtype=ft.RECORD, mode="r", offset=start)
+        return meta, premium, np.zeros(0, kind)
+    return meta, premium, np.memmap(path, dtype=kind, mode="r", offset=start)
 
 
 def is_validation(shard, game, fraction):
@@ -237,7 +257,7 @@ class Shard:
 
     def reader(self):
         """A function that takes record numbers and gives (premium squares, those records as bytes, in that order)."""
-        size = ft.RECORD.itemsize
+        size = (ft.RECORD_AFTER if self.view == "after" else ft.RECORD).itemsize
         if not self.text:
             raw = self.recs.view(np.uint8).reshape(self.n, size)
 
@@ -303,10 +323,10 @@ def ahead(items):
         yield item
 
 
-def losses(net, inputs, amp=False):
+def losses(net, inputs, amp=False, base=None):
     squares, tiles, state, wdl, spread = inputs
     with torch.autocast(squares.device.type, torch.float16, enabled=amp):
-        logits, pred = net(squares, tiles, state)
+        logits, pred = net(squares, tiles, state, base)
     logits, pred = logits.float(), pred.float()
     ce = nn.functional.cross_entropy(logits, wdl)
     mse = nn.functional.mse_loss(pred, spread)
@@ -319,7 +339,7 @@ def evaluate(net, raw, premium, batch, amp=False, world=1):
     sums = torch.zeros(5, dtype=torch.float64, device=raw.device)
     with torch.no_grad():
         for part in raw.split(batch):
-            sums += torch.stack([v.double() for v in losses(net, expand(part, premium), amp)] + [sums.new_ones(())]) * len(part)
+            sums += torch.stack([v.double() for v in losses(net, expand(part, premium), amp, static_base(part))] + [sums.new_ones(())]) * len(part)
     if world > 1:
         dist.all_reduce(sums)
     net.train()
@@ -339,6 +359,7 @@ def parse(argv):
     a.add_argument("--selfplay", help="the selfplay program, which turns .tsv shards into inputs")
     a.add_argument("--words", help="the word list file it needs for that")
     a.add_argument("--view", choices=["move", "after"], default="move", help="judge positions before a move, or right after one")
+    a.add_argument("--base", choices=["none", "static"], default="none", help="static: learn what to add to the static evaluation")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
     a.add_argument("--layers", type=int, default=6)
     a.add_argument("--width", type=int, default=128)
@@ -364,6 +385,8 @@ def main(argv=None):
     started = time.time()
     args = parse(argv)
     rank, world, local = (int(os.environ.get(k, d)) for k, d in (("RANK", 0), ("WORLD_SIZE", 1), ("LOCAL_RANK", 0)))
+    if args.base != "none" and args.view != "after":
+        raise SystemExit("train: --base static needs --view after")
     if args.threads:
         torch.set_num_threads(args.threads)
     gpu = args.device == "cuda" or (args.device == "auto" and torch.cuda.is_available())
@@ -408,7 +431,7 @@ def main(argv=None):
 
     config = {k: getattr(args, k) for k in ("tokens", "layers", "width", "heads", "ff", "epochs", "batch", "piece", "lr",
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
-    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view)
+    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base)
     net = Net(**net_args(config)).to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)
@@ -473,7 +496,7 @@ def main(argv=None):
             raw, turn = to_device(piece_layout, raw, turn)
             for i in range(0, len(raw), share):
                 part = raw[i:i + share]
-                loss = losses(model, expand(part, premium, None if args.no_turn else turn[i:i + share]), amp)[0]
+                loss = losses(model, expand(part, premium, None if args.no_turn else turn[i:i + share]), amp, static_base(part))[0]
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)

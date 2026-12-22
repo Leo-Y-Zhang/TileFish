@@ -70,6 +70,16 @@ def test_quick_choices_are_set_against_the_best_static_move():
     assert rows["net, first look + 0.004 x equity"] == pytest.approx(0)  # 0.62, 0.63 and 0.61
 
 
+def test_first_looks_are_scored_on_positions_judged_before(tmp_path):
+    truth = {"i": 4, "bag": 30, "m": ["8D CAT", "8D ACT", "exch Q"], "st": [30.0, 35.0, 20.0], "t": [0.0, -0.01, 0.02], "q": {"1": 0}}
+    looks = {"i": 4, "bag": 30, "m": ["exch Q", "8D CAT", "8D ACT"], "a": [0.53, 0.50, 0.49], "q": {}}  # in another order
+    other = dict(truth, i=5)
+    got = nnstudy.judged([looks], [truth, other])
+    assert len(got) == 1 and got[0]["a"] == [0.50, 0.49, 0.53] and got[0]["t"] == truth["t"]
+    with pytest.raises(SystemExit, match="8D ACT"):
+        nnstudy.judged([dict(looks, m=["exch Q", "8D CAT", "8D TAC"])], [truth])
+
+
 def test_a_position_counted_twice_is_refused(tmp_path):
     f = tmp_path / "a.jsonl"
     f.write_text("\n".join(json.dumps(p) for p in study(1, n=2)) + "\n", encoding="utf-8")

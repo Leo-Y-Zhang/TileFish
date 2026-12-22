@@ -110,7 +110,7 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
     stop.prune_z = 1e9;
     SimResult copy = R;
     const auto once = [&](const Simulator::Leaf& l, int) {
-      const float s = net_opinion(app.nn, l, ws);
+      const float s = net_opinion(app.nn, l, app.leaves, app.wm, ws);
       first[(size_t)(asked++ % n)] += (1.0 - s) / stop.nn_deals;
       return s;
     };
@@ -131,7 +131,7 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
   SimResult copy = R;
   const auto judge = [&](const Simulator::Leaf& l, int) {
     const double t0 = now_s();
-    const float s = net_opinion(app.nn, l, ws);
+    const float s = net_opinion(app.nn, l, app.leaves, app.wm, ws);
     spent += now_s() - t0;
     gaps.push_back(l.side == 0 ? (double)s - l.win : (double)l.win - s);
     return s;
