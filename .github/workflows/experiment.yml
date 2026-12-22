@@ -3,12 +3,14 @@ name: experiment
 # of deal pairs under tools/referee.py; the summary job pools the raw logs with
 # tools/analyze.py.  Start it from the Actions tab or with
 #   gh workflow run experiment.yml -f a_spec=champion:plies=3 -f b_ref=v2.1 ...
-# Engine B can also be another project's engine, built at a pinned commit by this workflow:
-#   -f b_ref=macondo@47c8c952c477 -f b_spec="simming 2 15"   Macondo 1.0.8 (its modes: tools/macondo_zig_bot.py)
-#   -f b_ref=magpie@a855897a74b7 -f b_spec=full              MAGPIE of December 2026 (tools/magpie_bot_02.c)
-#   -f b_ref=quackle@1c767ee38227 -f b_spec=speedy           Quackle (tools/quackle_bot.cpp)
-#   -f b_ref=wolges@d4c31eff9b3a -f b_spec=deft              Wolges (tools/wolges_bot/main.rs)
-# and as they were in October 2026:
+# Engine B can also be another project's engine, built at a pinned commit by this workflow.  Each one's strongest
+# settings (b_spec) on one thread at 0.1, 0.3 and 1 s a move, as far as the trials of 22 December 2026 could tell:
+#   macondo@47c8c952c477  (1.0.8)         "simming 2 8 leaves=0" | "simming 2 15 leaves=0" | "simming 2 25"
+#   magpie@a855897a74b7   (21 December)   "full pegbag=2 cands=7 -patrollout false" | "sim -patrollout false" | "full"
+#   quackle@1c767ee38227                  "speedy" | "speedy" | "bogowin 45"
+#   wolges@d4c31eff9b3a   (18 December)   "plan field=15 plies=2 iters=1" | "plan field=30 plies=2 iters=16" | "plan field=60 plies=2 iters=250"
+# Their adapters in tools/ list the other modes: macondo_zig_bot.py, magpie_bot_02.c, quackle_bot.cpp, wolges_bot/main.rs.
+# And as two of them were in October 2026:
 #   -f b_ref=magpie@375ad953e20d -f b_spec=full           MAGPIE's PlayChooser (sim, peg, endgame)
 #   -f b_ref=macondo@14c080b57608 -f b_spec="simming 5"   Macondo with BestBot's settings
 #   -f b_ref=macondo@14c080b57608 -f b_spec="infer 5"     ... with its rack inference
