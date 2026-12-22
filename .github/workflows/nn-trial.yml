@@ -16,9 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Done: plain-1m, base-1m and base-250k (width 64, 200,000 or 50,000 games).
-          - { id: base-10m, games: 2000000, options: "--view after --base static --tokens lines --width 64 --heads 4" }
-          - { id: base-3m-128, games: 600000, options: "--view after --base static --tokens lines --width 128 --heads 8" }
+          # Done: plain-1m, base-1m, base-250k, base-10m (width 64) and base-3m-128 (docs/NEURAL.md, Results).
+          - { id: ahead-1m, games: 200000, options: "--deals 2 --ahead 0.9 --width 64 --heads 4" }
+          - { id: ahead-1m-only, games: 200000, options: "--deals 2 --ahead 1 --width 64 --heads 4" }
+          - { id: ahead-1m-8, games: 200000, options: "--deals 8 --ahead 0.9 --width 64 --heads 4" }
+          - { id: ahead-4m, games: 800000, options: "--deals 2 --ahead 0.9 --width 64 --heads 4" }
     env:
       GAMES: ${{ matrix.games }}
       OPTIONS: ${{ matrix.options }}
@@ -39,7 +41,7 @@ jobs:
         run: |
           grep -m1 'model name' /proc/cpuinfo
           /tmp/venv/bin/python tools/train.py --data train.tsv --val val.tsv --selfplay ./selfplay --words ENABLE.txt --out run \
-            $OPTIONS --batch 1024 --lr 1e-3 --epochs 1 --piece 262144 --seed 1 --max-hours 4.6
+            --view after --base static --tokens lines $OPTIONS --batch 1024 --lr 1e-3 --epochs 1 --piece 262144 --seed 1 --max-hours 4.6
       - name: First looks at positions judged before
         shell: bash
         run: |
