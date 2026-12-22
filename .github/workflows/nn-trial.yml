@@ -32,7 +32,7 @@ jobs:
           ./tilefish --lexicon ENABLE.txt "benchsim 0 1 3000" | tee /dev/stderr | grep -q "checksum 349.2837"
       - name: The engine against PyTorch
         if: always()
-        run: /tmp/venv/bin/python -m pytest -q -x tools/test_nn_engine.py -k "after or header or before_the_first_deal" 2>&1 | tail -25
+        run: /tmp/venv/bin/python -m pytest -q -x tools/test_nn_engine.py -k "after or header or before_the_first_deal or look_ahead" 2>&1 | tail -25
       - name: A small net from the trainer, through the exporter, into the engine
         if: always()
         run: |
