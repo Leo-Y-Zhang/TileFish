@@ -10,21 +10,23 @@ command line, and turns the referee's lines into SIU and the engine's answer bac
     siu_bot.py [options] -- COMMAND ARGUMENT...
 
     referee                              engine
-    position cgp <CGP>, go movetime N    position cgp <CGP> [-lm <last move>], go auto movetime M
+    position cgp <CGP>                   position cgp <CGP> [-lm <last move>], isready
+    go movetime N                        go auto movetime M
     bestmove 8G S(CAT)TER                bestmove 8G.S(CAT)TER
     bestmove exch ABC                    bestmove ex.ABC
 
 Time.  The limit N runs from the first line of a turn to the answer.  M is what is left of it
-when the engine gets the line, less --margin for the way back.  An engine still searching at N
-is told to stop, and its answer is marked "late".
+when the engine has the position, less --margin for the way back.  An engine still searching at
+N is told to stop, and its answer is marked "late".
 
 Inference.  When the referee sends the game so far ("history", its --b-history), the opponent's
 last move goes to the engine in the CGP's -lm field, where SIU engines look for it.  Without it
 the engine is told nothing about earlier moves.
 
 Fallback.  A search the engine refuses, or that ends without a move, is replaced by the
-engine's own best static move (go gen), and by a pass only if it has none.  Both are counted
-in the "info" line before the move, with what the engine said about its search.
+engine's own best static move (go gen), and by a pass only if it has none.  The "info" line
+before the move says so ("fallback"), also when the engine itself answers with a static move,
+as Crab does when it could not search, with what else the engine said about its search.
 """
 import argparse
 import json
@@ -39,20 +41,23 @@ import time
 EMPTY = "/".join(["15"] * 15)
 
 
-def own_cpu():
+def own_cpu(seconds=30):
     """Keeps this process, and so the engine, on one CPU that no other siu_bot has taken: an
     engine that starts helper threads then still gets one thread's worth of the machine."""
     import fcntl
-    for cpu in sorted(os.sched_getaffinity(0)):
-        lock = open(os.path.join(tempfile.gettempdir(), "siu_bot.cpu%d" % cpu), "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            lock.close()
-            continue
-        os.sched_setaffinity(0, {cpu})
-        return lock  # held for as long as this process lives
-    return None
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        for cpu in sorted(os.sched_getaffinity(0)):
+            lock = open(os.path.join(tempfile.gettempdir(), "siu_bot.cpu%d" % cpu), "w")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                lock.close()
+                continue
+            os.sched_setaffinity(0, {cpu})
+            return lock  # held for as long as this process lives
+        time.sleep(0.05)  # an engine just closed may still hold one
+    raise SystemExit("siu_bot: no CPU is free for --one-cpu")
 
 
 def last_move(history, cgp):
@@ -155,61 +160,69 @@ class Bot:
 
     def turn(self, start, cgp, history, ms):
         """The move in the referee's notation, and what the engine said about its search."""
-        e, info = self.e, {"engine": self.name}
+        info = {"engine": self.name}
         due = start + ms / 1000.0
         tiles = sum(ch.isalpha() for ch in cgp.split()[0])
         if tiles < self.tiles:
-            e.send("siunewgame")
+            self.e.send("siunewgame")
         self.tiles = tiles
         lm = last_move(history, cgp)
         info["last_move"] = lm[5:]
         for operand in [lm, ""] if lm else [""]:
-            left = max(1, int((due - time.monotonic()) * 1000 - self.a.margin))
-            e.send("position cgp " + cgp + operand, "go %s movetime %d" % (self.a.search, left))
-            move = self.answer(due, info)
-            if move:
-                return move, info
+            if self.position(cgp + operand, info):
+                left = max(1, int((due - time.monotonic()) * 1000 - self.a.margin))
+                move = self.search("%s movetime %d" % (self.a.search, left), due, info)
+                if move:
+                    return move, info
             info["refused"] = info.get("refused", 0) + 1
         info["fallback"] = "static"
-        if "gen" in self.modes:
-            e.send("position cgp " + cgp, "go gen top 1")
-            move = self.answer(time.monotonic() + 1, info)
+        if "gen" in self.modes and self.position(cgp, info):
+            move = self.search("gen top 1", time.monotonic() + 1, info)
             if move:
                 return move, info
         info["fallback"] = "pass"
         return "pass", info
 
-    def answer(self, due, info):
-        """Waits for the end of a search; None if the engine refused it or has no move."""
-        got, wrong = [], []
+    def position(self, cgp, info):
+        """Sets the position and waits until the engine has it; whether it took it.  Whatever
+        an earlier turn still had to say is read, and dropped, here."""
+        said = self.e.ask(["position cgp " + cgp, "isready"], "readyok", 60)
+        wrong = [line[18:] for line in said if line.startswith("info string error")]
+        if wrong:
+            info["errors"] = info.get("errors", []) + wrong
+        return not wrong
+
+    def search(self, go, due, info):
+        """The answer to one "go"; None if the engine refused it."""
+        ends, got = ("bestmove ", "info string error"), []
+        self.e.send("go " + go)
         while True:
-            for line in self.e.read(("bestmove ", "info string error"), due):
-                got.append(line)
-                if line.startswith("info string error"):
-                    wrong.append(line[18:])
-                    if not line.startswith("info string error bad-position"):
-                        break  # a "go" that is refused gets no bestmove
-            if got and got[-1].startswith("bestmove "):
+            got += self.e.read(ends, due)
+            if got and got[-1].startswith(ends):
                 break
-            if wrong and not wrong[-1].startswith("bad-position"):
-                break
-            if time.monotonic() >= due:  # past its time: whatever it has now
-                self.e.send("stop")
-                info["late"] = True
-                due = time.monotonic() + 3600  # the referee has its own watchdog
+            self.e.send("stop")  # past its time: whatever it has now
+            info["late"] = True
+            due = time.monotonic() + 3600  # the referee has its own watchdog
+        if not got[-1].startswith("bestmove "):  # refused, or failed on the way: then its answer still comes
+            got += self.e.ask(["isready"], "readyok", 60)
         # Of each kind of "info" line the last one, but not the lists of moves.
+        move = None
         for line in got:
             tok = line.split(" ", 2)
+            if tok[0] == "bestmove":
+                move = to_referee(line[9:])
             if tok[0] != "info" or len(tok) < 3 or tok[2].startswith(("move ", "leave ", "rank ")):
                 continue
             kind, rest = tok[1], tok[2]
             if kind == "string":
                 kind, _, rest = rest.partition(" ")
-            info[kind] = rest[:500]
-        if wrong:
-            info["errors"] = info.get("errors", []) + wrong
-            return None  # a refused position leaves the engine on another one
-        return to_referee(got[-1][9:])
+            if kind == "error":
+                info["errors"] = info.get("errors", []) + [rest]
+            else:
+                info[kind] = rest[:500]
+        if "static-fallback" in info.get("provenance", ""):  # Crab's name for a move nothing searched
+            info["fallback"] = "the engine's static move"
+        return move
 
 
 def main():
