@@ -21,11 +21,17 @@ jobs:
           # Done, all without `judge` and with the results of 20,000 held-out games instead (docs/NEURAL.md, Results):
           # plain-1m, base-250k, base-1m, base-10m, base-3m-128, steps-1m; ahead-1m, ahead-1m-only, ahead-1m-8, ahead-4m,
           # points-1m, points-1m-x4 and points-2m-128 (--deals 2 or 8, --ahead 0.9 or 1, --ahead-points 0.15 or 10).
-          - { id: judged-1m, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8" }
-          - { id: judged-1m-2-deals, games: 42000, judge: "candidates 4 deals 2", options: "--width 64 --heads 4 --deals 2" }
-          - { id: judged-1m-8-moves, games: 21000, judge: "candidates 8 deals 4", options: "--width 64 --heads 4 --deals 4" }
-          - { id: judged-4m, games: 168000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8" }
-          - { id: judged-2m-128, games: 84000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8" }
+          # Then with it: judged-1m (candidates 4 deals 8, --width 64 --heads 4 --batch 256 --lr 1e-3), judged-1m-2-deals
+          # (candidates 4 deals 2), judged-1m-8-moves (candidates 8 deals 4), judged-4m, judged-2m-128 (--width 128 --heads 8).
+          # Now what a large run should use, one change to judged-1m at a time.
+          - { id: again, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --seed 2" }
+          - { id: lr-2e-3, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --lr 2e-3" }
+          - { id: batch-128, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --batch 128" }
+          - { id: batch-512-lr-2e-3, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --batch 512 --lr 2e-3" }
+          - { id: 16-deals, games: 42000, judge: "candidates 4 deals 16", options: "--width 64 --heads 4 --deals 16" }
+          - { id: 4-layers, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --layers 4" }
+          - { id: width-128, games: 42000, judge: "candidates 4 deals 8", options: "--width 128 --heads 8 --deals 8" }
+          - { id: 2-passes, games: 42000, judge: "candidates 4 deals 8", options: "--width 64 --heads 4 --deals 8 --epochs 2" }
     env:
       GAMES: ${{ matrix.games }}
       JUDGE: ${{ matrix.judge }}

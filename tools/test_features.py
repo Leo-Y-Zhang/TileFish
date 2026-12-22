@@ -20,6 +20,7 @@ BIN = os.environ.get("SELFPLAY_BIN", os.path.join(ROOT, "selfplay"))
 LEX = os.path.join(ROOT, "ENABLE.txt")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import features as ft  # noqa: E402
+import judged_luck as jl  # noqa: E402
 
 # An independent copy of the tile distribution and the board (tilefish.cpp TILE_COUNT, LAYOUT).
 TILE_COUNT = [2, 9, 2, 2, 4, 12, 2, 3, 2, 9, 1, 1, 4, 2, 6, 8, 2, 1, 6, 4, 6, 4, 2, 2, 1, 2, 1]
@@ -308,3 +309,28 @@ def test_moves_judged_in_a_position_become_records_that_share_their_deals(tmp_pa
         (tmp_path / "bad.tsv").write_text("\n".join([text[0], "\t".join(line[:6] + [wrong + line[6][line[6].index("|"):]]), ""]), encoding="utf-8")
         assert run("features", LEX, tmp_path / "bad.tsv", tmp_path / "bad.feat", "after", check=False).returncode == 1
     assert not (tmp_path / "bad.feat").exists()
+
+
+def test_the_luck_of_a_look_ahead_is_told_from_what_moves_are_worth(tmp_path, capsys):
+    # Made-up positions: 8 moves truly 2 points apart (standard deviation), 12 points of luck a deal, and a static evaluation that sees nothing.
+    rng = np.random.default_rng(1)
+    true, luck = 0.5 + 0.02 * rng.standard_normal((20000, 8)), 0.12 * rng.standard_normal((20000, 8, 64))
+    looks = [(k, true + luck[:, :, :k].mean(2)) for k in (16, 1, 64, 4)]
+    for r, deals in zip(jl.study(looks, np.full((20000, 8), 0.5)), (1, 4, 16), strict=True):
+        noise = 0.12 ** 2 / deals
+        assert r["deals"] == deals and r["left"] == pytest.approx(noise / (noise + 0.02 ** 2), abs=0.006)
+        # The best of 8 by such a look: 1.4236 standard deviations up on what it sees, of which this share is real.
+        assert abs(r["gain"] - 100 * 0.02 ** 2 / (noise + 0.02 ** 2) ** 0.5 * 1.4236) < 4 * r["error"]
+    # Real shards: the deals of a shorter look are the first ones of a longer look.
+    shards = [tmp_path / f"d{d}.tsv" for d in (1, 2, 4)]
+    for d, path in zip((1, 2, 4), shards):
+        run(LEX, path, 60, 4245, "sample", 4, "candidates", 6, "deals", d)
+    run("features", LEX, shards[2], tmp_path / "d4.feat", "after")
+    jl.main([str(p) for p in shards] + ["--base", str(tmp_path / "d4.feat")])
+    assert "240 positions, 6 moves each" in capsys.readouterr().out
+    one, two, four = (jl.read(p)[2] for p in shards)
+    for later in (2 * two - one, 2 * four - two):  # the second deal alone, and the third and the fourth
+        assert later.min() > -1e-4 and later.max() < 1 + 1e-4
+    run(LEX, tmp_path / "other.tsv", 60, 4246, "sample", 4, "candidates", 6, "deals", 8)
+    with pytest.raises(SystemExit, match="the same moves"):
+        jl.main([str(shards[0]), str(tmp_path / "other.tsv")])
