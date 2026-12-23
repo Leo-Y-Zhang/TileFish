@@ -1645,6 +1645,17 @@ the new solver becomes the default if the intervals of `endgame-only-0.1s` and `
 lower ends of `endgame-only-1s` and `endgame-games-0.1s` are above 49.5%. Otherwise the old one stays. All four are
 reported whatever they show.
 
+### Added at 21:05 on 23 December 2026, before any game of it: `endgame-only-0.1s` again, with the time limit kept
+
+In the first three matches to end, two of the new solver's 40,000 games had a move far over its time, 0.87 and 0.64 s on a limit of
+0.1 s. In both the side to move held both blanks and had tens of thousands of plays, and the estimate of each one went through
+them all. The solver now finds plays in such a list by their tiles, which gives the same ones, and reads the clock after so much
+work instead of after so many steps. On 338 endgames with both blanks from those games it was at most 14 ms late, before up to 1,050 ms.
+
+Without a clock both choose the same moves, so the matches above stand for it. As one more check the first is played again: A is the engine
+at the commit that adds this text, B `9c1702e`, 8,000 pairs from an empty bag at 0.1 s, seed 9831. **Rule, fixed now:** the
+interval lies entirely above 50%, and no move of A takes more than 0.2 s. If not, the solver does not become the default yet.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
