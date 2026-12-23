@@ -12,6 +12,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,20 +49,24 @@ func main() {
 	must(err)
 	players := []*pb.PlayerInfo{{Nickname: "one", RealName: "one"}, {Nickname: "two", RealName: "two"}}
 	turns, illegal, errors, points, late := 0, 0, 0, 0, 0
-	kinds, modes := map[string]int{}, map[string]int{}
+	kinds, over := map[string]int{}, map[string][]float64{} // over: milliseconds past the limit, by the phase the engine named
 	limit := time.Duration(ms) * time.Millisecond
-	var longest time.Duration
 	for n := 0; n < games; n++ {
 		g, err := game.NewGame(rules, players)
 		must(err)
 		g.StartGame()
+		if n == 0 { // the word list, ahead of time: no part of a turn
+			start := time.Now()
+			_, err := e.SetPosition(g.ToCGP(true))
+			must(err)
+			fmt.Println("word list loaded in", time.Since(start).Round(time.Millisecond))
+		}
 		for g.Playing() == pb.PlayState_PLAYING {
 			turns++
 			cgp := g.ToCGP(true)
 			start := time.Now()
 			best, lines, err := e.Search(cgp, fmt.Sprintf("auto movetime %d", ms), limit)
 			took := time.Since(start)
-			longest = max(longest, took)
 			if took > limit+100*time.Millisecond {
 				late++
 				fmt.Println("LATE:", took.Round(time.Millisecond), best, "|", cgp)
@@ -80,7 +85,7 @@ func main() {
 			}
 			for _, l := range lines {
 				if mode, ok := strings.CutPrefix(l, "info string mode "); ok {
-					modes[mode]++
+					over[mode] = append(over[mode], float64(took-limit)/1e6)
 				}
 			}
 			switch {
@@ -105,9 +110,14 @@ func main() {
 		points += g.PointsFor(0) + g.PointsFor(1)
 	}
 	must(e.Close())
-	fmt.Printf("%d games, %d turns, %d illegal moves, %d errors, %d late, longest %v; %v; %v; %.1f points a game each\n",
-		games, turns, illegal, errors, late, longest.Round(time.Millisecond), kinds, modes, float64(points)/float64(2*games))
-	if illegal+errors > 0 {
+	fmt.Printf("%d games, %d turns, %d illegal moves, %d errors, %d late; %v; %.1f points a game each\n",
+		games, turns, illegal, errors, late, kinds, float64(points)/float64(2*games))
+	for mode, v := range over {
+		slices.Sort(v)
+		fmt.Printf("%s: %d turns of at most %d ms; past the limit by: median %.1f, 99 %% %.1f, most %.1f ms\n",
+			mode, len(v), ms, v[len(v)/2], v[len(v)*99/100], v[len(v)-1])
+	}
+	if illegal+errors+late > 0 {
 		os.Exit(1)
 	}
 }

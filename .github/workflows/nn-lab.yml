@@ -6,9 +6,26 @@ on:
       run: { description: "shell commands", default: "sh tools/lab/profile.sh" }
       jobs: { description: "jobs, each with its number in $JOB", default: "1" }
       lex: { description: "word list: ENABLE, CSW24 or NWL23", default: "CSW24" }
+      windows: { description: "commands for a Windows machine after the build there; nothing: none", default: "" }
 permissions:
   contents: read
 jobs:
+  windows:
+    if: inputs.windows != ''
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUN: ${{ inputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - name: Build
+        run: cl /nologo /O2 /std:c++17 /EHsc /W3 /Fe:tilefish.exe tilefish.cpp
+      - name: Run
+        shell: bash
+        run: |
+          python -m pip install --quiet pytest
+          bash -euo pipefail -c "$RUN"
   plan:
     runs-on: ubuntu-latest
     outputs:

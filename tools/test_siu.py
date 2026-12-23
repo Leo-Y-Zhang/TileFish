@@ -96,6 +96,21 @@ def test_options(e):
         assert e.ask("setoption name " + bad)[0].startswith("info string error bad-option"), bad
 
 
+def test_isready_waits_for_the_word_list(e):
+    """The first search is not late for it, and a list that is not there is told at once."""
+    assert e.ask("setoption name Lexicon value NOSUCH") == ["info string error data-not-found lexicon NOSUCH"]
+    assert e.ask() == []
+    times = [time.monotonic()]
+    assert e.ask("setoption name Lexicon value enable") == []  # values may be written in either case
+    times.append(time.monotonic())
+    assert e.ask("position cgp " + OPENING) == []
+    times.append(time.monotonic())
+    assert times[2] - times[1] < (times[1] - times[0]) / 3, times
+    best = e.go("gen")[-1]
+    assert e.ask("setoption name Lexicon value NOSUCH") == []  # a position is set, and keeps its list
+    assert e.go("gen")[-1] == best
+
+
 def test_wrong_commands(e):
     assert e.ask("stop") == []
     assert e.ask("joho 1") == ["info string error unknown-command joho"]

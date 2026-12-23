@@ -7,6 +7,8 @@ m() {  # name, sed expression, tests
   echo "$1: $(TILEFISH=./tilefish-m timeout 400 /tmp/v/bin/python -m pytest -q tools/test_siu.py -k "$3" 2>&1 | tail -1)"
 }
 m "stop is not obeyed" 's/if (busy_) g_stopped = steady_s();/;/' "stop"
+m "isready loads nothing" 's/if (preload_ \&\& /if (false \&\& /' "word_list"
+m "lower case word lists" 's/{code, to_upper(code)}/{code}/' "word_list"
 m "busy is not said" 's/} else if (busy_) {/} else if (false) {/' "busy"
 m "through tiles unmarked" 's/(m.tiles\[i++\] != 0) == through/false/' "wrong"
 m "a refused position is kept" 's/^    ready_ = false;/    ;/' "wrong"

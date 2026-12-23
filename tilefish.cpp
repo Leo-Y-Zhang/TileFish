@@ -10618,7 +10618,7 @@ extern "C" const char* tf_run(const char* commands) {
 namespace tf {
 
 // =====================================================================================
-// §20  SIU: the open protocol between crossword-game programs and engines
+// §22  SIU: the open protocol between crossword-game programs and engines
 // =====================================================================================
 //
 //  github.com/woogles-io/open-protocols, siu/siu.md, draft 0.3; docs/SIU.md says how to use it.
@@ -10642,6 +10642,11 @@ class Siu {
       if (word == "stop") {
         if (busy_) g_stopped = steady_s();
       } else if (word == "isready") {
+        if (preload_ && !busy_ && !ready_) {  // the word list an option named; a position names its own
+          halt();
+          need_lexicon(lexicon_);
+          preload_ = false;
+        }
         say("readyok");
       } else if (busy_) {
         error("busy");
@@ -10763,6 +10768,7 @@ class Siu {
       if (n != 40 << (hash_bits_ - 20)) say("info string EndgameHash is " + std::to_string(40 << (hash_bits_ - 20)) + " MB");
     } else if (name == "lexicon" && !value.empty()) {
       lexicon_ = value;
+      preload_ = true;
     } else if (name == "datapath") {
       data_path_ = value;
       loaded_.clear();
@@ -10790,7 +10796,8 @@ class Siu {
     dirs.insert(dirs.end(), app_.data_dirs.begin(), app_.data_dirs.end());
     for (const std::string& d : dirs)
       for (const char* sub : {"", "lexica/gaddag/", "gaddag/", "lexica/"})
-        for (const char* ext : {".kwg", ".txt"}) files.push_back(d + sub + code + ext);
+        for (const char* ext : {".kwg", ".txt"})
+          for (const std::string& name : {code, to_upper(code)}) files.push_back(d + sub + name + ext);
     for (const std::string& f : files) {
       if (!std::ifstream(f)) continue;
       const App plain;
@@ -10799,6 +10806,7 @@ class Siu {
       app_.leaves_src = app_.win_src = "built-in";
       loaded_.clear();
       if (!app_.load_lexicon(f, true)) continue;
+      app_.eng();  // its tables too, before a search has a limit to keep
       loaded_ = code;
       return true;
     }
@@ -11136,6 +11144,7 @@ class Siu {
   std::thread thread_;
   std::atomic<bool> busy_{false};
   int hash_bits_ = 20;
+  bool preload_ = false;  // `isready` loads lexicon_
   bool ready_ = false;
   Position P_;
   Rack known_;  // tiles the opponent is known to hold
