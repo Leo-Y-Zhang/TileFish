@@ -11,11 +11,13 @@ mkdir -p "$OUT/data"
 # a search thread per core (pthreads on SharedArrayBuffer), used where the page is
 # cross-origin isolated (web/coi-sw.js).  Both use WebAssembly's own exceptions (smaller
 # and faster than the JavaScript-based ones) and an 8 MB stack as on Linux, for every
-# thread (the move generator keeps large tables on it).
+# thread (the move generator keeps large tables on it).  The second also uses WebAssembly's
+# vector instructions (Chrome 91, Firefox 89, Safari 16.4), which make its simulation 1.3
+# times as fast; a browser without them is given the first (web/worker.js).
 EM="-O3 -std=c++17 -fwasm-exceptions tilefish.cpp -sMODULARIZE=1 -sENVIRONMENT=worker,node -sALLOW_MEMORY_GROWTH=1
   -sSTACK_SIZE=8MB -sEXPORTED_FUNCTIONS=_tf_run -sEXPORTED_RUNTIME_METHODS=ccall,FS --no-entry"
 em++ $EM -sEXPORT_NAME=Tilefish -sMAXIMUM_MEMORY=2GB -o "$OUT/tilefish.js"
-em++ $EM -pthread -sEXPORT_NAME=TilefishMT -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=1GB \
+em++ $EM -msimd128 -msse2 -pthread -sEXPORT_NAME=TilefishMT -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=1GB \
   -sDEFAULT_PTHREAD_STACK_SIZE=8MB -o "$OUT/tilefish-mt.js" \
   -sPTHREAD_POOL_SIZE='Math.min(8,(typeof navigator!="undefined"&&navigator.hardwareConcurrency)||2)+1'
 # (the engine never starts more search threads at once than worker.js gives it, one per

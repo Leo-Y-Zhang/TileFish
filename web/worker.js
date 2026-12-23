@@ -18,9 +18,13 @@ if ((self.name || "").startsWith("em-pthread")) {
 } else {
   // The engine thinks on several cores where the page is cross-origin isolated (coi-sw.js
   // adds the headers) and SharedArrayBuffer exists: tilefish-mt.js, one search thread per
-  // core up to 8.  Otherwise, or if that build fails to start, the one-core tilefish.js.
+  // core up to 8.  It is built with WebAssembly's vector instructions, so a browser that does
+  // not take the smallest module with one of them is not asked to start it.  Otherwise, or if
+  // that build fails to start, the one-core tilefish.js.
   const CORES = Math.max(1, Math.min(8, (self.navigator && navigator.hardwareConcurrency) || 1));
-  const MT = self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function" && CORES > 1;
+  const VECTORS = typeof WebAssembly === "object" && WebAssembly.validate(new Uint8Array(
+    [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+  const MT = self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function" && CORES > 1 && VECTORS;
   let threads = 1;
   function boot(mt) {
     importScripts((mt ? "tilefish-mt.js" : "tilefish.js") + CODE);

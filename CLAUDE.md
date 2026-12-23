@@ -49,8 +49,9 @@ Read `docs/HANDOVER.md` before engine or experiment work.
   `web/worker.js` falls back to the first wherever it cannot. The page shortens timed
   searches on several cores (`speed()` in `app.js`), so levels, hints and reviews answer
   sooner while still searching more than one core did.
-- Speed work must keep the checksum: profile-guided builds and WebAssembly SIMD were
-  measured and gave nothing; WebAssembly exceptions (`-fwasm-exceptions`) and threads did.
+- Speed work must keep the checksum. Profile-guided builds gave nothing; WebAssembly exceptions
+  (`-fwasm-exceptions`) and threads did, and since December 2026 vector instructions too (1.3 times
+  as fast in the multi-core build). Time two versions with `tools/lab/variants.sh`, in turn on one machine.
 
 ## Engine rules (from the experiments)
 - The default search changes only through a registered experiment in

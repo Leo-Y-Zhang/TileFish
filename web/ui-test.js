@@ -241,6 +241,39 @@ async function untrustedInput(browser, base) {
   return failed;
 }
 
+// A browser without WebAssembly's vector instructions (older than Chrome 91, Firefox 89 or Safari 16.4) is given the
+// one-core engine at once, without a failed start or an error, and works.
+async function oldBrowser(server, base) {
+  const old = { args: ["--js-flags=--no-enable-sse4-1"] };
+  let browser;
+  try { browser = await chromium.launch(old); } catch (e) { browser = await chromium.launch({ ...old, channel: "chrome" }); }
+  const asked = [], note = (req) => asked.push(req.url), before = errors.length;
+  server.on("request", note);
+  try {
+    const page = await browser.newPage();
+    watch(page, "old browser");
+    await page.goto(base);
+    await waitFor(page, "old browser service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+    const vectors = await page.evaluate((m) => WebAssembly.validate(new Uint8Array(m)),
+      [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
+    if (vectors && !process.env.CI) {  // the switch is for Intel and AMD processors
+      console.log("  skipped: this machine's browser has no switch for vector instructions");
+      return;
+    }
+    check(!vectors, "an old browser's lack of vector instructions is really tested");
+    await page.click('#start [data-v="analysis"]');
+    await page.fill("#cgp-in", "15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0 lex ENABLE;");
+    await page.click("#btn-start");
+    await waitFor(page, "old browser analysis", () => page.waitForFunction(() => G && G.mode === "analysis" && S && !busy && S.board[7].includes("CAT"), null, { timeout: 60000 }));
+    const engines = asked.filter((u) => u.includes("tilefish"));
+    check(engines.some((u) => u.includes("/tilefish.wasm")) && !engines.some((u) => u.includes("tilefish-mt")) && errors.length === before,
+      "an old browser gets the one-core engine at once, without an error, and opens a position");
+  } finally {
+    server.off("request", note);
+    await browser.close();
+  }
+}
+
 (async () => {
   const server = await serve();
   const base = "http://localhost:" + server.address().port + "/";
@@ -253,6 +286,8 @@ async function untrustedInput(browser, base) {
     const failed = await untrustedInput(browser, base);
     check(failed.length === 0, "untrusted input runs no script, forges no engine answer, breaks no start-up and is refused when far too long" +
       (failed.length ? ":\n    " + failed.join("\n    ") : ""));
+
+    await oldBrowser(server, base);
 
     // The page makes itself cross-origin isolated on the first visit (one reload).
     await p.goto(base + "?seed=2026");
