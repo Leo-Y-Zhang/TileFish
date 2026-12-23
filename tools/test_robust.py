@@ -91,42 +91,45 @@ def kwg(small, tmp_path_factory):
     return list(struct.unpack("<%dI" % (len(data) // 4), data))
 
 
-def load(tmp_path, arcs, *lines):
+def load(small, tmp_path, arcs):
     f = write(tmp_path / "bad.kwg", struct.pack("<%dI" % len(arcs), *arcs))
-    return ask(f, *(lines or ("cgp %s AEINRS?/ 0/0 0" % EMPTY, "go movetime 50")))
+    out = ask(small, "lexicon " + f, "cgp %s AEINRS?/ 0/0 0" % EMPTY, "go movetime 50")
+    print(out)
+    return out
 
 
-def test_kwg_itself_loads(kwg, tmp_path):
-    assert "bestmove 8" in load(tmp_path, kwg)
+def test_kwg_itself_loads(small, kwg, tmp_path):
+    out = load(small, tmp_path, kwg)
+    assert "lexicon bad: " in out and "bestmove 8" in out
 
 
-def test_kwg_whose_last_list_has_no_end(kwg, tmp_path):
-    assert "error: " in load(tmp_path, kwg[:-1] + [kwg[-1] & ~END])
+def test_kwg_whose_last_list_has_no_end(small, kwg, tmp_path):
+    assert "error: " in load(small, tmp_path, kwg[:-1] + [kwg[-1] & ~END])
 
 
-def test_kwg_that_runs_in_a_circle(kwg, tmp_path):
+def test_kwg_that_runs_in_a_circle(small, kwg, tmp_path):
     root = kwg[0] & (END - 1)
     arcs = kwg[:]
     arcs[root] = arcs[root] & ~(END - 1) | root
-    assert "error: " in load(tmp_path, arcs)
+    assert "error: " in load(small, tmp_path, arcs)
 
 
-def test_kwg_of_too_many_words(tmp_path):
+def test_kwg_of_too_many_words(small, tmp_path):
     # 14 lists of 26 letters, each leading to the next: 26^14 words in 1.5 kB.
     arcs = [2, 2]
     for k in range(14):
         nxt = len(arcs) + 26 if k < 13 else 0
         arcs += [(L << 24) | ACCEPT | (END if L == 26 else 0) | nxt for L in range(1, 27)]
-    assert "error: " in load(tmp_path, arcs)
+    assert "error: " in load(small, tmp_path, arcs)
 
 
-def test_kwg_with_a_changed_letter_gives_no_plays_that_are_not_words(kwg, tmp_path):
+def test_kwg_with_a_changed_letter_gives_no_plays_that_are_not_words(small, kwg, tmp_path):
     # One arc of the GADDAG's first list goes elsewhere: the plays then were not words.
     first = kwg[1] & (END - 1)
     arcs = kwg[:]
     arcs[first], arcs[first + 1] = (arcs[first] & ~(END - 1) | arcs[first + 1] & (END - 1),
                                     arcs[first + 1] & ~(END - 1) | arcs[first] & (END - 1))
-    assert "do not hold the same words" in load(tmp_path, arcs)
+    assert "do not hold the same words" in load(small, tmp_path, arcs)
 
 
 # --- leave values and win models ------------------------------------------------------------

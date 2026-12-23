@@ -60,15 +60,18 @@ echo "$TARGETS" | tr ' ' '\n' | xargs -P 4 -I{} bash -c 'one {}'
 
 # What broke, one line for each input: the report and where it happened.
 bad=0
-for f in out/broken/*/*; do
-  [ -f "$f" ] || continue
-  bad=$((bad + 1))
-  [ "$bad" -le 60 ] || continue
-  t=$(basename "$(dirname "$f")")
-  why=$("$B/fuzz_$t" -timeout=60 -rss_limit_mb=3500 -malloc_limit_mb=2000 "$f" 2>&1 | tee "$B/last.log" |
-    grep -m1 -E 'runtime error|ROBUSTNESS|ERROR: ' | cut -c1-260 || true)
-  at=$(grep -oE 'in tf::[^ (]+|tilefish.cpp:[0-9]+' "$B/last.log" | grep -m3 'tilefish.cpp:' | tr '\n' ' ' || true)
-  echo "BROKEN $f | $why | $at"
+for t in $TARGETS; do
+  here=0
+  for f in out/broken/"$t"/*; do
+    [ -f "$f" ] || continue
+    bad=$((bad + 1))
+    here=$((here + 1))
+    [ "$here" -le 15 ] || continue
+    timeout 60 "$B/fuzz_$t" -timeout=20 -rss_limit_mb=3500 -malloc_limit_mb=2000 "$f" > "$B/last.log" 2>&1 || true
+    why=$(grep -m1 -E 'runtime error|ROBUSTNESS|ERROR: ' "$B/last.log" | cut -c1-260 || true)
+    at=$(grep -oE 'tilefish.cpp:[0-9]+' "$B/last.log" | uniq | head -4 | tr '\n' ' ' || true)
+    echo "BROKEN $f | $why | $at"
+  done
 done
 echo "$bad inputs broke something"
 [ "$bad" = 0 ]
