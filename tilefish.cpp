@@ -2938,11 +2938,13 @@ class MoveGen {
     u8 k = 0;               // squares to fill
     u8 wmul = 1;            // word multiplier
     u8 through = 0;         // 0: nothing is played through, 1..26: this one letter, 32: several
+    u16 number = 0;         // on its line, for order_of
     u8 pos[RACK_SIZE] = {};      // the squares to fill: the anchor, then leftwards, then rightwards
     u8 eff[RACK_SIZE + 1] = {};  // what the points of a tile there are multiplied by, highest first
   };
   struct Line {
-    int first = 0, n = 0;  // its spans, in the order the search takes them in
+    int first = 0, n = 0;  // its spans
+    int uses = 0;          // how often they were listed
     u16 tight = 0;         // squares where some letters fit and others do not, as bits
     u8 dir = 0, at = 0;
     u8 t[32] = {};         // letters on the line (0: an empty square, or none)
@@ -3010,7 +3012,7 @@ class MoveGen {
       if (lt_[a]) continue;
       const bool anchor = opening ? a == 7 : lxs_[a] >= 0 || (a > 0 && lt_[a - 1]) || (a < N - 1 && lt_[a + 1]);
       if (!anchor) continue;
-      if (lx_[a]) add_spans(a, last, Q.tight);
+      if (lx_[a]) add_spans(a, last, Q.tight, Q.first);
       last = a;
     }
     Q.n = (int)spans_.size() - Q.first;
@@ -3018,7 +3020,7 @@ class MoveGen {
     known_.resize(lines_.size() * TABS);
   }
   // The spans of anchor a of the loaded line: to each start, leftwards, all ends, rightwards.
-  void add_spans(int a, int last, u32 tight) {
+  void add_spans(int a, int last, u32 tight, int first) {
     struct Part {  // what the squares taken in so far come to
       int k = 0, w = 1;             // squares to fill and the product of their word multipliers
       int lms = 0, lws = 0;         // sums of their letter multipliers, and of Line::lw
@@ -3075,6 +3077,7 @@ class MoveGen {
             S.k = (u8)P.k;
             S.wmul = (u8)P.w;
             S.through = (u8)(P.tiles > 1 ? 32 : P.letter);
+            S.number = (u16)((int)spans_.size() - first);
             std::memcpy(S.pos, pos, sizeof S.pos);  // (those past k mean nothing)
             for (int j = 0; j < P.k; ++j) S.eff[j] = (u8)P.e[j];
             spans_.push_back(S);
@@ -3089,6 +3092,59 @@ class MoveGen {
       if (lt_[lo - 1]) play_through(left, --lo);
       else if (lo - 1 == last || left.k == RACK_SIZE || !lx_[lo - 1]) break;
       else fill_square(left, --lo);
+    }
+  }
+
+  // On two spans of three that hold several tiles no word fits, whatever the rack.  A line that keeps coming back loses
+  // those (a new one does not: finding them takes as long as a move).
+#ifndef HOT_USES
+#define HOT_USES 128
+#endif
+  static constexpr int HOT = HOT_USES;
+  void prune_line(int q) {
+    const int from = lines_[q].first, end = from + lines_[q].n, first = (int)spans_.size();
+    for (int i = from; i < end; ++i) {
+      const Span S = spans_[i];
+      if (S.through < 32 || word_fits(lines_[q], S)) spans_.push_back(S);
+    }
+    lines_[q].first = first;  // plays found before go on pointing at the old ones
+    lines_[q].n = (int)spans_.size() - first;
+  }
+  bool word_fits(const Line& Q, const Span& S) const {
+    // From the longest run of its tiles: leftwards to the span's first square, then on to its last.
+    int from = S.lo, most = 0;
+    for (int p = S.lo; p <= S.hi; ++p) {
+      int n = 0;
+      while (p <= S.hi && Q.t[p]) ++n, ++p;
+      if (n > most) {
+        most = n;
+        from = p - 1;
+      }
+    }
+    int steps = 3000;
+    return fits_from(Q, S, lex_->gaddag_root, from, from, steps);
+  }
+  bool fits_from(const Line& Q, const Span& S, u32 list, int at, int from, int& steps) const {
+    if (!list) return false;
+    const u32 letters = Q.t[at] ? 1u << Q.t[at] : Q.x[at];
+    for (u32 i = list;; ++i) {
+      const u32 v = lex_->nodes[i];
+      const int L = Lexicon::label(v);
+      if (L != SEP && (letters >> L) & 1u) {
+        if (--steps < 0) return true;  // it takes too long to be sure
+        u32 next = Lexicon::child(v);
+        if (at > S.lo && at <= from) {
+          if (fits_from(Q, S, next, at - 1, from, steps)) return true;
+        } else if (at == S.hi || (at == S.lo && from == S.hi)) {
+          if (Lexicon::accepts(v)) return true;
+        } else if (at > from) {
+          if (fits_from(Q, S, next, at + 1, from, steps)) return true;
+        } else if (next && Lexicon::label(lex_->nodes[next]) == SEP) {  // the start: on behind the run
+          next = Lexicon::child(lex_->nodes[next]);
+          if (fits_from(Q, S, next, from + 1, from, steps)) return true;
+        }
+      }
+      if (Lexicon::is_end(v)) return false;
     }
   }
 
@@ -3365,7 +3421,7 @@ class MoveGen {
   // row, in the last line, the last span of it, with the first choice of tiles.
   u64 order_of(float bound, int line, int span, int choice) const {
     const Line& Q = lines_[line];
-    return (u64)bucket_of(bound) << 28 | (u64)(Q.dir * N + Q.at) << 20 | (u64)(span - Q.first) << 8 | (u64)(255 - choice);
+    return (u64)bucket_of(bound) << 28 | (u64)(Q.dir * N + Q.at) << 20 | (u64)spans_[span].number << 8 | (u64)(255 - choice);
   }
 
   // Sum of the products of eight points and eight multipliers.
@@ -3690,6 +3746,7 @@ class MoveGen {
       const int q = lines[i];
       const Known& K = known_[(size_t)(q * TABS + tab)];
       if (K.rack == T.stamp && (K.most < found_.equity || (K.most == found_.equity && (found_.line < 0 || K.by == found_.number)))) continue;
+      if (++lines_[q].uses == HOT) prune_line(q);
       n = list_spans(T, q, n, top, high[listed]);
       lines[listed++] = q;
     }
