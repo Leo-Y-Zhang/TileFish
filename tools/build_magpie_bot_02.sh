@@ -39,7 +39,7 @@ for l in $(printf '%s\n' CSW24 "$LEX" | sort -u); do
 done
 
 patch -p1 < "$HERE/magpie_bot_02.patch"
-cp "$HERE/magpie_bot_02.c" cmd/magpie.c
+cp "${BOT:-$HERE/magpie_bot_02.c}" cmd/magpie.c # BOT: another program in its place (tools/race)
 make release > build.log 2>&1 || { tail -40 build.log; exit 1; }
 ls -d obj/pgo_use-* > /dev/null # without clang `make release` quietly builds without the profile
 mv bin/magpie bin/magpie_bot
