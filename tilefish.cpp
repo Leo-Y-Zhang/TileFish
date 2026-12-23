@@ -10053,16 +10053,17 @@ inline void App::cmd_selftest(bool quick) {
     check(looked >= 16 && same == looked && most > 1e-3, fmt("a look ahead is the simulation on the same deals (%d of %d)", same, looked));
   }
   // 7e. The net's look at every candidate before the first deal (nnprior): with a prior that is never doubted the
-  //     choice is the net's own, and with one that counts for nothing the search is what it was.
+  //     choice is the net's own, and with one that counts for nothing the search is what it was (deals shared out
+  //     evenly: by halves some rounds end level, and then any prior decides who goes on).
   {
     Rng rr(31);
     NeuralNet net;
     std::string err;
     EngineConfig sure, unsure, plain, two;
     bool ok = net.parse(small_net(rr), err);
-    ok &= EngineConfig::parse("champion:nnprior=4,nnptau=0.001,iters=40,time=600,cands=12,inf=0", sure, err);
-    ok &= EngineConfig::parse("champion:nnprior=4,nnptau=100,iters=40,time=600,cands=12,inf=0", unsure, err);
-    ok &= EngineConfig::parse("champion:tau=100,iters=40,time=600,cands=12,inf=0", plain, err);
+    ok &= EngineConfig::parse("champion:halve=0,nnprior=4,nnptau=0.001,iters=40,time=600,cands=12,inf=0", sure, err);
+    ok &= EngineConfig::parse("champion:halve=0,nnprior=4,nnptau=100,iters=40,time=600,cands=12,inf=0", unsure, err);
+    ok &= EngineConfig::parse("champion:halve=0,tau=100,iters=40,time=600,cands=12,inf=0", plain, err);
     ok &= EngineConfig::parse("champion:nnprior=0.5,time=0.000001,cands=12,inf=0", two, err);
     ok &= sure.sim.nn_prior == 4 && sure.sim.nn_prior_tau == 0.001 && sure.asks_net() && !plain.asks_net();
     Engine engine(&lex, &leaves, &wm);
