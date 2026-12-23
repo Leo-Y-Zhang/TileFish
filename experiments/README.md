@@ -1408,6 +1408,55 @@ batch of a timed search is planned to take more than half of the time left.
 
 The fourth run, `halves-1s-for-3s` (rule 2), is still being played; its result follows here whatever it is.
 
+## 16. Against the current versions of four other engines at 0.1, 0.3 and 1 second a move (registered 23 December 2026, before any game)
+
+**Question.** Is Tilefish, with the short search that section 15 made its default, stronger than the
+other engines people can get, when both have a second or less for a move? The matches of October
+(sections 3 to 12) say nothing about it: they were played at 5 to 60 s a move, and since then
+MAGPIE has repaired two mistakes in searches cut short by the clock and Macondo 1.0 has a new engine
+that is more than twice as fast.
+
+**The engines**, each built from its own source at a pinned commit by `experiment.yml`, on one thread in
+every phase of the game, with the settings that the trials of 22 December found strongest at that time a move
+(or, where they could not tell, the likeliest by their trend):
+
+| Engine | Commit | 0.1 s | 0.3 s | 1 s |
+|---|---|---|---|---|
+| Macondo 1.0.8 | `47c8c952c477` | `simming 2 8 leaves=0` | `simming 2 15 leaves=0` | `simming 2 25` |
+| MAGPIE, 22 December | `a855897a74b7` | `full pegbag=2 cands=7 -patrollout false` | `sim -patrollout false` | `full` |
+| Quackle, 18 December | `1c767ee38227` | `speedy` | `speedy` | `bogowin 45` |
+| Wolges, 18 December | `d4c31eff9b3a` | `plan field=15 plies=2 iters=1` | `plan field=30 plies=2 iters=16` | `plan field=60 plies=2 iters=250` |
+
+Tilefish is `9bca82d` with `champion`, its default. How sure the rivals' settings are: MAGPIE's were compared with
+others at all three times; Macondo's at 0.1 and 0.3 s, at 1 s they follow the trend; Quackle's at 0.3 s, at 1 s
+`bogowin 45` was only ahead of `speedy` within the error; Wolges' at 0.1 s only, at 0.3 and 1 s they are guesses.
+
+**Setup.** CSW24, one thread each, no game history sent to either (so no inference from the opponent's plays). Macondo, MAGPIE
+and Quackle play with the leave values their own projects ship today, Tilefish and Wolges with those MAGPIE shipped in October,
+which every registered match of Tilefish has used. **2,000 deal pairs a match, twelve matches:** seeds 9805 to 9808
+at 0.1 s, 9809 to 9812 at 0.3 s and 9813 to 9816 at 1 s, in the order of the table. With the
+pair-score SD of about 0.3 seen before, a match gives a 95% interval of about ±1.3 points of score. No interim
+looks; every match is played to full size and reported whatever the outcome. The trials so far (seeds
+4000 to 4999, 10 pairs a setting, 100 for a few) only checked that the adapters work; they say nothing about strength.
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs,
+`tools/analyze.py`):
+
+1. Tilefish is called stronger than an engine at a time a move only if the whole interval lies above 50%, weaker
+   only if it lies below, and otherwise level within the interval.
+2. "Stronger than every engine tested" at a time a move needs all four intervals above 50%.
+3. A match counts if for both engines 95% of the moves are within 105% of the time, and illegal moves, crashes and
+   fallbacks to a static move together are fewer than one move in a hundred. One that fails is repaired, played again
+   with a fresh seed, and both are reported.
+4. Macondo and Wolges stop when their own rule calls the best move settled; in the trials they used 0.55 and 0.59 s
+   of a second, Tilefish 0.92. Macondo's rule is a setting (BestBot's own 99%): if Tilefish wins at 0.3 or 1 s, that match is
+   played again with `stopcondition=99.9` (seeds 9817 and 9818), and "stronger" stands only if it wins both.
+5. Every claim names the version, the setting and the time a move. Wins over settings marked as guesses above are wins
+   against those settings, not against the engine at its best.
+
+Nothing here says anything about longer times, several threads, other word lists, or engines not in the table. Crab,
+which was first released on 22 December, gets its own section once its adapter is proven.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
