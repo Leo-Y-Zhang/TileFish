@@ -6553,8 +6553,8 @@ struct EngineConfig {
   // Searches for a move to play that may take up to this many seconds of one thread's time are shared out by halves
   // (SimParams::halve; experiments/README.md, section 15).  `halve=0` and `halve=1` decide it for searches of any length.
   double halve_up_to = 1.0;
-  // So are the champion's of this many seconds and more, which also look four plies ahead and play out to the end of the game
-  // from 13 tiles in the bag (section 18).  0: never; `halve`, `plies`, `playout` and `deep` turn it off.
+  // So are all of the champion's, which play out to the end of the game from 13 tiles in the bag and look four plies ahead
+  // if they may take this many seconds and more (sections 18 and 20).  0: not so; `halve`, `plies`, `playout` and `deep` turn it off.
   double deep_from = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
@@ -6591,7 +6591,7 @@ struct EngineConfig {
       c.sim.max_candidates = 30;
       c.endgame_time = 12.0;
       c.peg_time = 12.0;
-      c.deep_from = 3.0;
+      c.deep_from = 0.6;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -6848,10 +6848,10 @@ class Engine {
         sp.time_limit = std::max(0.02, cfg.sim.time_limit - (now_s() - t_start));
         const double thread_time = cfg.sim.time_limit * sp.threads;
         if (cfg.halve_up_to > 0 && cfg.include.empty() && thread_time <= cfg.halve_up_to + 1e-9) sp.halve = true;
-        if (cfg.deep_from > 0 && cfg.include.empty() && thread_time >= cfg.deep_from - 1e-9) {
+        if (cfg.deep_from > 0 && cfg.include.empty()) {
           sp.halve = true;
-          sp.plies = 4;
           sp.playout_bag = 13;
+          if (thread_time >= cfg.deep_from - 1e-9) sp.plies = 4;
         }
         const bool can_ask = net_ && net_->loaded() && net_->after;
         std::vector<double> priors;
