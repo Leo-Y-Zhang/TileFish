@@ -6,7 +6,7 @@ name: experiment
 # Engine B can also be another project's engine, built at a pinned commit by this workflow.  Each one's strongest
 # settings (b_spec) on one thread at 0.1, 0.3 and 1 s a move, as far as the trials of 22 December 2026 could tell:
 #   macondo@47c8c952c477  (1.0.8)         "simming 2 8 leaves=0" | "simming 2 15 leaves=0" | "simming 2 25"
-#   magpie@a855897a74b7   (21 December)   "full pegbag=2 cands=7 -patrollout false" | "sim -patrollout false" | "full"
+#   magpie@a855897a74b7   (22 December)   "full pegbag=2 cands=7 -patrollout false" | "sim -patrollout false" | "full"
 #   quackle@1c767ee38227                  "speedy" | "speedy" | "bogowin 45"
 #   wolges@d4c31eff9b3a   (18 December)   "plan field=15 plies=2 iters=1" | "plan field=30 plies=2 iters=16" | "plan field=60 plies=2 iters=250"
 # Their adapters in tools/ list the other modes: macondo_zig_bot.py, magpie_bot_02.c, quackle_bot.cpp, wolges_bot/main.rs.
@@ -14,6 +14,8 @@ name: experiment
 #   -f b_ref=magpie@375ad953e20d -f b_spec=full           MAGPIE's PlayChooser (sim, peg, endgame)
 #   -f b_ref=macondo@14c080b57608 -f b_spec="simming 5"   Macondo with BestBot's settings
 #   -f b_ref=macondo@14c080b57608 -f b_spec="infer 5"     ... with its rack inference
+#   -f b_ref=crab@52e998af7a -f b_spec=uniform        Crab's CPU engine over SIU (tools/siu_bot.py)
+#   -f b_ref=crab@52e998af7a -f b_spec=bayesian:3 -f history=b      ... with its rack inference
 # (CSW24 or NWL23; each opponent uses the data its own project ships, see tools/).
 # Development screens use seeds 1000-8999; keep 9000 and up for confirmation matches.
 on:
@@ -23,7 +25,7 @@ on:
       a_ref: { description: "git ref that builds engine A (the candidate)", default: "main" }
       a_spec: { description: "engine A setting", default: "champion" }
       a_net: { description: "engine A's trained net, a folder at a_ref such as nets/ENABLE-1 (needed by nnblend)", default: "" }
-      b_ref: { description: "engine B: a git ref of Tilefish (default the frozen v2.1), or NAME@COMMIT for macondo, magpie, quackle or wolges", default: "v2.1" }
+      b_ref: { description: "engine B: a git ref of Tilefish (default the frozen v2.1), or NAME@COMMIT for macondo, magpie, quackle, wolges or crab", default: "v2.1" }
       b_spec: { description: "engine B setting", default: "champion" }
       movetime: { description: "milliseconds a move", default: "5000" }
       b_movetime: { description: "engine B's, if it is to have another", default: "0" }
@@ -92,7 +94,7 @@ jobs:
           echo "CPU_LINE=$cpu" >> "$GITHUB_ENV"
           for side in a b; do
             if [ $side = a ]; then ref=$A_REF; spec=$A_SPEC; else ref=$B_REF; spec=$B_SPEC; fi
-            case "$ref" in macondo@*|magpie@*|quackle@*|wolges@*) continue ;; esac
+            case "$ref" in macondo@*|magpie@*|quackle@*|wolges@*|crab@*) continue ;; esac
             git show "$ref:tilefish.cpp" > "tf_$side.cpp"
             g++ -O3 -march=native -std=c++17 -pthread "tf_$side.cpp" -o "tf_$side"
             { echo "engine: Tilefish"; echo "commit: $(git rev-parse "$ref^{commit}") ($ref)"; echo "setting: $spec"; echo "toolchain: $(g++ --version | head -n 1), -O3 -march=native"; echo "$cpu"; } > "$side.info"
@@ -185,6 +187,24 @@ jobs:
           { cat "$W/bin/wolges_bot.provenance"; echo "mode: ${B_SPEC}"; echo "data: $LEX.kwg/.klv2 from get-lexicon (MAGPIE's leave values)"; echo "$CPU_LINE"; } > b.info
           cat b.info
           echo "B_CMD=proto:$W/bin/wolges_bot $D $LEX $THREADS $B_SPEC" >> "$GITHUB_ENV"
+          echo "B_INIT=" >> "$GITHUB_ENV"
+      - name: Build Crab
+        if: startsWith(inputs.b_ref, 'crab@')
+        run: |
+          M="$HOME/crab"
+          git clone -q https://github.com/Tomodovodoo/Crab.git "$M" && git -C "$M" checkout -q "${B_REF#crab@}"
+          sh tools/build_crab_bot.sh "$M"
+          D="$HOME/crab-data"
+          mkdir -p "$D/lexica/gaddag" && cp "$LEX.kwg" "$LEX.klv2" "$D/lexica/gaddag/"
+          # "static": its best move without search; anything else names its model of the opponent's rack.
+          if [ "$B_SPEC" = static ]; then S="--search gen"; else S="--set X-Crab-RackModel=$B_SPEC"; fi
+          # That model runs on helper threads: with one thread a side, all of Crab stays on one CPU.
+          if [ "$THREADS" = 1 ]; then S="--one-cpu $S"; fi
+          B="python3 tools/siu_bot.py --lexicon $LEX --data $D --threads $THREADS $S -- env CRAB_OFFLINE=1 $M/crab siu"
+          { cat "$M/crab.provenance"; echo "mode: $B_SPEC ($S)"; echo "data: $LEX.kwg/.klv2 from research-lexicon.sh (MAGPIE's leave values); no RackNet, which knows NWL23 only"; echo "$CPU_LINE"; } > b.info
+          cat b.info
+          printf '%s\n' isready "position cgp 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15 AEINQT?/ 0/0 0" "go movetime 100" quit | $B
+          echo "B_CMD=proto:$B" >> "$GITHUB_ENV"
           echo "B_INIT=" >> "$GITHUB_ENV"
       - name: Play
         run: |
