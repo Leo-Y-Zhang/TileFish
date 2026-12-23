@@ -1,0 +1,78 @@
+name: nightly
+# Every night: hostile input to everything that reads outside data, and long self-play with each
+# move checked by the referee's own rules, on Linux, Windows and macOS.  A crash, a hang, an
+# illegal move or a wrong score fails the run, and the input that broke it is kept with the run.
+on:
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes: { description: "minutes of work in each job (at most 45)", default: "40" }
+permissions:
+  contents: read
+concurrency:
+  group: nightly
+env:
+  MINUTES: ${{ inputs.minutes || '40' }}
+  SEED: ${{ github.run_number }}
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The inputs the last nights found interesting
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz each reader of outside data (tools/fuzz/run.sh)
+        # Eight targets, four at a time: each has half of the job's minutes.
+        run: tools/fuzz/run.sh $((MINUTES * 30))
+      - name: Keep the inputs that broke something
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: broken-fuzz
+          path: |
+            out/broken/
+            out/*.log
+
+  selfplay:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build with the sanitizers (Linux)
+        if: runner.os == 'Linux'
+        run: g++ -O1 -g -std=c++17 -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer tilefish.cpp -o tilefish
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: clang++ -O2 -std=c++17 -pthread tilefish.cpp -o tilefish
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        if: runner.os == 'Windows'
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: cl /nologo /O2 /std:c++17 /EHsc /Fe:tilefish.exe tilefish.cpp
+      - name: Fuzz the page's commands (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python3 tools/fuzz_ui.py ./tilefish ENABLE.txt 600 "$SEED" out/fuzz-ui
+          echo "MINUTES=$((MINUTES > 12 ? MINUTES - 12 : 1))" >> "$GITHUB_ENV"
+      - name: Self-play, every move checked (tools/longrun.py)
+        shell: bash
+        run: |
+          exe=tilefish
+          if [ "$RUNNER_OS" = Windows ]; then exe=tilefish.exe; fi
+          python3 tools/longrun.py $exe ENABLE.txt --seconds $((MINUTES * 60)) --seed "$SEED" --out out/longrun
+      - name: Keep the commands that broke something
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: broken-selfplay-${{ matrix.os }}
+          path: out/
