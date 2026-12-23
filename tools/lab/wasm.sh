@@ -14,7 +14,7 @@ T().then(m => {
   for (const f of ["ENABLE.txt", "ENABLE.leaves", "ENABLE.win"]) m.FS.writeFile("/d/" + f, fs.readFileSync(f));
   const r = c => m.ccall("tf_run", "string", ["string"], [c]);
   r("lexicon /d/ENABLE.txt");
-  console.log(r(cmd));
+  process.stdout.write(r(cmd));
 });
 J
 for v in "$@"; do
