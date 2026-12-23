@@ -2720,7 +2720,7 @@ class MoveGen {
   // left is one subtraction (EndgameSolver::enough).
   struct Choice {
     u64 key = 0;   // multiset key of the letters
-    u32 used = 0;  // the tiles
+    u64 used = 0;  // the tiles
     u8 face = 0, blanks = 0;  // their points, and how many are blanks
   };
   // All different choices from what is left of a rack: those of k tiles from first[k] to first[k + 1].
@@ -2730,7 +2730,7 @@ class MoveGen {
   };
   // A play on a row or a column.
   struct LinePlay {
-    u32 used = 0;                 // as in Choice
+    u64 used = 0;                 // as in Choice
     u32 word = 0;                 // its letters, in Lexicon::wl_letters
     i16 score = 0;
     i16 order = 0;                // 2 * score + 4 * points of the tiles played + 3 * their number
@@ -3689,7 +3689,8 @@ class MoveGen {
   struct Fill {
     u8 letters[N] = {};
     u8 face = 0;               // as in LinePlay (sixteen bytes to here)
-    u32 word = 0, used = 0;
+    u64 used = 0;
+    u32 word = 0;
     u8 blank = 0, blank2 = 0;  // the letters blanks stand for (0: none)
   };
   struct Fills {
@@ -5257,6 +5258,10 @@ struct EndgameParams {
   // from an empty table with a fixed salt, so whether it finishes, and what it finds, depend
   // on the position alone: the same on every machine, build and thread count.
   long max_nodes = 0;
+  // For solves that belong together, as those of the draws with one tile in the bag: all the tiles they are about.
+  // They share their lists, and the table too: it is not begun anew unless `fresh`.
+  const Rack* pool = nullptr;
+  bool fresh = true;
 };
 // The table of a solve with a node budget, cleared for each: small enough to clear quickly.
 constexpr int FIXED_TT_BITS = 18;
@@ -5293,8 +5298,9 @@ class EndgameSolver {
   // inside the search hold exactly the legal plays found by full generation, and the greedy
   // step the best of them.  Returns mismatches.
   int check_move_source(const Board& b0, const Rack& me, const Rack& opp, Rng& rng, int lines) {
-    set_racks(me, opp);
+    set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
+    workers_[0]->start(0);
     Worker& w = *workers_[0];
     MoveGen full(lex_, nullptr);
     int bad = 0;
@@ -5351,11 +5357,11 @@ class EndgameSolver {
       std::fill(tt_.begin(), tt_.end(), TTE());
       salt_ = 0x9E3779B97F4A7C15ULL;
       gen_ = 1;
-    } else {
+    } else if (p.fresh || !solves_) {
       salt_ = mix64(++solves_ * 0x9E3779B97F4A7C15ULL);  // entries from earlier solves no longer match
       gen_ = (u8)solves_;
     }
-    set_racks(me, opp);
+    set_racks(me, opp, p.pool);
     const State root = start(b);
     const int nthreads = fixed ? 1 : std::max(1, p.threads);
     while ((int)workers_.size() < nthreads) workers_.emplace_back(new Worker(lex_));
@@ -5399,7 +5405,7 @@ class EndgameSolver {
   // A position: the board, and what each side has left, as in Play::used.
   struct State {
     Board b;
-    u32 have[2] = {0, 0};
+    u64 have[2] = {0, 0};
     int n[2] = {0, 0}, face[2] = {0, 0};  // tiles, and their points
   };
 
@@ -5452,8 +5458,9 @@ class EndgameSolver {
   const Lexicon* lex_;
   std::vector<std::unique_ptr<Worker>> workers_;
   Rack rack_[2];            // the racks at the root, the side to move there first
-  u32 unit_[2][NLET] = {};  // what a tile adds to Play::used: four bits for every different one of the rack
-  u64 rack_key_[2] = {0, 0};
+  u64 unit_[NLET] = {};     // what a tile adds to Play::used: four bits for every different one of both racks (14 at most, 16 fit)
+  int shift_[NLET] = {};    // and where these are
+  u64 pool_key_ = 0;        // for which tiles that is
   std::vector<TTE> tt_;
   u64 tt_mask_ = 0;
   int tt_bits_ = 0;
@@ -5464,47 +5471,48 @@ class EndgameSolver {
   u8 gen_ = 0;
   int default_bits_ = 20;
 
-  void set_racks(const Rack& me, const Rack& opp) {
+  void set_racks(const Rack& me, const Rack& opp, const Rack* pool) {
     rack_[0] = me;
     rack_[1] = opp;
-    for (int p = 0; p < 2; ++p) {
-      int k = 0;
-      rack_key_[p] = 0;
-      for (int L = 0; L < NLET; ++L) {
-        unit_[p][L] = rack_[p].c[L] ? 1u << (4 * k++) : 0;
-        if (rack_[p].c[L]) rack_key_[p] = mix64(rack_key_[p] ^ (u64)(32 * rack_[p].c[L] + L));
-      }
+    pool_key_ = 0;
+    for (int L = 0, k = 0; L < NLET; ++L) {
+      const bool there = me.c[L] || opp.c[L] || (pool && pool->c[L]);
+      shift_[L] = there ? 4 * k++ : 0;
+      unit_[L] = there ? 1ull << shift_[L] : 0;
+      if (there) pool_key_ = mix64(pool_key_ ^ (u64)(L + 1));
     }
   }
   State start(const Board& b) const {
     State s;
     s.b = b;
     for (int p = 0; p < 2; ++p) {
-      for (int L = 0; L < NLET; ++L) s.have[p] += (u32)rack_[p].c[L] * unit_[p][L];
+      for (int L = 0; L < NLET; ++L) s.have[p] += (u64)rack_[p].c[L] * unit_[L];
       s.n[p] = rack_[p].n;
       s.face[p] = rack_[p].face();
     }
     return s;
   }
   // Whether the tiles left can make a play: no count of `used` above that of `have`.
-  static bool enough(u32 have, u32 used) { return (((have | 0x88888888u) - used) & 0x88888888u) == 0x88888888u; }
+  static bool enough(u64 have, u64 used) {
+    constexpr u64 TOP = 0x8888888888888888ull;
+    return (((have | TOP) - used) & TOP) == TOP;
+  }
 
   // The choices from the tiles that a side has left.
-  const MoveGen::Choices& choices(Worker& w, int side, u32 have) const {
-    const u64 salt = mix64(rack_key_[side] ^ mix64(have));
+  const MoveGen::Choices& choices(Worker& w, u64 have) const {
+    const u64 salt = mix64(pool_key_ ^ mix64(have));
     size_t h = (size_t)salt % w.set_at.size();
     for (; w.set_at[h] >= 0; h = (h + 1) % w.set_at.size())
       if (w.sets[(size_t)w.set_at[h]].salt == salt) return w.sets[(size_t)w.set_at[h]];
-    MoveGen::Choice all[128];  // one tile at a time; all[0]: nothing
-    int tiles[128] = {}, n = 1;
+    MoveGen::Choice all[256];  // one tile at a time; all[0]: nothing (eight tiles at most: see `judge`)
+    int tiles[256] = {}, n = 1;
     for (int L = 0; L < NLET; ++L) {
-      const u32 unit = unit_[side][L];
-      if (!unit) continue;
+      if (!unit_[L]) continue;
       const int m = n;
-      for (u32 c = have / unit & 15u, j = 1; j <= c; ++j)
+      for (u64 c = have >> shift_[L] & 15u, j = 1; j <= c; ++j)
         for (int i = 0; i < m; ++i, ++n) {
           all[n] = all[n - m];
-          all[n].used += unit;
+          all[n].used += unit_[L];
           if (L == BLANK) ++all[n].blanks;
           else all[n].key += lex_->lkey[L];
           all[n].face = (u8)(all[n].face + TILE_SCORE[L]);
@@ -5545,7 +5553,7 @@ class EndgameSolver {
     return l;
   }
   // The plays on line o (0 to 14 the rows, 15 to 29 the columns) with the tiles of C, all of which are `have`.
-  Worker::List list(Worker& w, const Board& b, const MoveGen::Choices& C, u32 have, int o) const {
+  Worker::List list(Worker& w, const Board& b, const MoveGen::Choices& C, u64 have, int o) const {
     const u64 key = b.look[o / N][o % N] ^ C.salt;
     Worker::List* l = find(w, key);
     if (l->key && l->n != NO_LIST) return *l;
@@ -5564,11 +5572,10 @@ class EndgameSolver {
     return *l;
   }
   // The points of the tiles a side has left, highest first.
-  void points_of(int side, u32 have, u8* points) const {
+  void points_of(u64 have, u8* points) const {
     int n = 0;
     for (int L = 0; L < NLET; ++L) {
-      const u32 unit = unit_[side][L];
-      for (u32 c = unit ? have / unit & 15u : 0; c > 0; --c) {
+      for (u64 c = unit_[L] ? have >> shift_[L] & 15u : 0; c > 0; --c) {
         int i = n++;
         for (; i > 0 && points[i - 1] < TILE_SCORE[L]; --i) points[i] = points[i - 1];
         points[i] = (u8)TILE_SCORE[L];
@@ -5587,8 +5594,8 @@ class EndgameSolver {
   void moves(Worker& w, const State& s, int side, std::vector<Play>& out) const {
     out.clear();
     if (!s.n[side]) return;
-    const u32 have = s.have[side];
-    const MoveGen::Choices& C = choices(w, side, have);
+    const u64 have = s.have[side];
+    const MoveGen::Choices& C = choices(w, have);
     for (int o = 0; o < 2 * N; ++o) {
       const auto l = list(w, s.b, C, have, o);
       out.insert(out.end(), w.plays.begin() + l.first, w.plays.begin() + l.first + l.n);
@@ -5597,8 +5604,8 @@ class EndgameSolver {
   // The play a greedy player makes: one that goes out, else the highest score.  Returns the score, GOES_OUT more if it
   // goes out, or -1: there is no play.
   int greedy(Worker& w, const State& s, int side, Play& out) const {
-    const u32 have = s.have[side];
-    const MoveGen::Choices& C = choices(w, side, have);
+    const u64 have = s.have[side];
+    const MoveGen::Choices& C = choices(w, have);
     int most = -1, from = 0, later[2 * N], nlater = 0;  // lines without a list come last, and only if they could have the best play
     for (int o = 0; o < 2 * N; ++o) {
       const Worker::List& l = *find(w, s.b.look[o / N][o % N] ^ C.salt);
@@ -5612,7 +5619,7 @@ class EndgameSolver {
     u8 points[RACK_SIZE];
     for (int i = 0; i < nlater; ++i) {
       const int o = later[i];
-      if (!i) points_of(side, have, points);
+      if (!i) points_of(have, points);
       const u64 key = s.b.look[o / N][o % N] ^ C.salt;
       Worker::List* l = find(w, key);
       if (!l->key) {
@@ -5716,7 +5723,7 @@ class EndgameSolver {
         continue;
       }
       const bool blank = i == e.blank || i == e.blank2;
-      const u32 unit = unit_[side][blank ? BLANK : L];
+      const u64 unit = unit_[blank ? BLANK : L];
       if (!unit || L < 1 || L > 26) return false;
       p.used += unit;
       p.face = (u8)(p.face + (blank ? 0 : TILE_SCORE[L]));
@@ -5727,7 +5734,7 @@ class EndgameSolver {
   u64 full_key(const State& s, int side, int passes, int zeros) const {
     u64 h = 0;
     for (int r = 0; r < N; ++r) h += s.b.look[0][r];
-    return mix64(h ^ salt_) ^ mix64((u64)s.have[0] << 32 | s.have[1]) ^
+    return mix64(h ^ salt_) ^ mix64(s.have[0] ^ mix64(s.have[1] + 1)) ^
            mix64(0x5157ull + (u64)(side | (passes & 7) << 1 | std::min(zeros, 7) << 4));
   }
 
@@ -5808,16 +5815,22 @@ class EndgameSolver {
     if (m.used == s.have[side]) return m.score + 2 * s.face[side ^ 1];
     proven = false;
     Hits H;
-    u32 have[2] = {s.have[side], s.have[side ^ 1]};  // the side to move, the other one
-    int face[2] = {s.face[side], s.face[side ^ 1]}, spread = m.score, passes = m.line == PASS;
-    if (!passes) {
+    u64 have[2] = {s.have[side], s.have[side ^ 1]};  // the side to move, the other one
+    int face[2] = {s.face[side], s.face[side ^ 1]};
+    if (m.line != PASS) {
       hit(H, s.b, m);
       have[0] -= m.used;
       face[0] -= m.face;
     }
+    return play_on(w, s.b, H, have, face, m.score, m.line == PASS, proven);
+  }
+  // The same after the move: the other side is next, `spread` is what the move scored.
+  int play_on(const Worker& w, const Board& b, Hits H, const u64* tiles, const int* points, int spread, int passes, bool& proven) const {
+    u64 have[2] = {tiles[0], tiles[1]};
+    int face[2] = {points[0], points[1]};
     for (int turn = 1, step = 0; step < 12; turn ^= 1, ++step) {
       const std::vector<Play>& of = turn ? w.theirs : w.ours;
-      const u32 left = have[turn];
+      const u64 left = have[turn];
       const Play* best = nullptr;
       for (const Play& p : of) {
         if (p.used == left && !H.on(p)) {
@@ -5838,11 +5851,37 @@ class EndgameSolver {
       spread += turn ? -best->score : best->score;
       have[turn] -= best->used;
       face[turn] -= best->face;
-      hit(H, s.b, *best);
+      hit(H, b, *best);
     }
     return spread + face[1] - face[0];
   }
 
+  // Every play with a tile still in the bag, and what it is worth for each tile that may be drawn, by such a play-out:
+  // value[play * draws + draw].  The plays that the drawn tile adds to ours are missing.
+ public:
+  void judge(const Board& b, const Rack& me, const Rack& unseen, const std::vector<int>& draws, std::vector<Move>& plays, std::vector<int>& value) {
+    set_racks(me, unseen, nullptr);
+    if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
+    Worker& w = *workers_[0];
+    w.start(0);
+    const State s = start(b);
+    list_both(w, s, 0);
+    plays.clear();
+    value.clear();
+    for (const Play& m : w.ours) {
+      plays.push_back(as_move(b, m));
+      Hits H;
+      hit(H, b, m);
+      for (int L : draws) {
+        const u64 have[2] = {s.have[0] - m.used + unit_[L], s.have[1] - unit_[L]};
+        const int face[2] = {s.face[0] - m.face + TILE_SCORE[L], s.face[1] - TILE_SCORE[L]};
+        bool proven = false;
+        value.push_back(play_on(w, b, H, have, face, m.score, 0, proven));
+      }
+    }
+  }
+
+ private:
   bool out_of_time(Worker& w) {
     if (stop_.load(std::memory_order_relaxed)) return true;
     if (max_nodes_ && w.nodes >= max_nodes_) {
@@ -6133,7 +6172,7 @@ class EndgameSolver {
         s.b.place(*lex_, m);
         for (int i = 0; i < m.len; ++i) {
           if (!m.tiles[i]) continue;
-          s.have[side] -= unit_[side][tile_rack_code(m.tiles[i])];
+          s.have[side] -= unit_[tile_rack_code(m.tiles[i])];
           s.face[side] -= tile_face(m.tiles[i]);
           --s.n[side];
         }
@@ -6162,10 +6201,11 @@ class EndgameSolver {
 //  Any play that uses at least one tile draws the last tile and empties the bag.  The
 //  unseen pool is the opponent's 7 tiles plus the bag tile, so for each candidate we
 //  enumerate which of the unseen tiles is the one we draw, solve the resulting endgame
-//  (opponent to move) and average.  Candidates are ranked by win probability, then by
-//  expected spread: first with both sides playing greedily to the end (cheap, so
-//  every candidate gets a value), then the leaders again with 1, 2, ... plies of
-//  search before the greedy play-out, all of them to the same depth.
+//  (opponent to move) and average.  Every play is judged first by a play-out on the plays
+//  that both sides have now (EndgameSolver::judge); then the leaders are searched to one ply,
+//  two, four and so on, fewer of them every time.  Candidates are ranked by win probability,
+//  then by expected spread; as long as an endgame is not solved, its value counts as a chance
+//  of winning and not as a win or a loss.
 
 struct PegResult {
   struct Row {
@@ -6180,180 +6220,144 @@ struct PegResult {
 
 class PreEndgameSolver {
  public:
-  PreEndgameSolver(const Lexicon* lex, const LeaveTable* lt) : lex_(lex), lt_(lt) {}
+  PreEndgameSolver(const Lexicon* lex, const LeaveTable*) : lex_(lex) {}
 
+  // max_candidates: how many plays are searched at all (every play is judged).
   PegResult solve(const Position& P, int max_candidates, double time_limit, int threads, bool verbose = false,
                   const Move* must_include = nullptr) {
     PegResult R;
     const double t0 = now_s();
-    MoveGen gen(lex_, lt_);
-    std::vector<Move> all;
-    EvalCtx ctx;
-    ctx.bag = P.bag_n;
-    ctx.allow_exchange = false;
-    gen.generate_all(P.board, P.rack, ctx, all);
-    sort_by_equity(all);
-    std::vector<Move> cands;
-    for (const auto& m : all) {
-      if (m.type == MT_PLACE) cands.push_back(m);
-      if ((int)cands.size() >= max_candidates) break;
-    }
-    int forced = -1;  // candidate that must be evaluated (review: the move actually played)
-    if (must_include && must_include->type == MT_PLACE) {
-      for (size_t c = 0; c < cands.size() && forced < 0; ++c)
-        if (cands[c].same_as(*must_include)) forced = (int)c;
-      if (forced < 0)
-        for (const auto& m : all)
-          if (m.same_as(*must_include)) {
-            forced = (int)cands.size();
-            cands.push_back(m);
-            break;
-          }
-    }
-    if (cands.empty()) return R;
+    threads = std::max(1, threads);
+    while ((int)solvers_.size() < threads) solvers_.emplace_back(new EndgameSolver(lex_, 18));
     // Distinct possible bag tiles.
     std::vector<std::pair<int, int>> tiles;  // (letter, count)
+    std::vector<int> letters;
     for (int L = 0; L < NLET; ++L)
-      if (P.unseen.c[L]) tiles.push_back({L, P.unseen.c[L]});
-    const int total = P.unseen.n;
-    const int nt = (int)tiles.size();
+      if (P.unseen.c[L]) {
+        tiles.push_back({L, P.unseen.c[L]});
+        letters.push_back(L);
+      }
+    const int total = P.unseen.n, nt = (int)tiles.size();
     struct Job {
       int value = 0;
-      int depth = -1;  // search depth its value comes from (-1: none yet)
+      int depth = 0;  // search depth its value comes from (0: judged only)
       bool exact = false;
     };
-    std::vector<Job> jobs(cands.size() * nt);  // candidate c, tile t: jobs[c * nt + t]
-    // Everything, setup included, must fit in the time limit: no endgame starts
-    // after the deadline.
-    const double deadline = t0 + time_limit * 0.95;
-    // Solves the draws of candidates `cs` (in that order) to `depth` plies, 0 meaning
-    // both sides just play greedily to the end.  A solve cut off by the deadline
-    // leaves the job as it was.
-    auto run = [&](const std::vector<int>& cs, int depth) {
-      std::vector<int> which;
-      for (int c : cs)
-        for (int t = 0; t < nt; ++t)
-          if (!jobs[c * nt + t].exact) which.push_back(c * nt + t);
-      std::atomic<size_t> next{0};
-      while ((int)solvers_.size() < std::max(1, threads)) solvers_.emplace_back(new EndgameSolver(lex_, 18));
-      auto worker = [&](int id) {
-        EndgameSolver& eg = *solvers_[(size_t)id];
-        while (true) {
-          const size_t k = next.fetch_add(1);
-          if (k >= which.size()) break;
-          const double left = deadline - now_s();
-          if (left <= 0.001) break;
-          Job& J = jobs[which[k]];
-          const Move& m = cands[which[k] / nt];
-          const int L = tiles[which[k] % nt].first;
-          Board nb = P.board;
-          nb.place(*lex_, m);
-          Rack mine = P.rack;
-          mine.sub_all(m.used());
-          mine.add(L);
-          Rack opp = P.unseen;
-          opp.sub(L);
-          EndgameParams ep;
-          ep.time_limit = left;
-          ep.max_depth = depth;
-          ep.tt_bits = 18;
-          const EndgameResult er = eg.solve(nb, opp, mine, m.score == 0 ? P.zeros + 1 : 0, ep);
-          if (!er.solved && er.depth < depth) continue;
-          J.value = m.score - er.value;
-          J.exact = er.solved;
-          J.depth = depth;
-        }
-      };
-      if (threads <= 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int i = 0; i < threads; ++i) th.emplace_back(worker, i);
-        for (auto& x : th) x.join();
-      }
-    };
-    auto complete = [&](int c, int depth) {
-      for (int t = 0; t < nt; ++t)
-        if (!jobs[c * nt + t].exact && jobs[c * nt + t].depth < depth) return false;
-      return true;
-    };
-    auto row_of = [&](int c) {
+    std::vector<Move> cands;
+    std::vector<int> judged;
+    solvers_[0]->judge(P.board, P.rack, P.unseen, letters, cands, judged);
+    if (cands.empty()) return R;
+    std::vector<Job> jobs(judged.size());  // candidate c, tile t: jobs[c * nt + t]
+    for (size_t j = 0; j < jobs.size(); ++j) jobs[j].value = judged[j];
+    int forced = -1;  // candidate that must be searched (review: the move actually played)
+    if (must_include && must_include->type == MT_PLACE)
+      for (size_t c = 0; c < cands.size() && forced < 0; ++c)
+        if (cands[c].same_as(*must_include)) forced = (int)c;
+    Rack pool = P.rack;
+    for (int L = 0; L < NLET; ++L) pool.add(L, P.unseen.c[L]);
+
+    // How far off a value may be, in points, after a search to so many plies.
+    const auto blur = [](int depth) { return depth <= 0 ? 14.0 : depth == 1 ? 10.0 : depth <= 2 ? 8.0 : depth <= 4 ? 6.0 : 4.0; };
+    const auto row_of = [&](int c) {
       PegResult::Row row;
-      row.move = cands[c];
+      row.move = cands[(size_t)c];
       for (int t = 0; t < nt; ++t) {
-        const Job& J = jobs[c * nt + t];
-        const double w = (double)tiles[t].second / total;
+        const Job& J = jobs[(size_t)(c * nt + t)];
+        const double w = (double)tiles[(size_t)t].second / total;
         const int final_spread = P.spread() + J.value;
-        row.win += w * (final_spread > 0 ? 1.0 : (final_spread == 0 ? 0.5 : 0.0));
+        if (J.exact) row.win += w * (final_spread > 0 ? 1.0 : final_spread == 0 ? 0.5 : 0.0);
+        else row.win += w * 0.5 * std::erfc(-(double)final_spread / (blur(J.depth) * std::sqrt(2.0)));
         row.spread += w * J.value;
         row.exact = row.exact && J.exact;
       }
       return row;
     };
-    auto better = [](const PegResult::Row& a, const PegResult::Row& b) {
+    const auto better = [](const PegResult::Row& a, const PegResult::Row& b) {
       if (std::fabs(a.win - b.win) > 1e-9) return a.win > b.win;
       return a.spread > b.spread;
     };
-    // Candidates ranked so far, best first, with their rows.
-    std::vector<int> rank;
-    std::vector<PegResult::Row> rows;
-    // Re-ranks the candidates in `cs` among themselves and moves them to the front,
-    // above everything that was not searched as deep.
-    auto promote = [&](const std::vector<int>& cs) {
-      std::vector<std::pair<PegResult::Row, int>> v;
-      for (int c : cs) v.push_back({row_of(c), c});
-      std::stable_sort(v.begin(), v.end(), [&](const std::pair<PegResult::Row, int>& a, const std::pair<PegResult::Row, int>& b) {
+    std::vector<std::pair<PegResult::Row, int>> rank;  // best first; those searched deeper come before the others
+    for (int c = 0; c < (int)cands.size(); ++c) rank.push_back({row_of(c), c});
+    const auto sort_first = [&](size_t n) {
+      std::stable_sort(rank.begin(), rank.begin() + (long)n, [&](const std::pair<PegResult::Row, int>& a, const std::pair<PegResult::Row, int>& b) {
         return better(a.first, b.first);
       });
-      std::vector<int> nrank;
-      std::vector<PegResult::Row> nrows;
-      for (const auto& x : v) {
-        nrank.push_back(x.second);
-        nrows.push_back(x.first);
-      }
-      for (size_t i = 0; i < rank.size(); ++i)
-        if (std::find(cs.begin(), cs.end(), rank[i]) == cs.end()) {
-          nrank.push_back(rank[i]);
-          nrows.push_back(rows[i]);
-        }
-      rank.swap(nrank);
-      rows.swap(nrows);
     };
-    // Pass 1, every candidate and draw: both sides play greedily to the end.
-    {
-      std::vector<int> order;
-      if (forced >= 0) order.push_back(forced);
-      for (int c = 0; c < (int)cands.size(); ++c)
-        if (c != forced) order.push_back(c);
-      run(order, 0);
-      std::vector<int> ok;
-      for (int c : order)
-        if (complete(c, 0)) ok.push_back(c);
-      promote(ok);
-    }
-    // Deeper rounds over the leaders, one depth at a time so that the candidates
-    // compared were searched equally deep.  When time runs out during a round, only
-    // the leading candidates whose draws were all searched are re-ranked.
-    const int keep = 6;
-    for (int d = 1; d <= 40 && now_s() < deadline; ++d) {
-      std::vector<int> top(rank.begin(), rank.begin() + std::min<size_t>(keep, rank.size()));
-      const bool forced_extra = forced >= 0 && complete(forced, 0) && std::find(top.begin(), top.end(), forced) == top.end();
+    sort_first(rank.size());
+
+    // Everything, setup included, must fit in the time limit: no endgame starts after the deadline.
+    const double deadline = t0 + time_limit * 0.95;
+    std::vector<char> begun((size_t)threads, 0);  // whether a solver has worked on this position
+    // Searches candidate after candidate to `depth` plies until `until`; returns how many got done.
+    const auto run = [&](const std::vector<int>& cs, int depth, double until) {
+      std::vector<int> which;
+      for (int c : cs)
+        for (int t = 0; t < nt; ++t)
+          if (!jobs[(size_t)(c * nt + t)].exact) which.push_back(c * nt + t);
+      std::vector<char> done(jobs.size(), 0);
+      std::atomic<size_t> next{0};
+      const auto worker = [&](int id) {
+        while (true) {
+          const size_t k = next.fetch_add(1);
+          const double now = now_s();
+          if (k >= which.size() || now >= until || deadline - now <= 0.0005) break;
+          Job& J = jobs[(size_t)which[k]];
+          const Move& m = cands[(size_t)(which[k] / nt)];
+          const int L = tiles[(size_t)(which[k] % nt)].first;
+          Board nb = P.board;
+          nb.place(*lex_, m);
+          Rack mine = P.rack, opp = P.unseen;
+          mine.sub_all(m.used());
+          mine.add(L);
+          opp.sub(L);
+          EndgameParams ep;
+          ep.time_limit = deadline - now;
+          ep.max_depth = depth;
+          ep.tt_bits = 18;
+          ep.pool = &pool;
+          ep.fresh = !begun[(size_t)id];
+          begun[(size_t)id] = 1;
+          const EndgameResult er = solvers_[(size_t)id]->solve(nb, opp, mine, m.score == 0 ? P.zeros + 1 : 0, ep);
+          if (!er.solved && er.depth < depth) continue;
+          J.value = m.score - er.value;
+          J.exact = er.solved;
+          J.depth = depth;
+          done[(size_t)which[k]] = 1;
+        }
+      };
+      std::vector<std::thread> th;
+      for (int i = 1; i < threads; ++i) th.emplace_back(worker, i);
+      worker(0);
+      for (auto& x : th) x.join();
+      size_t n = 0;
+      for (int c : cs) {
+        for (int t = 0; t < nt; ++t)
+          if (!jobs[(size_t)(c * nt + t)].exact && !done[(size_t)(c * nt + t)]) return n;
+        ++n;
+      }
+      return n;
+    };
+    if (forced >= 0) run({forced}, 1, deadline);
+    const struct {
+      int depth, keep;
+      double share;  // of the time, by the end of the round
+    } ROUNDS[] = {{1, 32, 0.40}, {2, 16, 0.65}, {4, 8, 0.90}, {6, 5, 1.0}, {8, 4, 1.0}, {10, 3, 1.0}, {14, 3, 1.0}, {20, 3, 1.0}, {40, 3, 1.0}};
+    for (const auto& r : ROUNDS) {
+      size_t n = std::min({(size_t)r.keep, (size_t)std::max(2, max_candidates), rank.size()});
       bool all_exact = true;
-      for (int c : top)
-        for (int t = 0; t < nt; ++t) all_exact = all_exact && jobs[c * nt + t].exact;
-      if (top.size() < 2 || all_exact) break;
-      std::vector<int> order;
-      if (forced_extra) order.push_back(forced);
-      order.insert(order.end(), top.begin(), top.end());
-      run(order, d);
-      size_t p = 0;
-      while (p < top.size() && complete(top[p], d)) ++p;
-      if (p < 2) break;
-      std::vector<int> done(top.begin(), top.begin() + p);
-      if (forced_extra && complete(forced, d)) done.push_back(forced);
-      promote(done);
-      if (p < top.size()) break;
+      std::vector<int> cs;
+      for (size_t i = 0; i < n; ++i) {
+        cs.push_back(rank[i].second);
+        all_exact = all_exact && rank[i].first.exact;
+      }
+      if (now_s() >= deadline || (r.depth > 1 && all_exact)) break;
+      n = run(cs, r.depth, t0 + time_limit * std::min(r.share, 0.95));
+      for (size_t i = 0; i < n; ++i) rank[i].first = row_of(rank[i].second);
+      sort_first(n);
+      if (forced >= 0 && r.depth > 1 && std::find(cs.begin(), cs.end(), forced) == cs.end()) run({forced}, r.depth, deadline);
     }
-    R.rows = rows;
+    for (auto& x : rank) R.rows.push_back(x.second == forced ? row_of(forced) : x.first);
+    if (R.rows.size() > 64 && forced < 0) R.rows.resize(64);
     R.seconds = now_s() - t0;
     if (verbose)
       for (size_t i = 0; i < std::min<size_t>(8, R.rows.size()); ++i)
@@ -6364,7 +6368,6 @@ class PreEndgameSolver {
 
  private:
   const Lexicon* lex_;
-  const LeaveTable* lt_;
   std::vector<std::unique_ptr<EndgameSolver>> solvers_;  // one a thread, kept from turn to turn
 };
 
