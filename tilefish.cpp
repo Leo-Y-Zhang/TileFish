@@ -2715,6 +2715,101 @@ class MoveGen {
     rest_ = ctx.use_leaves && (best_.is_exchange() || (best_.is_place() && ctx.bag > 0)) ? leave_value(kept) : 0.f;
     return best_;
   }
+  // A play on a row or a column, as the endgame solver's lists hold it.
+  struct LinePlay {
+    u32 used = 0;                 // the tiles it takes: `unit` of each, added up
+    u32 word = 0;                 // its letters, in Lexicon::wl_letters
+    i16 score = 0;
+    i16 order = 0;                // 2 * score + 4 * points of the tiles played + 3 * their number
+    u8 line = 0, lo = 0, hi = 0;  // the row (0 to 14) or column (15 to 29), and its first and last square there
+    u8 ntiles = 0, face = 0;      // tiles played, and their points
+    signed char blank = -1, blank2 = -1;  // squares of the line that blanks fill
+  };
+  // The most that tiles worth points[0] >= points[1] ... score with a play on row `at` (d = 0) or column `at` (d = 1);
+  // `out` more for taking all n of them.
+  int line_bound(const Board& b, const u8* points, int n, int out, int d, int at) {
+    B_ = &b;
+    make_room();
+    const Line& Q = lines_[line_at(d, at, b.empty())];
+    int most = -1;
+    for (const Span *S = spans_.data() + Q.first, *end = S + Q.n; S < end; ++S) {
+      if (S->k > n) continue;
+      int sum = S->fixed + (S->k == n ? out : 0);
+      for (int i = 0; i < S->k; ++i) sum += S->eff[i] * points[i];
+      most = std::max(most, sum);
+    }
+    return most;
+  }
+  // Appends every play of the rack on row `at` (d = 0) or column `at` (d = 1), one for each place a blank can take.
+  // A lone tile that makes words both ways is listed with its row.
+  void line_plays(const Board& b, const Rack& rack, const u32* unit, int d, int at, std::vector<LinePlay>& out) {
+    if (rack.n <= 0 || rack.n > RACK_SIZE || (b.empty() && (d || at != 7))) return;
+    B_ = &b;
+    ctx_ = EvalCtx();
+    ctx_.bag = 1;
+    ctx_.use_leaves = false;
+    make_room();
+    RackTab& T = rack_tab(rack);
+    const int q = line_at(d, at, b.empty());
+    Shape H;
+    for (int i = lines_[q].first, end = i + lines_[q].n; i < end; ++i) {
+      const Span& S = spans_[i];
+      if (!T.n[S.k]) continue;
+      const Fills F = fills(T, lines_[q], S, unit);
+      if (!F.n) continue;
+      shape(H, Item{0.f, 0.f, i, -1, (u16)q, 0});
+      u64 fit = 0;  // of the next 64 words, those that have the tiles played through where they are
+      for (u32 f = 0; f < F.n; ++f) {
+        const Fill* const of = fill_.data() + F.first + (f & ~63u);
+        if (f % 64 == 0) {
+          fit = 0;
+          for (u32 j = 0; j < std::min(64u, F.n - f); ++j) {
+            u64 a[2];
+            std::memcpy(a, of[j].letters, sizeof a);
+            fit |= (u64)((((a[0] ^ H.through[0]) & H.where[0]) | ((a[1] ^ H.through[1]) & H.where[1])) == 0) << j;
+          }
+        }
+        if (!(fit >> f % 64)) {
+          f |= 63;
+          continue;
+        }
+        f += (u32)lowest_bit64(fit >> f % 64);
+        const Fill& W = of[f % 64];
+        const u8* const w = W.letters;
+        if (!letters_fit(H, w)) continue;
+        int score = S.fixed;
+        for (int j = 0; j < S.k; ++j) score += TILE_SCORE[w[S.pos[j] - S.lo]] * H.eff[j];
+        LinePlay p;
+        p.used = W.used;
+        p.word = W.word;
+        p.line = (u8)(d * N + at);
+        p.lo = S.lo;
+        p.hi = S.hi;
+        p.ntiles = S.k;
+        p.face = W.face;
+        const auto put = [&](int points, int s1, int s2) {
+          p.score = (i16)points;
+          p.order = (i16)(2 * points + 4 * W.face + 3 * S.k);
+          p.blank = (signed char)s1;
+          p.blank2 = (signed char)s2;
+          out.push_back(p);
+        };
+        if (!W.blank) {
+          put(score, -1, -1);
+          continue;
+        }
+        for (int j = 0; j < S.k; ++j) {
+          if (w[S.pos[j] - S.lo] != W.blank) continue;
+          const int less = score - TILE_SCORE[W.blank] * H.eff[j];
+          if (!W.blank2) put(less, S.pos[j], -1);
+          for (int h = 0; W.blank2 && h < S.k; ++h)
+            if (h != j && w[S.pos[h] - S.lo] == W.blank2 && (W.blank != W.blank2 || j < h))
+              put(less - TILE_SCORE[W.blank2] * H.eff[h], S.pos[j], S.pos[h]);
+        }
+      }
+    }
+  }
+
   // The leave value of what the last move of generate_best keeps (0 after a pass, and once the bag is empty).
   float rest() const { return rest_; }
   // false: generate_best goes through all plays, as generate_all does (to check the search, and to time it).
@@ -3580,6 +3675,112 @@ class MoveGen {
     for (int i = 0; i < S.k; ++i) H.eff[i] = Q.lm[S.pos[i]] * S.wmul + Q.lw[S.pos[i]];
   }
 
+  // The words that so many tiles of a rack spell together with those played through, wherever they are.  An endgame
+  // asks for the same ones again and again: a new line mostly has the old tiles in it.
+  struct Fill {
+    u8 letters[N] = {};
+    u8 face = 0;                // as in LinePlay (sixteen bytes to here)
+    u32 word = 0, used = 0;
+    u8 blank = 0, blank2 = 0;   // the letters blanks stand for (0: none)
+  };
+  struct Fills {
+    u64 key = 0;  // of the tiles played through, the number of tiles and the rack (0: none)
+    u32 first = 0, n = 0;
+  };
+  std::vector<Fill> fill_;
+  std::vector<Fills> fills_;
+  size_t nfills_ = 0;
+  static constexpr size_t MAX_FILLS = (size_t)1 << 17;  // before all are forgotten
+  Fills fills(const RackTab& T, const Line& Q, const Span& S, const u32* unit) {
+    const u64 key = S.key + (u64)(8 * T.stamp + S.k) * 0x9E3779B97F4A7C15ULL;
+    if (nfills_ * 2 >= fills_.size()) {  // twice the room, or everything afresh
+      const bool afresh = nfills_ >= MAX_FILLS;
+      std::vector<Fills> old(afresh || fills_.empty() ? (size_t)1 << 12 : fills_.size() * 2);
+      old.swap(fills_);
+      if (afresh) {
+        old.clear();
+        fill_.clear();
+        nfills_ = 0;
+      }
+      for (const Fills& f : old)
+        if (f.key) *fills_at(f.key) = f;
+    }
+    Fills* f = fills_at(key);
+    if (f->key != key) {
+      f->key = key;
+      f->first = (u32)fill_.size();
+      find_fills(T, Q, S, unit);
+      f->n = (u32)fill_.size() - f->first;
+      ++nfills_;
+    }
+    return *f;
+  }
+  Fills* fills_at(u64 key) {
+    const size_t mask = fills_.size() - 1;
+    size_t h = (size_t)(key >> 24) & mask;
+    while (fills_[h].key && fills_[h].key != key) h = (h + 1) & mask;
+    return &fills_[h];
+  }
+  void find_fills(const RackTab& T, const Line& Q, const Span& S, const u32* unit) {
+    const int k = S.k, len = S.hi - S.lo + 1;
+    u32 units = 0;  // of the tiles played through, and their points
+    int face = 0;
+    for (int s = S.lo; s <= S.hi; ++s) {
+      if (!Q.t[s]) continue;
+      units += unit[Q.t[s]];
+      face += TILE_SCORE[Q.t[s]];
+    }
+    const auto put = [&](u32 word, int L1, int L2) {
+      const u8* w = lex_->wl_letters.data() + word;
+      Fill e;
+      e.word = word;
+      std::memcpy(e.letters, w, (size_t)len);
+      int points = -face;
+      for (int i = 0; i < len; ++i) {
+        e.used += unit[w[i]];
+        points += TILE_SCORE[w[i]];
+      }
+      e.used -= units;
+      for (const int L : {L1, L2}) {
+        if (!L) continue;
+        e.used += unit[BLANK] - unit[L];
+        points -= TILE_SCORE[L];
+      }
+      e.face = (u8)points;
+      e.blank = (u8)L1;
+      e.blank2 = (u8)L2;
+      fill_.push_back(e);
+    };
+    for (int f = AT[k]; f < AT[k] + T.n[k]; ++f) {
+      const u64 key = T.key[f] + S.key;
+      u32 w = 0;
+      if (!T.blanks[f]) {
+        if (!lex_->spell0.has(key)) continue;
+        for (int n = lex_->amap0.find(key, w); n > 0; --n, w += (u32)len) put(w, 0, 0);
+      } else if (T.blanks[f] == 1) {
+        if (!lex_->spell1.has(key)) continue;
+        for (int n = lex_->amap1.find(key, w); n > 0; --n, ++w) put(lex_->wl_blank[w] & 0xFFFFFFu, (int)(lex_->wl_blank[w] >> 24), 0);
+      } else {
+        for (int L = 1; L < NLET; ++L) {
+          if (!lex_->spell1.has(key + lex_->lkey[L])) continue;
+          for (int n = lex_->amap1.find(key + lex_->lkey[L], w); n > 0; --n, ++w) {
+            const int M = (int)(lex_->wl_blank[w] >> 24);
+            if (M >= L) put(lex_->wl_blank[w] & 0xFFFFFFu, M, L);
+          }
+        }
+      }
+    }
+  }
+
+  // Whether a word's letters fit on the squares to fill where not every letter does.
+  static inline bool letters_fit(const Shape& H, const u8* w) {
+    for (u32 s = H.S->tight; s; s &= s - 1) {
+      const int p = lowest_bit64(s);
+      if (!((H.Q->x[p] >> w[p - H.S->lo]) & 1u)) return false;
+    }
+    return true;
+  }
+
   // A word that the tiles spell, one letter (or two) of it played by a blank (0: none): the best play so far?
   void try_word(const Shape& H, u32 word, int letter, int letter2, float rest) {
     const Span& S = *H.S;
@@ -3589,10 +3790,7 @@ class MoveGen {
       std::memcpy(a, w, sizeof a);
       if (((a[0] ^ H.through[0]) & H.where[0]) | ((a[1] ^ H.through[1]) & H.where[1])) return;
     }
-    for (u32 s = S.tight; s; s &= s - 1) {
-      const int p = lowest_bit64(s);
-      if (!((H.Q->x[p] >> w[p - S.lo]) & 1u)) return;
-    }
+    if (!letters_fit(H, w)) return;
     // A blank goes where its letter counts least.
     int at = -1, at2 = -1;
     const auto lowest = [&](int L, int taken) {
@@ -3696,9 +3894,8 @@ class MoveGen {
     }
   }
 
-  Move best_by_words(const Board& b, const Rack& rack, const EvalCtx& ctx) {
-    B_ = &b;
-    ctx_ = ctx;
+  // The tables on first use, and room in them for the lines of another position.
+  void make_room() {
     if (tabs_.empty()) {
       tabs_.resize(TABS);
       std::memset(tab_id_, 0, sizeof tab_id_);
@@ -3714,6 +3911,12 @@ class MoveGen {
         T.stamp = ++stamps_;
       }
     }
+  }
+
+  Move best_by_words(const Board& b, const Rack& rack, const EvalCtx& ctx) {
+    B_ = &b;
+    ctx_ = ctx;
+    make_room();
     RackTab& T = rack_tab(rack);
     const int tab = (int)(&T - tabs_.data());
     // The board's lines: rows, then columns.
@@ -5037,7 +5240,7 @@ namespace tf {
 struct EndgameParams {
   double time_limit = 10.0;
   int max_depth = 40;
-  int tt_bits = 20;  // 2^20 entries x 40 bytes = 40 MB
+  int tt_bits = 20;  // 2^20 entries x 24 bytes = 24 MB
   int threads = 1;   // Lazy SMP: helpers share the transposition table
   bool verbose = false;
   // A budget in search nodes instead of seconds (0: none).  Such a solve runs on one thread
@@ -5059,20 +5262,16 @@ struct EndgameResult {
   std::vector<std::pair<Move, int>> root;  // root moves with their (last completed) values
 };
 
+//  Moves are not generated position by position.  A play changes about ten of the board's
+//  thirty lines, so nearly every line of a position has been seen before in the search: the plays
+//  that a side's whole rack has on a line are listed once, under the line's number (Board::look),
+//  and a position's moves are those on its thirty lists that the tiles left can still make.  The
+//  highest-scoring one of a list for what is left of the rack is remembered too, so that a step
+//  of a greedy play-out takes thirty look-ups.
+
 class EndgameSolver {
  public:
-  EndgameSolver(const Lexicon* lex, int tt_bits = 20) : lex_(lex) {
-    Rng r(0xE9D6A5B4C3F2E1D0ULL);
-    for (int s = 0; s < NSQ; ++s)
-      for (int c = 0; c < 64; ++c) zsq_[s][c] = r.next();
-    for (int p = 0; p < 2; ++p)
-      for (int L = 0; L < NLET; ++L)
-        for (int c = 0; c < 16; ++c) zrack_[p][L][c] = r.next();
-    zside_ = r.next();
-    for (int i = 0; i < 8; ++i) zpass_[i] = r.next();
-    for (int i = 0; i < 8; ++i) zzero_[i] = r.next();
-    default_bits_ = tt_bits;  // the table is allocated on first use
-  }
+  explicit EndgameSolver(const Lexicon* lex, int tt_bits = 20) : lex_(lex), default_bits_(tt_bits) {}
 
   void resize_tt(int bits) {
     if (bits == tt_bits_ && !tt_.empty()) return;
@@ -5081,55 +5280,52 @@ class EndgameSolver {
     tt_mask_ = ((u64)1 << bits) - 1;
   }
 
-  // Test hook: walks random lines of play from (b, racks) and checks that the move
-  // source used inside the search (root plays still valid + plays around new tiles)
-  // yields exactly the legal plays found by full generation.  Returns mismatches.
+  // Test hook: walks random lines of play from (b, racks) and checks that the lists used
+  // inside the search hold exactly the legal plays found by full generation, and the greedy
+  // step the best of them.  Returns mismatches.
   int check_move_source(const Board& b0, const Rack& me, const Rack& opp, Rng& rng, int lines) {
-    const Rack r0[2] = {me, opp};
-    build_root_moves(b0, r0);
-    Worker w(lex_);
+    set_racks(me, opp);
+    if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
+    Worker& w = *workers_[0];
     MoveGen full(lex_, nullptr);
     int bad = 0;
     auto key = [](const Move& m) {
-      std::string k = std::to_string(m.type) + ":" + std::to_string(m.row) + "," + std::to_string(m.col) + "," +
-                      std::to_string(m.dir) + ":" + std::to_string(m.score) + ":";
+      std::string k = std::to_string(m.row) + "," + std::to_string(m.col) + "," + std::to_string(m.dir) + ":" + std::to_string(m.score) + ":";
       for (int i = 0; i < m.len; ++i) k += std::to_string(m.tiles[i]) + ".";
       return k;
     };
     for (int line = 0; line < lines; ++line) {
-      Board b = b0;
+      State s = start(b0);
       Rack r[2] = {me, opp};
-      SqSet fresh;
       int side = 0;
       for (int ply = 0; ply < 8; ++ply) {
-        std::vector<Move> a, c;
-        gen_moves(w, b, r[side], r[side ^ 1], side, fresh, a);
+        std::vector<Play> a;
+        std::vector<Move> c;
+        moves(w, s, side, a);
         EvalCtx ctx;
-        ctx.bag = 0;
-        ctx.opp_face = r[side ^ 1].face();
-        ctx.allow_exchange = false;
-        ctx.use_leaves = false;
-        full.generate_all(b, r[side], ctx, c);
+        ctx.allow_exchange = ctx.use_leaves = ctx.add_pass = false;
+        full.generate_all(s.b, r[side], ctx, c);
         std::multiset<std::string> ka, kc;
-        for (const auto& m : a) ka.insert(key(m));
-        for (const auto& m : c) kc.insert(key(m));
-        if (ka != kc) ++bad;
-        // follow a random play
-        std::vector<Move> plays;
-        for (const auto& m : c)
-          if (m.type == MT_PLACE) plays.push_back(m);
-        if (plays.empty()) break;
-        const Move m = plays[rng.below((u32)plays.size())];
-        b.place(*lex_, m);
-        for (int i = 0; i < m.len; ++i)
-          if (m.tiles[i]) fresh.add(m.square(i));
-        r[side].sub_all(m.used());
+        for (const auto& p : a) ka.insert(key(as_move(s.b, p)));
+        int most = -1;
+        for (const auto& m : c) {
+          kc.insert(key(m));
+          most = std::max(most, m.score + (m.ntiles == r[side].n ? GOES_OUT : 0));
+        }
+        Play p;
+        const int found = greedy(w, s, side, p);
+        if (ka != kc || found != most || (found >= 0 && p.score + (p.used == s.have[side] ? GOES_OUT : 0) != most)) ++bad;
+        if (a.empty()) break;
+        const Play next = a[rng.below((u32)a.size())];  // follow a random play
+        r[side].sub_all(as_move(s.b, next).used());
+        play(s, side, next);
+        int face = 0;
+        for (int L = 1; L < NLET; ++L) face += r[side].c[L] * TILE_SCORE[L];
+        if (s.n[side] != r[side].n || s.face[side] != face) ++bad;
         if (!r[side].n) break;
         side ^= 1;
       }
     }
-    root_moves_[0].clear();
-    root_moves_[1].clear();
     return bad;
   }
 
@@ -5150,139 +5346,98 @@ class EndgameSolver {
       salt_ = mix64(++solves_ * 0x9E3779B97F4A7C15ULL);  // entries from earlier solves no longer match
       gen_ = (u8)solves_;
     }
-    {
-      const Rack rr[2] = {me, opp};
-      build_root_moves(b, rr);
-    }
+    set_racks(me, opp);
+    const State root = start(b);
     const int nthreads = fixed ? 1 : std::max(1, p.threads);
-    std::vector<std::unique_ptr<Worker>> workers;
-    for (int i = 0; i < nthreads; ++i) {
-      workers.emplace_back(new Worker(lex_));
-      workers.back()->id = i;
-    }
+    while ((int)workers_.size() < nthreads) workers_.emplace_back(new Worker(lex_));
+    for (int i = 0; i < nthreads; ++i) workers_[i]->start(i);
     std::vector<std::thread> helpers;
     for (int i = 1; i < nthreads; ++i)
       helpers.emplace_back([&, i]() {
         EndgameResult dummy;
-        root_search(*workers[i], b, me, opp, zeros, p, dummy, t0);
+        root_search(*workers_[i], root, zeros, p, dummy, t0);
       });
-    root_search(*workers[0], b, me, opp, zeros, p, R, t0);
+    root_search(*workers_[0], root, zeros, p, R, t0);
     stop_.store(true);
     for (auto& h : helpers) h.join();
     R.nodes = 0;
-    for (auto& w : workers) R.nodes += w->nodes;
+    for (int i = 0; i < nthreads; ++i) R.nodes += workers_[i]->nodes;
     R.seconds = now_s() - t0;
-    Rack r[2] = {me, opp};
-    R.pv = principal_variation(b, r, zeros, R.best);
+    R.pv = principal_variation(root, zeros, R.best);
     return R;
   }
 
  private:
+  using Play = MoveGen::LinePlay;
+  static constexpr int GOES_OUT = 10000;     // more than any score
+  static constexpr u8 PASS = 0xFF, NO_MOVE = 0xFE;  // Play::line, TTE::line: not a line
+  static constexpr int PLIES = 64;
+
   struct TTE {
     u64 check = 0;  // key ^ digest(data): torn concurrent writes fail verification
     i16 value = 0;
     u8 depth = 0;
     u8 flag = 0;  // 0 empty, 1 exact, 2 lower bound, 3 upper bound
-    u8 mtype = 255, mrow = 0, mcol = 0, mdir = 0, mlen = 0, mntiles = 0;
-    i16 mscore = 0;
-    u8 mtiles[N] = {0};
-    u8 gen = 0;  // solve that wrote it (replacement policy only)
+    u8 gen = 0;   // solve that wrote it (replacement policy only)
+    u8 line = NO_MOVE, lo = 0, hi = 0;  // the best move (as in Play)
+    u32 word = 0;
+    i16 score = 0;
+    signed char blank = -1, blank2 = -1;
   };
   enum { F_EXACT = 1, F_LOWER = 2, F_UPPER = 3 };
   static constexpr u8 DEPTH_EXACT = 255;
 
+  // A position: the board, and what each side has left, as in Play::used.
+  struct State {
+    Board b;
+    u32 have[2] = {0, 0};
+    int n[2] = {0, 0}, face[2] = {0, 0};  // tiles, and their points
+  };
+
   struct Worker {
     MoveGen gen;
-    std::vector<Move> stack[64];
-    std::vector<Move> tmp;
-    u32 killer[64][2];
+    std::vector<Play> plays;  // the lists, one after the other
+    struct List {
+      u64 key = 0;  // the line's number and the rack's (0: none)
+      u32 first = 0, n = 0;
+    };
+    std::vector<List> lists;
+    size_t nlists = 0;
+    struct Best {  // on a list, for what is left of the rack: the highest score (GOES_OUT more if it takes all; -1: none)
+      u32 tag = 0;
+      i16 value = 0;
+      u16 at = 0;
+    };
+    std::vector<Best> best;
+    std::vector<State> at;
+    std::vector<Play> tried[PLIES];
+    u32 killer[PLIES][2];
     long nodes = 0;
     u32 ticks = 0;  // clock checks are spaced by these (nodes and play-out steps)
     int id = 0;
-    explicit Worker(const Lexicon* l) : gen(l, nullptr) { std::memset(killer, 0, sizeof killer); }
-  };
-
-  // Squares that received a tile since the root (a 225-bit set).
-  struct SqSet {
-    u64 w[4] = {0, 0, 0, 0};
-    void add(int s) { w[s >> 6] |= 1ull << (s & 63); }
-    bool has(int s) const { return (w[s >> 6] >> (s & 63)) & 1u; }
-    bool any() const { return (w[0] | w[1] | w[2] | w[3]) != 0; }
-    bool meets(const SqSet& o) const { return ((w[0] & o.w[0]) | (w[1] & o.w[1]) | (w[2] & o.w[2]) | (w[3] & o.w[3])) != 0; }
-  };
-  // Every play of a side on the root board, generated once.  A root play stays legal
-  // with the same score as long as none of its `sens` squares (its own squares and
-  // the first empty square beyond each word it forms) has received a tile; plays that
-  // touch new tiles are generated afresh around them.
-  struct RootMove {
-    Move m;
-    SqSet sens;
-    u8 need[RACK_SIZE];  // rack codes of the tiles it uses
-    u8 nneed;
-  };
-  std::vector<RootMove> root_moves_[2];
-
-  static void add_sensitive(const Board& b, const Move& m, SqSet& out) {
-    const int step = m.dir == 0 ? 1 : N, pstep = m.dir == 0 ? N : 1;
-    auto beyond = [&](int s, int st, bool forward) {
-      // first empty square past the run of tiles starting next to s
-      int r = s / N, c = s % N;
-      const int dr = st == N ? 1 : 0, dc = st == 1 ? 1 : 0;
-      while (true) {
-        r += forward ? dr : -dr;
-        c += forward ? dc : -dc;
-        if (r < 0 || c < 0 || r >= N || c >= N) return;
-        if (!b.sq[r * N + c]) {
-          out.add(r * N + c);
-          return;
-        }
-      }
-    };
-    beyond(m.square(0), step, false);
-    beyond(m.square(m.len - 1), step, true);
-    for (int i = 0; i < m.len; ++i) {
-      if (!m.tiles[i]) continue;
-      const int sq = m.square(i);
-      out.add(sq);
-      beyond(sq, pstep, false);
-      beyond(sq, pstep, true);
+    explicit Worker(const Lexicon* l) : gen(l, nullptr), best((size_t)1 << BEST_BITS), at(PLIES) { forget(); }
+    void forget() {
+      plays.clear();
+      lists.assign((size_t)1 << 13, List());
+      nlists = 0;
     }
-  }
-
-  // Does play m (on board b) form a word with a tile placed since the root?
-  static bool touches_new(const Board& b, const Move& m, const SqSet& fresh) {
-    const int pstep = m.dir == 0 ? N : 1;
-    for (int i = 0; i < m.len; ++i) {
-      const int sq = m.square(i);
-      if (!m.tiles[i]) {
-        if (fresh.has(sq)) return true;
-        continue;
-      }
-      const int r = sq / N, c = sq % N;
-      for (int dir = -1; dir <= 1; dir += 2) {
-        int rr = r, cc = c;
-        while (true) {
-          if (pstep == N) rr += dir;
-          else cc += dir;
-          if (rr < 0 || cc < 0 || rr >= N || cc >= N) break;
-          const int t = rr * N + cc;
-          if (!b.sq[t]) break;
-          if (fresh.has(t)) return true;
-        }
-      }
+    void start(int number) {
+      id = number;
+      nodes = 0;
+      std::memset(killer, 0, sizeof killer);
     }
-    return false;
-  }
+  };
+  static constexpr int BEST_BITS = 15;
+  static constexpr size_t MAX_PLAYS = (size_t)1 << 19;  // in the lists of a thread, before all are forgotten: 10 MB
 
   const Lexicon* lex_;
+  std::vector<std::unique_ptr<Worker>> workers_;
+  Rack rack_[2];            // the racks at the root, the side to move there first
+  u32 unit_[2][NLET] = {};  // what a tile adds to Play::used: four bits for every different one of the rack
+  u64 rack_key_[2] = {0, 0};
   std::vector<TTE> tt_;
   u64 tt_mask_ = 0;
   int tt_bits_ = 0;
-  u64 zsq_[NSQ][64];
-  u64 zrack_[2][NLET][16];
-  u64 zside_;
-  u64 zpass_[8];
-  u64 zzero_[8];
   double deadline_ = 0;
   long max_nodes_ = 0;
   std::atomic<bool> stop_{false};
@@ -5290,22 +5445,180 @@ class EndgameSolver {
   u8 gen_ = 0;
   int default_bits_ = 20;
 
+  void set_racks(const Rack& me, const Rack& opp) {
+    rack_[0] = me;
+    rack_[1] = opp;
+    for (int p = 0; p < 2; ++p) {
+      int k = 0;
+      rack_key_[p] = 0;
+      for (int L = 0; L < NLET; ++L) {
+        unit_[p][L] = rack_[p].c[L] ? 1u << (4 * k++) : 0;
+        if (rack_[p].c[L]) rack_key_[p] = mix64(rack_key_[p] ^ (u64)(32 * rack_[p].c[L] + L));
+      }
+    }
+  }
+  State start(const Board& b) const {
+    State s;
+    s.b = b;
+    for (int p = 0; p < 2; ++p) {
+      for (int L = 0; L < NLET; ++L) s.have[p] += (u32)rack_[p].c[L] * unit_[p][L];
+      s.n[p] = rack_[p].n;
+      s.face[p] = rack_[p].face();
+    }
+    return s;
+  }
+  // Whether the tiles left can make a play: no count of `used` above that of `have`.
+  static bool enough(u32 have, u32 used) { return (((have | 0x88888888u) - used) & 0x88888888u) == 0x88888888u; }
+
+  // Where the list with that key is, or would be.
+  static Worker::List* find(Worker& w, u64 key) {
+    const size_t mask = w.lists.size() - 1;
+    size_t h = (size_t)(key >> 20) & mask;
+    while (w.lists[h].key && w.lists[h].key != key) h = (h + 1) & mask;
+    return &w.lists[h];
+  }
+  // The plays of a side's whole rack on line o (0 to 14 the rows, 15 to 29 the columns).
+  Worker::List list(Worker& w, const Board& b, int side, int o) {
+    using List = Worker::List;
+    const u64 key = b.look[o / N][o % N] ^ rack_key_[side];
+    const List* const at = find(w, key);
+    if (at->key) return *at;
+    if (w.plays.size() > MAX_PLAYS) w.forget();
+    if (++w.nlists * 2 > w.lists.size()) {  // twice as many places
+      std::vector<List> old(w.lists.size() * 2);
+      old.swap(w.lists);
+      for (const List& l : old)
+        if (l.key) *find(w, l.key) = l;
+    }
+    List l;
+    l.key = key;
+    l.first = (u32)w.plays.size();
+    w.gen.line_plays(b, rack_[side], unit_[side], o / N, o % N, w.plays);
+    l.n = (u32)w.plays.size() - l.first;
+    return *find(w, key) = l;
+  }
+  // The points of the tiles a side has left, highest first.
+  void points_of(int side, u32 have, u8* points) const {
+    int n = 0;
+    for (int L = 0; L < NLET; ++L) {
+      const u32 unit = unit_[side][L];
+      for (u32 c = unit ? have / unit & 15u : 0; c > 0; --c) {
+        int i = n++;
+        for (; i > 0 && points[i - 1] < TILE_SCORE[L]; --i) points[i] = points[i - 1];
+        points[i] = (u8)TILE_SCORE[L];
+      }
+    }
+  }
+  // The order in which moves are tried.  Of two that differ one is always first, so that it is the same everywhere.
+  static bool goes_first(const Play& a, const Play& b) {
+    if (a.order != b.order) return a.order > b.order;
+    if (a.line != b.line) return a.line < b.line;
+    if (a.lo != b.lo) return a.lo < b.lo;
+    if (a.word != b.word) return a.word < b.word;
+    return a.blank != b.blank ? a.blank < b.blank : a.blank2 < b.blank2;
+  }
+  // All plays of the side to move.
+  void moves(Worker& w, const State& s, int side, std::vector<Play>& out) {
+    out.clear();
+    if (!s.n[side]) return;
+    const u32 have = s.have[side];
+    for (int o = 0; o < 2 * N; ++o) {
+      const auto l = list(w, s.b, side, o);
+      for (u32 i = l.first; i < l.first + l.n; ++i)
+        if (enough(have, w.plays[i].used)) out.push_back(w.plays[i]);
+    }
+  }
+  // The play a greedy player makes: one that goes out, else the highest score.  Returns the score, GOES_OUT more if it
+  // goes out, or -1: there is no play.
+  int greedy(Worker& w, const State& s, int side, Play& out) {
+    const u32 have = s.have[side];
+    int most = -1, from = 0, place = 0;
+    int later[2 * N], nlater = 0;  // lines without a list, looked at last and only if they could have the best play
+    u8 points[RACK_SIZE];
+    for (int i = 0; i < 2 * N + nlater; ++i) {
+      const int o = i < 2 * N ? i : later[i - 2 * N];
+      const u64 key = s.b.look[o / N][o % N] ^ rack_key_[side], h = (key + have) * 0x9E3779B97F4A7C15ULL;
+      Worker::Best& e = w.best[(size_t)(h >> (64 - BEST_BITS))];
+      const u32 tag = (u32)h | 1u;
+      if (e.tag != tag) {
+        if (i >= 2 * N) {
+          if (i == 2 * N) points_of(side, have, points);
+          if (w.gen.line_bound(s.b, points, s.n[side], GOES_OUT, o / N, o % N) < most) continue;
+        } else if (!find(w, key)->key) {
+          later[nlater++] = o;
+          continue;
+        }
+        const auto l = list(w, s.b, side, o);
+        e.tag = tag;
+        e.value = -1;
+        const Play* const of = w.plays.data() + l.first;
+        for (u32 i = 0; i < l.n; ++i) {
+          if (!enough(have, of[i].used)) continue;
+          const int v = of[i].score + (of[i].used == have ? GOES_OUT : 0);
+          if (v < e.value || (v == e.value && !goes_first(of[i], of[e.at]))) continue;
+          e.value = (i16)v;
+          e.at = (u16)i;
+        }
+      }
+      if (e.value > most || (e.value == most && o < from)) {
+        most = e.value;
+        from = o;
+        place = e.at;
+      }
+    }
+    if (most < 0) return -1;
+    const auto l = list(w, s.b, side, from);
+    if ((u32)place < l.n) out = w.plays[l.first + (u32)place];
+    if ((u32)place < l.n && enough(have, out.used) && out.score + (out.used == have ? GOES_OUT : 0) == most) return most;
+    std::vector<Play> all;  // another line and rack with the same tag: about once in a billion steps
+    moves(w, s, side, all);
+    most = -1;
+    for (const Play& p : all)
+      if (p.score + (p.used == have ? GOES_OUT : 0) > most) {
+        most = p.score + (p.used == have ? GOES_OUT : 0);
+        out = p;
+      }
+    return most;
+  }
+
+  Move as_move(const Board& b, const Play& p) const {
+    Move m;
+    if (p.line == PASS) return m;
+    m.type = MT_PLACE;
+    m.dir = p.line >= N;
+    const u8 at = (u8)(p.line % N);
+    m.row = m.dir ? p.lo : at;
+    m.col = m.dir ? at : p.lo;
+    m.len = (u8)(p.hi - p.lo + 1);
+    m.score = p.score;
+    const u8* w = lex_->wl_letters.data() + p.word;
+    for (int i = 0; i < m.len; ++i) {
+      if (b.sq[m.square(i)]) continue;
+      const int on = p.lo + i;
+      m.tiles[i] = (u8)(w[i] | (on == p.blank || on == p.blank2 ? BLANK_BIT : 0));
+      ++m.ntiles;
+    }
+    return m;
+  }
+  void play(State& s, int side, const Play& p) const {
+    s.b.place(*lex_, as_move(s.b, p));
+    s.have[side] -= p.used;
+    s.n[side] -= p.ntiles;
+    s.face[side] -= p.face;
+  }
+
   static u64 digest(const TTE& e) {
-    u64 h = mix64(((u64)(u16)e.value << 48) ^ ((u64)e.depth << 40) ^ ((u64)e.flag << 32) ^ ((u64)e.mtype << 24) ^
-                  ((u64)e.mrow << 16) ^ ((u64)e.mcol << 8) ^ e.mdir);
-    h = mix64(h ^ ((u64)e.mlen << 40) ^ ((u64)e.mntiles << 32) ^ (u64)(u16)e.mscore);
-    u64 t1 = 0, t2 = 0;
-    std::memcpy(&t1, e.mtiles, 8);
-    std::memcpy(&t2, e.mtiles + 8, 7);
-    return mix64(h ^ t1) ^ mix64(t2 + 0x51ED270B27);
+    const u64 a = (u64)(u16)e.value | (u64)e.depth << 16 | (u64)e.flag << 24 | (u64)e.line << 32 | (u64)e.lo << 40 | (u64)e.hi << 48;
+    const u64 b = (u64)e.word | (u64)(u16)e.score << 32 | (u64)(u8)e.blank << 48 | (u64)(u8)e.blank2 << 56;
+    return mix64(a ^ mix64(b));
   }
   bool probe(u64 key, TTE& out) const {
     out = tt_[key & tt_mask_];
     return out.flag != 0 && (out.check ^ digest(out)) == key;
   }
-  void store(u64 key, int value, u8 depth, u8 flag, const Move* m) {
+  void store(u64 key, int value, u8 depth, u8 flag, const Play* m) {
     TTE& slot = tt_[key & tt_mask_];
-    TTE old = slot;
+    const TTE old = slot;
     const bool old_ok = old.flag != 0 && (old.check ^ digest(old)) == key;
     if (old_ok && old.depth == DEPTH_EXACT && depth != DEPTH_EXACT) return;  // keep proven results
     // Play-out estimates at the leaves are plentiful: they never evict a searched
@@ -5315,132 +5628,84 @@ class EndgameSolver {
     e.value = (i16)std::max(-32000, std::min(32000, value));
     e.depth = depth;
     e.flag = flag;
-    if (m) {
-      e.mtype = m->type;
-      e.mrow = m->row;
-      e.mcol = m->col;
-      e.mdir = m->dir;
-      e.mlen = m->len;
-      e.mntiles = m->ntiles;
-      e.mscore = m->score;
-      std::memcpy(e.mtiles, m->tiles, N);
-    }
     e.gen = gen_;
+    if (m) {
+      e.line = m->line;
+      e.lo = m->lo;
+      e.hi = m->hi;
+      e.word = m->word;
+      e.score = m->score;
+      e.blank = m->blank;
+      e.blank2 = m->blank2;
+    }
     e.check = key ^ digest(e);
     slot = e;
   }
-  static bool unpack(const TTE& e, Move& m) {
-    if (e.mtype == 255) return false;
-    m = Move();
-    m.type = e.mtype;
-    m.row = e.mrow;
-    m.col = e.mcol;
-    m.dir = e.mdir;
-    m.len = e.mlen;
-    m.ntiles = e.mntiles;
-    m.score = e.mscore;
-    std::memcpy(m.tiles, e.mtiles, N);
-    return true;
-  }
-  static bool quick_legal(const Board& b, const Rack& mine, const Move& m) {
-    if (m.type == MT_PASS) return true;
-    if (m.type != MT_PLACE || m.len == 0 || m.len > N) return false;
-    if (!mine.contains(m.used())) return false;
-    for (int i = 0; i < m.len; ++i) {
-      const int s = m.square(i);
-      if (s < 0 || s >= NSQ) return false;
-      if (m.tiles[i] ? b.sq[s] != 0 : b.sq[s] == 0) return false;
-    }
-    return true;
-  }
-
-  static int tile_code(u8 t) { return (t & 31) + ((t & BLANK_BIT) ? 26 : 0); }
-  u64 board_hash(const Board& b) const {
-    u64 h = 0;
-    for (int s = 0; s < NSQ; ++s)
-      if (b.sq[s]) h ^= zsq_[s][tile_code(b.sq[s])];
-    return h;
-  }
-  u64 full_key(u64 bh, const Rack* r, int side, int passes, int zeros) const {
-    u64 k = salt_ ^ bh ^ (side ? zside_ : 0) ^ zpass_[passes & 7] ^ zzero_[std::min(zeros, 7)];
-    for (int p = 0; p < 2; ++p) {
-      const int q = side ^ p;  // racks relative to the side to move
-      for (int L = 0; L < NLET; ++L)
-        if (r[q].c[L]) k ^= zrack_[p][L][r[q].c[L] & 15];
-    }
-    return k;
-  }
-
-  // Search order: going out first, then by score plus the value of tiles unloaded.
-  static void order(Worker& w, std::vector<Move>& mv, int rack_n, int opp_face, int ply) {
-    for (auto& m : mv) {
-      float key;
-      if (m.type == MT_PLACE && m.ntiles == rack_n) key = 1e8f + (float)m.score + 2.f * (float)opp_face;
-      else if (m.type == MT_PASS) key = -1e8f;
-      else {
-        key = (float)m.score + 2.0f * (float)m.played_face() + 1.5f * (float)m.ntiles;
-        if (ply >= 0 && ply < 64) {
-          const u32 h = m.hash();
-          if (h == w.killer[ply][0] || h == w.killer[ply][1]) key += 1e7f;
-        }
+  // The move of an entry; false if it has none that can be made here.
+  bool unpack(const State& s, int side, const TTE& e, Play& p) const {
+    if (e.line == NO_MOVE) return false;
+    p = Play();
+    p.line = e.line;
+    if (e.line == PASS) return true;
+    if (e.line >= 2 * N || e.lo > e.hi || e.hi >= N || (size_t)e.word + N >= lex_->wl_letters.size()) return false;
+    p.lo = e.lo;
+    p.hi = e.hi;
+    p.word = e.word;
+    p.score = e.score;
+    p.blank = e.blank;
+    p.blank2 = e.blank2;
+    const u8* w = lex_->wl_letters.data() + e.word;
+    for (int i = e.lo; i <= e.hi; ++i) {
+      const u8 t = s.b.sq[e.line < N ? e.line * N + i : i * N + (e.line - N)];
+      const int L = w[i - e.lo];
+      if (t) {
+        if ((t & 31) != L) return false;
+        continue;
       }
-      m.equity = key;
+      const bool blank = i == e.blank || i == e.blank2;
+      const u32 unit = unit_[side][blank ? BLANK : L];
+      if (!unit || L < 1 || L > 26) return false;
+      p.used += unit;
+      p.face = (u8)(p.face + (blank ? 0 : TILE_SCORE[L]));
+      ++p.ntiles;
     }
-    std::stable_sort(mv.begin(), mv.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
+    return p.ntiles && p.ntiles <= s.n[side] && enough(s.have[side], p.used);
+  }
+  u64 full_key(const State& s, int side, int passes, int zeros) const {
+    u64 h = 0;
+    for (int r = 0; r < N; ++r) h += s.b.look[0][r];
+    return mix64(h ^ salt_) ^ mix64((u64)s.have[0] << 32 | s.have[1]) ^
+           mix64(0x5157ull + (u64)(side | (passes & 7) << 1 | std::min(zeros, 7) << 4));
   }
 
   // Leaf estimate at the depth limit: both sides in turn play their highest-scoring
   // play (going out first) until the game ends; returns the spread gained by `side`.
   // Once the search is stopped the value is meaningless (callers check stop_).
-  int greedy_playout(Worker& w, const Board& b0, const Rack* r0, int side0, int passes, int zeros, const SqSet& fresh0,
-                     int ply) {
-    Board b = b0;
-    Rack r[2] = {r0[0], r0[1]};
-    SqSet fresh = fresh0;
+  int greedy_playout(Worker& w, const State& from, State& s, int side0, int passes, int zeros) {
+    s = from;
     int side = side0, spread = 0;
-    for (int step = 0; step < 12 && ply + step < 63; ++step) {
+    for (int step = 0; step < 12; ++step) {
       if (out_of_time(w)) return 0;
-      const Rack& mine = r[side];
-      const Rack& theirs = r[side ^ 1];
       const int sign = side == side0 ? 1 : -1;
-      std::vector<Move>& mv = w.stack[ply + step];
-      gen_moves(w, b, mine, theirs, side, fresh, mv);
-      const Move* best = nullptr;
-      int best_key = -1000000;
-      for (const Move& m : mv) {
-        if (m.type != MT_PLACE) continue;
-        const int k = m.ntiles == mine.n ? 100000 + m.score : m.score;
-        if (k > best_key) {
-          best_key = k;
-          best = &m;
-        }
-      }
-      if (!best) {  // must pass
+      Play p;
+      const int value = greedy(w, s, side, p);
+      if (value < 0) {  // must pass
         ++passes;
         ++zeros;
-        if (passes >= 2 || zeros >= 6) return spread + sign * (theirs.face() - mine.face());
+        if (passes >= 2 || zeros >= 6) return spread + sign * (s.face[side ^ 1] - s.face[side]);
         side ^= 1;
         continue;
       }
+      if (value >= GOES_OUT) return spread + sign * (p.score + 2 * s.face[side ^ 1]);
       passes = 0;
-      const Move m = *best;
-      if (m.ntiles == mine.n) return spread + sign * (m.score + 2 * theirs.face());
-      spread += sign * m.score;
-      zeros = m.score == 0 ? zeros + 1 : 0;
-      b.place(*lex_, m);
-      for (int i = 0; i < m.len; ++i)
-        if (m.tiles[i]) fresh.add(m.square(i));
-      r[side].sub_all(m.used());
+      spread += sign * p.score;
+      zeros = p.score == 0 ? zeros + 1 : 0;
+      play(s, side, p);
       side ^= 1;
       if (zeros >= 6) break;  // six scoreless turns: the game ends as below
     }
     // Game over or not finished: each side is charged its remaining tiles.
-    return spread + (side == side0 ? 1 : -1) * (r[side ^ 1].face() - r[side].face());
-  }
-
-  static int leaf_eval(const Rack& mine, const Rack& theirs) {
-    // Cheap guess: whoever keeps more face value is worse off.
-    return theirs.face() - mine.face();
+    return spread + (side == side0 ? 1 : -1) * (s.face[side ^ 1] - s.face[side]);
   }
 
   bool out_of_time(Worker& w) {
@@ -5456,131 +5721,39 @@ class EndgameSolver {
     return false;
   }
 
-  void gen_moves(Worker& w, const Board& b, const Rack& mine, const Rack& theirs, int side, const SqSet& fresh,
-                 std::vector<Move>& mv) {
-    mv.clear();
-    EvalCtx ctx;
-    ctx.bag = 0;
-    ctx.opp_face = theirs.face();
-    ctx.allow_exchange = false;
-    ctx.use_leaves = false;
-    const std::vector<RootMove>& rl = root_moves_[side];
-    if (rl.empty() && !fresh.any()) {
-      w.gen.generate_all(b, mine, ctx, mv);
-      return;
-    }
-    // 1. Root plays still available: squares untouched and tiles still on the rack.
-    for (const RootMove& rm : rl) {
-      if (rm.sens.meets(fresh)) continue;
-      int8_t left[NLET];
-      std::memcpy(left, mine.c, NLET);
-      bool ok = true;
-      for (int i = 0; i < rm.nneed && ok; ++i) ok = --left[rm.need[i]] >= 0;
-      if (ok) mv.push_back(rm.m);
-    }
-    // 2. Plays that form words with tiles placed since the root.
-    if (fresh.any()) {
-      bool anchors[NSQ];
-      std::memset(anchors, 0, sizeof anchors);
-      for (int sq = 0; sq < NSQ; ++sq) {
-        if (!fresh.has(sq)) continue;
-        // ends of the horizontal and vertical runs of tiles through sq
-        const int r = sq / N, c = sq % N;
-        int c0 = c, c1 = c, r0 = r, r1 = r;
-        while (c0 > 0 && b.sq[r * N + c0 - 1]) --c0;
-        while (c1 < N - 1 && b.sq[r * N + c1 + 1]) ++c1;
-        while (r0 > 0 && b.sq[(r0 - 1) * N + c]) --r0;
-        while (r1 < N - 1 && b.sq[(r1 + 1) * N + c]) ++r1;
-        if (c0 > 0) anchors[r * N + c0 - 1] = true;
-        if (c1 < N - 1) anchors[r * N + c1 + 1] = true;
-        if (r0 > 0) anchors[(r0 - 1) * N + c] = true;
-        if (r1 < N - 1) anchors[(r1 + 1) * N + c] = true;
-      }
-      w.tmp.clear();
-      w.gen.generate_near(b, mine, ctx, anchors, w.tmp);
-      for (const Move& m : w.tmp)
-        if (touches_new(b, m, fresh)) mv.push_back(m);
-    }
-    Move pass;
-    pass.type = MT_PASS;
-    mv.push_back(pass);
+  static u32 hash_of(const Play& p) {
+    return (u32)(mix64((u64)p.word << 24 | (u64)p.line << 16 | (u64)p.lo << 8 | (u64)((p.blank + 1) * 16 + p.blank2 + 1)) >> 32) | 1u;
   }
 
-  void build_root_moves(const Board& b, const Rack* r) {
-    MoveGen gen(lex_, nullptr);
-    for (int side = 0; side < 2; ++side) {
-      std::vector<Move> all;
-      EvalCtx ctx;
-      ctx.bag = 0;
-      ctx.opp_face = r[side ^ 1].face();
-      ctx.allow_exchange = false;
-      ctx.use_leaves = false;
-      ctx.add_pass = false;
-      gen.generate_all(b, r[side], ctx, all);
-      root_moves_[side].clear();
-      root_moves_[side].reserve(all.size());
-      for (const Move& m : all) {
-        if (m.type != MT_PLACE) continue;
-        RootMove rm;
-        rm.m = m;
-        add_sensitive(b, m, rm.sens);
-        rm.nneed = 0;
-        for (int i = 0; i < m.len; ++i)
-          if (m.tiles[i]) rm.need[rm.nneed++] = (u8)tile_rack_code(m.tiles[i]);
-        root_moves_[side].push_back(rm);
-      }
+  // Value (for the side to move at ply `ply`) of playing m, i.e. m.score - value(child).
+  int child_value(Worker& w, int side, int passes, int zeros, const Play& m, int depth, int alpha, int beta, int ply, bool& exact) {
+    const State& s = w.at[ply];
+    State& next = w.at[ply + 1];
+    exact = true;
+    if (m.line == PASS) {
+      next = s;
+      return -negamax(w, side ^ 1, passes + 1, zeros + 1, depth - 1, -beta, -alpha, ply + 1, exact);
     }
+    if (m.used == s.have[side]) return m.score + 2 * s.face[side ^ 1];
+    next = s;
+    play(next, side, m);
+    return m.score - negamax(w, side ^ 1, 0, m.score == 0 ? zeros + 1 : 0, depth - 1, -beta + m.score, -alpha + m.score, ply + 1, exact);
   }
 
-  // Value (for the side to move at `b`) of playing m, i.e. m.score - value(child).
-  int child_value(Worker& w, const Board& b, const Rack* r, int side, int passes, int zeros, u64 bh, const SqSet& fresh,
-                  const Move& m, int depth, int alpha, int beta, int ply, bool& exact) {
-    const Rack& mine = r[side];
-    const Rack& theirs = r[side ^ 1];
-    if (m.type == MT_PLACE && m.ntiles == mine.n) {
-      exact = true;
-      return m.score + 2 * theirs.face();
-    }
-    if (m.type == MT_PASS) {
-      bool ex = true;
-      const int v = -negamax(w, b, r, side ^ 1, passes + 1, zeros + 1, bh, fresh, depth - 1, -beta, -alpha, ply + 1, ex);
-      exact = ex;
-      return v;
-    }
-    Board nb = b;
-    nb.place(*lex_, m);
-    u64 nbh = bh;
-    SqSet nf = fresh;
-    for (int i = 0; i < m.len; ++i)
-      if (m.tiles[i]) {
-        nbh ^= zsq_[m.square(i)][tile_code(m.tiles[i])];
-        nf.add(m.square(i));
-      }
-    Rack nr[2] = {r[0], r[1]};
-    nr[side].sub_all(m.used());
-    bool ex = true;
-    const int v = m.score - negamax(w, nb, nr, side ^ 1, 0, m.score == 0 ? zeros + 1 : 0, nbh, nf, depth - 1, -beta + m.score,
-                                    -alpha + m.score, ply + 1, ex);
-    exact = ex;
-    return v;
-  }
-
-  int negamax(Worker& w, const Board& b, const Rack* r, int side, int passes, int zeros, u64 bh, const SqSet& fresh, int depth,
-              int alpha, int beta, int ply, bool& exact) {
+  int negamax(Worker& w, int side, int passes, int zeros, int depth, int alpha, int beta, int ply, bool& exact) {
     ++w.nodes;
     if (out_of_time(w)) {
       exact = false;
       return 0;
     }
-    const Rack& mine = r[side];
-    const Rack& theirs = r[side ^ 1];
+    const State& s = w.at[ply];
     if (passes >= 2 || zeros >= 6) {
       exact = true;
-      return theirs.face() - mine.face();
+      return s.face[side ^ 1] - s.face[side];
     }
-    const u64 key = full_key(bh, r, side, passes, zeros);
+    const u64 key = full_key(s, side, passes, zeros);
     TTE e;
-    Move ttm;
+    Play ttm;
     bool have_tt = false;
     if (probe(key, e)) {
       if (e.depth >= depth) {
@@ -5590,33 +5763,30 @@ class EndgameSolver {
           return e.value;
         }
       }
-      have_tt = unpack(e, ttm) && quick_legal(b, mine, ttm);
+      have_tt = unpack(s, side, e, ttm);
     }
-    if (depth <= 0 || ply >= 60) {
+    if (depth <= 0 || ply >= PLIES - 2) {
       exact = false;
-      if (ply >= 60) return leaf_eval(mine, theirs);
-      const int v = greedy_playout(w, b, r, side, passes, zeros, fresh, ply);
+      const int v = greedy_playout(w, s, w.at[ply + 1], side, passes, zeros);
       if (!stop_.load(std::memory_order_relaxed)) store(key, v, 0, F_EXACT, nullptr);
       return v;
     }
     const int alpha0 = alpha;
     int best = -100000;
-    Move best_move;
+    Play best_move;
     bool have_best = false;
     bool all_exact = true;
     int searched = 0;
     bool cut = false;
-    auto consider = [&](const Move& m) {
+    auto consider = [&](const Play& m) {
       bool ex = true;
       int v;
       if (searched == 0) {
-        v = child_value(w, b, r, side, passes, zeros, bh, fresh, m, depth, alpha, beta, ply, ex);
+        v = child_value(w, side, passes, zeros, m, depth, alpha, beta, ply, ex);
       } else {
-        v = child_value(w, b, r, side, passes, zeros, bh, fresh, m, depth, alpha, alpha + 1, ply, ex);
-        if (!stop_.load(std::memory_order_relaxed) && v > alpha && v < beta) {
-          ex = true;
-          v = child_value(w, b, r, side, passes, zeros, bh, fresh, m, depth, alpha, beta, ply, ex);
-        }
+        v = child_value(w, side, passes, zeros, m, depth, alpha, alpha + 1, ply, ex);
+        if (!stop_.load(std::memory_order_relaxed) && v > alpha && v < beta)
+          v = child_value(w, side, passes, zeros, m, depth, alpha, beta, ply, ex);
       }
       if (stop_.load(std::memory_order_relaxed)) return;
       ++searched;
@@ -5629,8 +5799,8 @@ class EndgameSolver {
       if (v > alpha) alpha = v;
       if (alpha >= beta) {
         cut = true;
-        if (m.type == MT_PLACE && ply < 64) {
-          const u32 h = m.hash();
+        if (m.line != PASS) {
+          const u32 h = hash_of(m);
           if (w.killer[ply][0] != h) {
             w.killer[ply][1] = w.killer[ply][0];
             w.killer[ply][0] = h;
@@ -5640,13 +5810,15 @@ class EndgameSolver {
     };
     if (have_tt) consider(ttm);
     if (!cut && !stop_.load(std::memory_order_relaxed)) {
-      std::vector<Move>& mv = w.stack[ply];
-      gen_moves(w, b, mine, theirs, side, fresh, mv);
-      order(w, mv, mine.n, theirs.face(), ply);
-      const u32 th = have_tt ? ttm.hash() : 0;
+      std::vector<Play>& mv = w.tried[ply];
+      moves(w, s, side, mv);
+      put_in_order(w, s, side, ply, mv);
       for (size_t i = 0; i < mv.size() && !cut; ++i) {
-        const Move m = mv[i];  // copy: children reuse deeper stack slots only, but be safe
-        if (have_tt && m.hash() == th && m.same_as(ttm)) continue;
+        // The first few one by one, as one of them often settles it; then the rest at once.
+        if (i < 3) std::iter_swap(mv.begin() + (long)i, std::min_element(mv.begin() + (long)i, mv.end(), goes_first));
+        else if (i == 3) std::sort(mv.begin() + 3, mv.end(), goes_first);
+        const Play m = mv[i];
+        if (have_tt && same(m, ttm)) continue;
         consider(m);
         if (stop_.load(std::memory_order_relaxed)) break;
       }
@@ -5660,28 +5832,42 @@ class EndgameSolver {
     store(key, best, all_exact ? DEPTH_EXACT : (u8)std::min(depth, 254), flag, have_best ? &best_move : nullptr);
     return best;
   }
+  static bool same(const Play& a, const Play& b) {
+    return a.line == b.line && a.lo == b.lo && a.word == b.word && a.blank == b.blank && a.blank2 == b.blank2;
+  }
+  // Search order: going out first, then what cut the search at this ply before, then by score plus the value of
+  // tiles unloaded (Play::order as it comes); passing last.
+  void put_in_order(const Worker& w, const State& s, int side, int ply, std::vector<Play>& mv) const {
+    const u32 k0 = ply >= 0 ? w.killer[ply][0] : 0, k1 = ply >= 0 ? w.killer[ply][1] : 0;
+    for (Play& p : mv) {
+      if (p.used == s.have[side]) {
+        p.order = (i16)(20000 + p.score);
+      } else if (k0 || k1) {
+        const u32 h = hash_of(p);
+        if (h == k0 || h == k1) p.order = (i16)(p.order + 10000);
+      }
+    }
+    Play pass;
+    pass.line = PASS;
+    pass.order = -30000;
+    mv.push_back(pass);
+  }
 
   // Iterative deepening at the root.  Worker 0 reports results; helpers only feed the
   // shared table (odd helpers search one ply deeper to diversify).
-  void root_search(Worker& w, const Board& b, const Rack& me, const Rack& opp, int zeros, const EndgameParams& p,
-                   EndgameResult& R, double t0) {
-    Rack r[2] = {me, opp};
-    const u64 bh = board_hash(b);
-    const SqSet none;
-    std::vector<Move> root;
-    gen_moves(w, b, me, opp, 0, none, root);
-    order(w, root, me.n, opp.face(), -1);
-    if (root.empty()) {
-      R.best = Move();
-      return;
-    }
+  void root_search(Worker& w, const State& at, int zeros, const EndgameParams& p, EndgameResult& R, double t0) {
+    w.at[0] = at;
+    std::vector<Play> root;
+    moves(w, at, 0, root);
+    put_in_order(w, at, 0, -1, root);
+    std::sort(root.begin(), root.end(), goes_first);
     std::vector<int> vals(root.size(), 0);
-    Move best = root[0];
+    Play best = root[0];
     int best_val = 0;
     // Depth 0: both sides play greedily to the end.  A first estimate of the value,
     // for when not even one ply of search fits in the time limit.
     if (w.id == 0) {
-      const int v = greedy_playout(w, b, r, 0, 0, zeros, none, 0);
+      const int v = greedy_playout(w, at, w.at[1], 0, 0, zeros);
       if (!stop_.load()) {
         best_val = v;
         R.depth = 0;
@@ -5696,17 +5882,14 @@ class EndgameSolver {
       std::vector<int> nv(root.size(), -100000);
       bool finished = true;
       for (size_t i = 0; i < root.size(); ++i) {
-        const Move& m = root[i];
+        const Play& m = root[i];
         bool ex = true;
         int v;
         if (i == 0) {
-          v = child_value(w, b, r, 0, 0, zeros, bh, none, m, depth, alpha, beta, 0, ex);
+          v = child_value(w, 0, 0, zeros, m, depth, alpha, beta, 0, ex);
         } else {
-          v = child_value(w, b, r, 0, 0, zeros, bh, none, m, depth, alpha, alpha + 1, 0, ex);
-          if (!stop_.load() && v > alpha) {
-            ex = true;
-            v = child_value(w, b, r, 0, 0, zeros, bh, none, m, depth, alpha, beta, 0, ex);
-          }
+          v = child_value(w, 0, 0, zeros, m, depth, alpha, alpha + 1, 0, ex);
+          if (!stop_.load() && v > alpha) v = child_value(w, 0, 0, zeros, m, depth, alpha, beta, 0, ex);
         }
         if (stop_.load()) {
           finished = false;
@@ -5723,18 +5906,18 @@ class EndgameSolver {
       if (!finished) {
         // A move that beat the previous best in the unfinished iteration is trusted.
         if (it_best > 0) {
-          best = root[it_best];
+          best = root[(size_t)it_best];
           best_val = it_val;
         }
         break;
       }
-      best = root[it_best];
+      best = root[(size_t)it_best];
       best_val = it_val;
       if (w.id == 0) R.depth = depth;
       std::vector<size_t> idx(root.size());
       std::iota(idx.begin(), idx.end(), 0);
       std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return nv[x] > nv[y]; });
-      std::vector<Move> nr;
+      std::vector<Play> nr;
       std::vector<int> nvals;
       for (size_t k : idx) {
         nr.push_back(root[k]);
@@ -5743,7 +5926,7 @@ class EndgameSolver {
       root.swap(nr);
       vals.swap(nvals);
       if (p.verbose && w.id == 0)
-        std::cerr << fmt("  endgame depth %2d: best %-22s value %+4d  %.2fs%s\n", depth, move_str(b, best).c_str(), best_val,
+        std::cerr << fmt("  endgame depth %2d: best %-22s value %+4d  %.2fs%s\n", depth, move_str(at.b, as_move(at.b, best)).c_str(), best_val,
                          now_s() - t0, all_exact ? "  (exact)" : "");
       if (all_exact) {
         if (w.id == 0) R.solved = true;
@@ -5752,28 +5935,30 @@ class EndgameSolver {
       if (now_s() > deadline_ || stop_.load()) break;
     }
     if (w.id == 0) {
-      R.best = best;
+      R.best = as_move(at.b, best);
       R.value = best_val;
       R.root.clear();
-      for (size_t i = 0; i < root.size() && i < vals.size(); ++i) R.root.push_back({root[i], vals[i]});
+      for (size_t i = 0; i < root.size() && i < vals.size(); ++i) R.root.push_back({as_move(at.b, root[i]), vals[i]});
     }
   }
 
-  std::vector<Move> principal_variation(const Board& b0, const Rack* r0, int zeros0, const Move& first) {
+  std::vector<Move> principal_variation(State s, int zeros, const Move& first) const {
     std::vector<Move> pv;
-    Board b = b0;
-    Rack r[2] = {r0[0], r0[1]};
-    int side = 0, passes = 0, zeros = zeros0;
+    int side = 0, passes = 0;
     Move m = first;
     for (int ply = 0; ply < 30; ++ply) {
       pv.push_back(m);
       if (m.type == MT_PLACE) {
-        const bool out = m.ntiles == r[side].n;
-        b.place(*lex_, m);
-        r[side].sub_all(m.used());
+        s.b.place(*lex_, m);
+        for (int i = 0; i < m.len; ++i) {
+          if (!m.tiles[i]) continue;
+          s.have[side] -= unit_[side][tile_rack_code(m.tiles[i])];
+          s.face[side] -= tile_face(m.tiles[i]);
+          --s.n[side];
+        }
         passes = 0;
         zeros = m.score == 0 ? zeros + 1 : 0;
-        if (out) break;
+        if (!s.n[side]) break;
       } else {
         ++passes;
         ++zeros;
@@ -5781,9 +5966,9 @@ class EndgameSolver {
       side ^= 1;
       if (passes >= 2 || zeros >= 6) break;
       TTE e;
-      Move nm;
-      if (!probe(full_key(board_hash(b), r, side, passes, zeros), e) || !unpack(e, nm) || !quick_legal(b, r[side], nm)) break;
-      m = nm;
+      Play p;
+      if (!probe(full_key(s, side, passes, zeros), e) || !unpack(s, side, e, p)) break;
+      m = as_move(s.b, p);
     }
     return pv;
   }
@@ -5869,8 +6054,9 @@ class PreEndgameSolver {
         for (int t = 0; t < nt; ++t)
           if (!jobs[c * nt + t].exact) which.push_back(c * nt + t);
       std::atomic<size_t> next{0};
-      auto worker = [&]() {
-        EndgameSolver eg(lex_, 18);
+      while ((int)solvers_.size() < std::max(1, threads)) solvers_.emplace_back(new EndgameSolver(lex_, 18));
+      auto worker = [&](int id) {
+        EndgameSolver& eg = *solvers_[(size_t)id];
         while (true) {
           const size_t k = next.fetch_add(1);
           if (k >= which.size()) break;
@@ -5897,10 +6083,10 @@ class PreEndgameSolver {
           J.depth = depth;
         }
       };
-      if (threads <= 1) worker();
+      if (threads <= 1) worker(0);
       else {
         std::vector<std::thread> th;
-        for (int i = 0; i < threads; ++i) th.emplace_back(worker);
+        for (int i = 0; i < threads; ++i) th.emplace_back(worker, i);
         for (auto& x : th) x.join();
       }
     };
@@ -5998,6 +6184,7 @@ class PreEndgameSolver {
  private:
   const Lexicon* lex_;
   const LeaveTable* lt_;
+  std::vector<std::unique_ptr<EndgameSolver>> solvers_;  // one a thread, kept from turn to turn
 };
 
 }  // namespace tf
@@ -10429,6 +10616,7 @@ inline void App::cmd_benchendgame(int n, double secs) {
   double tsum = 0, tmax = 0;
   long nodes = 0;
   std::vector<double> times;
+  EndgameSolver es(&lex, 20);  // one for all, as the engine keeps one
   while (done < n) {
     Game G;
     G.reset(r);
@@ -10438,10 +10626,8 @@ inline void App::cmd_benchendgame(int n, double secs) {
     }
     if (G.over) continue;
     Position P = Position::from_game(G);
-    EndgameSolver es(&lex, 22);
     EndgameParams ep;
     ep.time_limit = secs;
-    ep.tt_bits = 22;
     ep.threads = threads;
     const EndgameResult er = es.solve(P.board, P.rack, P.unseen, P.zeros, ep);
     ++done;
