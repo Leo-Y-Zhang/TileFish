@@ -1692,6 +1692,19 @@ repair is in the shared solver; but whole games, and endgames at 0.3 and 1 s, ha
 **Rule, fixed now:** the solver is merged only if in each of the three it is late, by the stricter count, in no more games than the solver before
 plus 3 (a machine can stall under either), and no interval of its score lies entirely below 50%.
 
+**Results (23 December 2026): the rule is met in all three.** 24,000 games, no illegal move or crash. Logs without the moves of the games:
+`endgame-ontime-games-0.1s.jsonl.gz`, `endgame-ontime-0.3s.jsonl.gz`, `endgame-ontime-1s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before | Longest move, new and before |
+|---|---|---|---|---|---|
+| [`endgame-ontime-games-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51446149501) | 16,000 | 50.77% (50.11 to 51.42) | +1.4 (+0.2 to +2.6) | 1 and 1 | 0.14 and 0.16 s |
+| [`endgame-ontime-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51446156607) | 4,000 | 50.24% (50.10 to 50.39) | +0.6 (+0.5 to +0.7) | 0 and 0 | 0.32 and 0.37 s |
+| [`endgame-ontime-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51446163767) | 4,000 | 50.02% (50.00 to 50.06) | +0.2 (+0.1 to +0.2) | 0 and 0 | 1.01 and 1.05 s |
+
+The one late move of the new engine was in a simulation with 64 tiles in the bag. The 95 late positions, replayed five times at 0.1, 0.3 and 1 s
+([run](https://github.com/TilefishDev/TileFish/actions/runs/51446142797)), had 194 late moves in 1,425 with the solver as it was first played, none with the repaired one and none with the one before.
+These matches were made to look at the time, not to prove the score: the 32,000 whole games above gave 50.10%, these 16,000 give 50.77%.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
