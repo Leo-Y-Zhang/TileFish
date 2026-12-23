@@ -1,0 +1,3 @@
+lists/*.dawg
+node_modules/
+.wrangler/

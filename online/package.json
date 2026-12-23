@@ -1,0 +1,14 @@
+{
+  "name": "tilefish-online",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The server that pairs people on the Tilefish page and referees their games",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "lists": "node tools/make-lists.js",
+    "test": "node tools/make-lists.js && node --test",
+    "dev": "node tools/make-lists.js && node dev/server.js"
+  }
+}
