@@ -886,6 +886,10 @@ and `benchendgame` measure speed on fixed positions.
   halves, looks four plies ahead instead of two, and plays out to the end of the game from 13 tiles in the
   bag instead of 7. Against the search before it, it scored 50.8% (50.1 to 51.4) at 3 s a move over 16,000
   games and 50.9% (49.9 to 51.9) at 10 s over 6,000 ([section 18](experiments/README.md)).
+* **The endgame is played nearly without a mistake.** With the bag empty Tilefish now loses 0.04 points a turn at
+  0.1 s instead of 0.84. In matches of nothing but endgames it beats the solver before it: 50.35% (50.26 to 50.45) at
+  0.1 s a move, 50.11% (50.06 to 50.16) at 0.3 s and 50.04% (50.01 to 50.08) at 1 s. Over whole games that is one point
+  of score more a game, too little to show in games won: 50.10% (49.63 to 50.56) over 32,000 ([section 20](experiments/README.md)).
 * **Timed searches keep to their time.** At 0.1 s a move the old search took 19 ms too long, or
   more, on one move in twenty. No batch is now planned to take more than half of the time left.
 * **Windows builds have 8 MB of stack**, as on Linux and macOS. The self-test, which has grown,

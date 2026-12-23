@@ -30,7 +30,9 @@ lists the plays of a row or column for the tiles left to a side (`Choices`), und
 position's moves are thirty such lists; the words that a choice of tiles spells with those played through are remembered too
 (`Fills`). `estimate` judges a move by a play-out on the plays listed: near the horizon a move far below what the side has
 already is not searched (`MARGIN`, `ROOT_MARGIN`; such a result is not marked exact), and a reply that goes out at once is a
-proven bound. Search depths are 1, 2, 4, 6 and so on. Bench: `tools/lab/egrace.sh` (2,294 endgames, exact values kept
+proven bound. Search depths are 1, 2, 4, 6 and so on. With both blanks a side can have 40,000 plays: a long list
+(`LONG_LIST`) is searched by groups of the same tiles (`first_play`), and the clock is read after so much work
+(`Worker::ticks`), not after so many nodes; `tools/lab/egtwo.sh` measures how late it is on 338 such endgames. Bench: `tools/lab/egrace.sh` (2,294 endgames, exact values kept
 in `tools/lab/eg_values.tsv.gz`), profile `tools/lab/egprofile.sh`. The daily endgame's rule has a new number
 (`DAILY_EG_VERSION`), since a budget in nodes now finds other things.
 

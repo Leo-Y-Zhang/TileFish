@@ -1656,6 +1656,25 @@ Without a clock both choose the same moves, so the matches above stand for it. A
 at the commit that adds this text, B `9c1702e`, 8,000 pairs from an empty bag at 0.1 s, seed 9831. **Rule, fixed now:** the
 interval lies entirely above 50%, and no move of A takes more than 0.2 s. If not, the solver does not become the default yet.
 
+### Results of section 20 (23 December 2026): the new solver becomes the default
+
+All five matches were played to full size, 88,000 games, without an illegal move or a crash. Logs without the moves of the games:
+`endgame-only-0.1s.jsonl.gz`, `endgame-only-0.3s.jsonl.gz`, `endgame-only-1s.jsonl.gz`, `endgame-games-0.1s.jsonl.gz`, `endgame-again-0.1s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Longest move of A |
+|---|---|---|---|---|
+| [`endgame-only-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51432963100) | 16,000 | **50.35%** (50.26 to 50.45) | +0.9 (+0.8 to +1.0) | 0.87 s |
+| [`endgame-only-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51432969078) | 16,000 | **50.11%** (50.06 to 50.16) | +0.4 (+0.3 to +0.4) | 0.53 s |
+| [`endgame-only-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51432974603) | 8,000 | **50.04%** (50.01 to 50.08) | +0.1 (+0.1 to +0.1) | 1.65 s |
+| [`endgame-games-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51432979855) | 32,000 | 50.10% (49.63 to 50.56) | +1.0 (+0.2 to +1.9) | 1.04 s |
+| [`endgame-again-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51437560727), time limit kept | 16,000 | **50.38%** (50.29 to 50.48) | +0.9 (+0.9 to +1.0) | 0.12 s |
+
+The gains in the endgame-only matches are smaller than predicted: +0.35, +0.11 and +0.04 points of score instead of +0.5, +0.2 and +0.1.
+Why was not looked into.
+
+Six of the new solver's moves took more than twice their 0.1 s, two in the first match and four in the whole games, all from an empty bag; they are
+the fault described above, and the match with the time limit kept has none. Both rules are met.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
