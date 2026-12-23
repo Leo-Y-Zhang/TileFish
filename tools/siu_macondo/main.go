@@ -64,6 +64,7 @@ func main() {
 			longest = max(longest, took)
 			if took > limit+100*time.Millisecond {
 				late++
+				fmt.Println("LATE:", took.Round(time.Millisecond), best, "|", cgp)
 			}
 			var m *move.Move
 			if err != nil {
