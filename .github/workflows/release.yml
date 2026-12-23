@@ -53,6 +53,7 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, name: windows-x86_64 }
+          - { os: macos-15, name: macos }
           - { os: ubuntu-24.04, name: linux-x86_64, options: "-march=x86-64" }
           - { os: ubuntu-24.04-arm, name: linux-arm64 }
     name: Build ${{ matrix.name }}
@@ -154,7 +155,7 @@ jobs:
           NAME: ${{ needs.check.outputs.name }}
         run: |
           cd dist
-          test "$(ls "$NAME"-*.zip | wc -l)" = 3
+          test "$(ls "$NAME"-*.zip | wc -l)" = 4
           python3 ../tools/release/software_list.py "$NAME" "$NAME"-*.zip > "$NAME.spdx.json"
           sha256sum "$NAME"-*.zip "$NAME.spdx.json" | tee SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -174,6 +175,8 @@ jobs:
       matrix:
         include:
           - { os: windows-2022, name: windows-x86_64 }
+          - { os: macos-15, name: macos }
+          - { os: macos-15-intel, name: macos }
           - { os: ubuntu-22.04, name: linux-x86_64, old: "qemu-x86_64 -cpu Opteron_G1,-pni" }
           - { os: ubuntu-22.04-arm, name: linux-arm64, old: "qemu-aarch64 -cpu cortex-a53" }
     name: Try ${{ matrix.name }} on ${{ matrix.os }}
