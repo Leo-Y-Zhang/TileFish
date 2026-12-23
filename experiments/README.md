@@ -1564,6 +1564,21 @@ With a pair-score SD of 0.30 the 95% intervals are ±0.7 and ±1.1 points of sco
 No interim looks; both are played to full size and reported. Nothing here says anything about searches between one and three
 seconds, about four threads, or about other engines.
 
+### Results of section 18 (23 December 2026): rule 1 is met; from 3 s a search looks four plies ahead, by halves
+
+Both matches were played to full size, 22,000 games, without an illegal move, a crash or a fallback; no move took more than 105%
+of its time. Logs without the moves of the games: `long-3s.jsonl.gz`, `long-10s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) |
+|---|---|---|---|
+| [`long-3s`](https://github.com/TilefishDev/TileFish/actions/runs/51229186210) | 16,000 | **50.76%** (50.11 to 51.40) | +0.6 (−0.6 to +1.8) |
+| [`long-10s`](https://github.com/TilefishDev/TileFish/actions/runs/51294235238) | 6,000 | 50.92% (49.91 to 51.92) | +0.7 (−1.1 to +2.6) |
+
+The interval of `long-3s` lies above 50% and the lower end of `long-10s` above 49%, so `halve=1,plies=4,playout=13` becomes the default for
+searches of 3 s and more of one thread's time. The gain is small, about three quarters of a point of score, and comes from the last third
+of the game: with 1 to 7 tiles in the bag it makes 1.6 points a game more, with 8 to 19 it gives up 0.9 of them. At 10 s alone
+it is not proven (the interval holds 50%); there the rule asked only that it does no harm.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
