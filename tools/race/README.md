@@ -52,8 +52,9 @@ The tasks:
 * **Best static play.** The best move by score and leave value in midgame positions (7 to 80 tiles in the bag) of 60
   games that Tilefish played against itself. All positions are done 10 times over and the fastest time counts. In
   random order each position is new; in the order of play Tilefish still knows the lines that the last move left
-  alone, as it does in a game. MAGPIE and Macondo have worked out the cross-checks of a board when they load it, before
-  the clock starts; Tilefish does that inside the clock.
+  alone, as it does in a game. (It forgets all lines after 2,000, about 67 new positions, so a position done again is
+  new to it.) The cross-checks of a board are worked out when it is loaded, before the clock starts,
+  in all three.
 * **Simulation.** 20 midgame positions, the 15 best candidates by static value, two plies, and 1,000 play-outs
   of every candidate with none dropped. A *position* is one move made on the board: the candidate and the plies after
   it. All three engines count just that in their own code (`R.positions` in Tilefish, `node_count` in MAGPIE's
