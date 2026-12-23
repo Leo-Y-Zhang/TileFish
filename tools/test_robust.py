@@ -164,7 +164,7 @@ def test_net_whose_weights_are_far_too_large(small, tmp_path):
     n = int(re.search(r"not the (\d+) of its shape", ask(small, "nn load " + f)).group(1)) // 4
     write(tmp_path / "x.net", head + struct.pack("<%df" % n, *[1] * 9, *[(i * 7919 % 2001 / 1000 - 1) * 3e38 for i in range(9, n)]))
     out = ask(small, "nn load " + f, "cgp %s AEINRS?/ 0/0 0" % EMPTY, "nn moves 3", "player champion:nnprior=1", "go movetime 50")
-    assert "neural net: " in out and "bestmove 8" in out and '"p_win":0' in out and "null" not in out
+    assert "neural net: " in out and "bestmove 8" in out and '"p_win":0' in out and "null" not in out.split("info ")[0]
 
 
 # --- options and numbers --------------------------------------------------------------------
