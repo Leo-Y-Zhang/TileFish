@@ -104,4 +104,13 @@ sub("""class EndgameSolver {
 #endif
 class EndgameSolver {
 """)
+sub("""          const double left = deadline - now_s();
+""","""          const double left = (depth == 0 && PEG_FIRST ? t0 + time_limit * PEG_FIRST / 100.0 : deadline) - now_s();
+""")
+sub("""#ifndef PEG_CANDS
+""","""#ifndef PEG_FIRST
+#define PEG_FIRST 0   // the first pass, at depth 0, gets this share of the time at most, per cent (0: all of it)
+#endif
+#ifndef PEG_CANDS
+""")
 open(sys.argv[2],'w',encoding='utf-8',newline='\n').write(s); print('ok')
