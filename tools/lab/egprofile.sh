@@ -1,9 +1,9 @@
 #!/bin/bash
 # Lab: where the endgame solver's time goes, by function and by line.   egprofile.sh MS EVERY
 set -e
-P=$(ls /usr/lib/linux-tools/*/perf 2> /dev/null | tail -1 || true)
-if [ -z "$P" ]; then sudo apt-get install -y linux-tools-common linux-tools-generic > /dev/null 2>&1 || true; P=$(ls /usr/lib/linux-tools/*/perf | tail -1); fi
-echo 0 | sudo tee /proc/sys/kernel/perf_event_paranoid > /dev/null
+(sudo apt-get update -qq; sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -qq linux-tools-azure) > /dev/null 2>&1 || true
+P=$(command -v perf || ls /usr/lib/linux-tools/*/perf | head -1)
+sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 || true
 gzip -dc tools/lab/eg_positions.tsv.gz > /tmp/positions.tsv; gzip -dc tools/lab/eg_values.tsv.gz > /tmp/values.tsv
 g++ -O3 -g -march=native -std=c++17 -pthread tools/lab/eglab.cpp -o eglab
 $P record -F 2500 -o out/perf.data ./eglab "$LEXFILE" /tmp/positions.tsv /tmp/values.tsv $1 1 0.01 $2 > out/run.txt 2> out/record.txt || (cat out/record.txt; exit 1)
