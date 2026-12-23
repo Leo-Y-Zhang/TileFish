@@ -569,6 +569,26 @@ class Lexicon {
   std::vector<u8> wl_letters;
   std::vector<u32> wl_blank;
 
+  // The letters (as bits) that make a word between the np letters at w and the ns behind them.
+  // Play-outs ask for the same ones again and again, so answers are kept, in one number each
+  // that threads read and write whole: 38 bits that, with the entry's place, say for which letters
+  // it is, and 26 for the answer.  (5 bits a letter, 0 for the gap: up to nine letters have a number
+  // below 2^52, and multiplying by an odd number only moves those about.)
+  u32 fits(const u8* w, int np, int ns) const {
+    if (np + ns > 9 || !fits_) return find_fits(w, np, ns);
+    u64 key = 0;
+    for (int i = 0; i < np; ++i) key = key << 5 | w[i];
+    key <<= 5;
+    for (int i = np; i < np + ns; ++i) key = key << 5 | w[i];
+    key = key * 0x9E3779B97F4A7C15ULL & ((1ull << 52) - 1);
+    std::atomic<u64>& e = fits_[key >> 38];
+    const u64 tag = key << 26, known = e.load(std::memory_order_relaxed);
+    if ((known ^ tag) >> 26 == 0) return (u32)(known & 0x3FFFFFFu) << 1;
+    const u32 letters = find_fits(w, np, ns);
+    e.store(tag | letters >> 1, std::memory_order_relaxed);
+    return letters;
+  }
+
   // Index of the arc labelled L in the list starting at `list`, or 0.
   inline u32 find(u32 list, int L) const {
     if (!list) return 0;
@@ -716,6 +736,8 @@ class Lexicon {
   }
 
   void build_word_maps(const std::vector<std::string>& words) {
+    fits_.reset(new std::atomic<u64>[(size_t)1 << 14]);
+    for (size_t i = 0; i < (size_t)1 << 14; ++i) fits_[i].store(0, std::memory_order_relaxed);  // no letters have the number 0
     Rng r(0x5EED5EED1234ULL);
     for (int L = 0; L < NLET; ++L) lkey[L] = L ? r.next() : 0;
     std::vector<std::pair<u64, u32>> by_key;  // (key, word)
@@ -777,6 +799,25 @@ class Lexicon {
   }
 
  private:
+  std::unique_ptr<std::atomic<u64>[]> fits_;
+
+  u32 find_fits(const u8* w, int np, int ns) const {
+    u32 list = dawg_root;
+    for (int i = 0; i < np; ++i) {
+      const u32 a = find(list, w[i]);
+      if (!a) return 0;
+      list = child(nodes[a]);
+    }
+    u32 letters = 0;
+    for (u32 i = list; i; ++i) {
+      const u32 v = nodes[i];
+      u32 a = i;
+      for (int k = np; a && k < np + ns; ++k) a = find(child(nodes[a]), w[k]);
+      if (a && accepts(nodes[a])) letters |= 1u << label(v);
+      if (is_end(v)) break;
+    }
+    return letters & ALL_LETTERS;
+  }
   void walk_words(u32 list, std::string& cur, const std::function<void(const std::string&)>& f) const {
     if (!list) return;
     for (u32 i = list;; ++i) {
@@ -1075,65 +1116,24 @@ struct Board {
       set_xchk(d, s, 0, -1);
       return;
     }
-    const int r = s / N, c = s % N;
-    // Perpendicular direction: across plays (d=0) form vertical cross-words.
-    const int dr = (d == 0) ? 1 : 0, dc = (d == 0) ? 0 : 1;
-    int pr = r - dr, pc = c - dc;
-    while (pr >= 0 && pc >= 0 && sq[pr * N + pc]) {
-      pr -= dr;
-      pc -= dc;
-    }
-    pr += dr;
-    pc += dc;  // first square of the prefix (== (r,c) when there is no prefix)
-    int er = r + dr, ec = c + dc;
-    while (er < N && ec < N && sq[er * N + ec]) {
-      er += dr;
-      ec += dc;
-    }
-    // suffix squares: (r+dr, c+dc) .. (er-dr, ec-dc)
-    const bool has_prefix = (pr != r || pc != c);
-    const bool has_suffix = (er != r + dr || ec != c + dc);
-    if (!has_prefix && !has_suffix) {
+    // Across plays (d = 0) make their cross words down the column.
+    const int step = d == 0 ? N : 1, at = d == 0 ? s / N : s % N;
+    int first = at, last = at;  // of the squares in the column (or row) that the cross word covers
+    while (first > 0 && sq[s - (at - first + 1) * step]) --first;
+    while (last < N - 1 && sq[s + (last - at + 1) * step]) ++last;
+    if (first == last) {
       set_xchk(d, s, ALL_LETTERS, -1);
       return;
     }
-    int score = 0;
-    u32 list = lex.dawg_root;
-    bool ok = true;
-    for (int rr = pr, cc = pc; rr != r || cc != c; rr += dr, cc += dc) {
-      const u8 t = sq[rr * N + cc];
+    u8 w[N];
+    int n = 0, score = 0;
+    for (int i = first; i <= last; ++i) {
+      if (i == at) continue;
+      const u8 t = sq[s + (i - at) * step];
+      w[n++] = t & 31;
       score += tile_face(t);
-      if (ok) {
-        const u32 a = lex.find(list, t & 31);
-        if (!a) ok = false;
-        else list = Lexicon::child(lex.nodes[a]);
-      }
     }
-    for (int rr = r + dr, cc = c + dc; rr != er || cc != ec; rr += dr, cc += dc) score += tile_face(sq[rr * N + cc]);
-    u32 mask = 0;
-    if (ok && list) {
-      for (u32 i = list;; ++i) {
-        const u32 v = lex.nodes[i];
-        const int L = Lexicon::label(v);
-        if (!has_suffix) {
-          if (Lexicon::accepts(v)) mask |= 1u << L;
-        } else {
-          u32 l2 = Lexicon::child(v), a = 0;
-          bool good = true;
-          for (int rr = r + dr, cc = c + dc; rr != er || cc != ec; rr += dr, cc += dc) {
-            a = lex.find(l2, sq[rr * N + cc] & 31);
-            if (!a) {
-              good = false;
-              break;
-            }
-            l2 = Lexicon::child(lex.nodes[a]);
-          }
-          if (good && Lexicon::accepts(lex.nodes[a])) mask |= 1u << L;
-        }
-        if (Lexicon::is_end(v)) break;
-      }
-    }
-    set_xchk(d, s, mask & ALL_LETTERS, score);
+    set_xchk(d, s, lex.fits(w, at - first, last - at), score);
   }
 
   void recompute_all(const Lexicon& lex) {  // for a board whose tiles were set by hand
@@ -2740,7 +2740,7 @@ class MoveGen {
   float rest() const { return rest_; }
   // false: generate_best goes through all plays, as generate_all does (to check the search, and to time it).
   void set_shadow(bool on) { use_shadow_ = on; }
-  long spans_listed = 0, spans_searched = 0;  // by generate_best, so far
+  long lines_listed = 0, spans_listed = 0, spans_searched = 0;  // by generate_best, so far
 
   float leave_value(const Rack& leave) const { return leaves_ ? leaves_->value(leave) : 0.f; }
 
@@ -2943,7 +2943,11 @@ class MoveGen {
   // Next to nothing is worked out twice in a simulation, where the same positions come back all the time:
   //   Line     a line's spans, whoever plays there: known by the number the board keeps of what
   //            is on the line (Board::look), and kept from move to move;
-  //   RackTab  what follows from the rack: its choices of tiles with their keys, scores and leave values.
+  //   RackTab  what follows from the rack: its choices of tiles with their keys, scores and leave values;
+  //   Known    what a line offers a rack.  Every candidate hands the opponent the same rack and changes
+  //            a few lines only, so the reply to the next candidate needs only those searched.
+  // Of plays with the same equity the search takes the one it would come to first if nothing were
+  // remembered, so that remembering changes no result (Play::order).
 
   // A span, without regard to the rack.
   struct Span {
@@ -2971,11 +2975,29 @@ class MoveGen {
     u64 look = 0;
     int line = 0;  // 1 + its number in lines_; 0: a free slot
   };
+  static constexpr int TABS = 8;  // racks remembered
   static constexpr int SLOT_BITS = 12;
   static constexpr size_t MAX_LINES = 2000, MAX_SPANS = 40000;  // kept, before all are forgotten
   std::vector<Slot> slots_;
   std::vector<Line> lines_;
   std::vector<Span> spans_;
+
+  // A play that was the best one for a rack.
+  struct Play {
+    float equity = -1e30f, rest = 0;  // and the leave value of what it keeps
+    int line = -1, span = 0;          // -1: none
+    u32 order = 0;                    // of its span in a search through all: the highest number comes first (order_of)
+    u32 number = 0;                   // which play it is, for Known
+    u32 word = 0;                     // its letters, in lex_->wl_letters
+    i16 score = 0;
+    signed char blank = -1, blank2 = -1;  // squares of the line that blanks fill
+  };
+  struct Known {
+    u32 rack = 0;    // RackTab::stamp
+    float most = 0;  // no play on the line is worth more to the rack
+    u32 by = 0;      // plays worth just that come after this one in the order of the search (0: not known)
+  };
+  std::vector<Known> known_;  // [line * TABS + tab]
 
   // The number in lines_ of row `at` (d = 0) or column `at` of the board.  Opening: the centre square is its only anchor.
   int line_at(int d, int at, bool opening) {
@@ -3014,6 +3036,7 @@ class MoveGen {
     }
     Q.n = (int)spans_.size() - Q.first;
     lines_.push_back(Q);
+    known_.resize(lines_.size() * TABS);
   }
   // The spans of anchor a of the loaded line: to each start, leftwards, all ends, rightwards.
   void add_spans(int a, int last, u32 tight) {
@@ -3117,12 +3140,15 @@ class MoveGen {
     u32 top_letters[RACK_SIZE] = {};
     float exchange = -1e30f, pass = 0;  // the best equity of an exchange, and that of passing
     u32 asked = 0, spells = 0;         // letters asked for in `seven`, and those with which it was true
+    u32 stamp = 0;                     // a number of its own
+    int nplays = 0;                    // best plays found with it before (the last few)
+    Play plays[8];
   };
-  static constexpr int TABS = 8;
   std::vector<RackTab> tabs_;
   u64 tab_id_[TABS] = {};    // which rack each is for (0: none)
   u32 tab_used_[TABS] = {};  // and when it was last asked for
   u32 tab_clock_ = 0;
+  u32 stamps_ = 0, numbers_ = 0;
 
   // Whether seven tiles spell a word, with one more letter (0: on their own); it may say yes wrongly.
   bool seven(RackTab& T, int letter) const {
@@ -3166,6 +3192,7 @@ class MoveGen {
     if (tab_id_[at] != id) {
       tab_id_[at] = id;
       fill_tab(tabs_[at], tile, nr, leaves);
+      tabs_[at].stamp = ++stamps_;
     }
     return tabs_[at];
   }
@@ -3181,6 +3208,7 @@ class MoveGen {
     const bool bag = ctx_.bag > 0;
     const u32 full = (1u << nr) - 1;
     T.nr = nr;
+    T.nplays = 0;
     T.asked = T.spells = 0;
     T.letters = 0;
     T.ntop = 0;
@@ -3306,13 +3334,13 @@ class MoveGen {
   static constexpr float BUCKET_LO = -128.f;
   std::vector<Item> items_;
   std::vector<int> buckets_;  // the first in each list
-  struct Found {              // the best play found
-    int line = 0, span = -1;  // -1: none
-    u32 word = 0;             // its letters, in lex_->wl_letters
-    int blank = -1, blank2 = -1;  // squares of the line that blanks fill
-    int score = 0;
-    float rest = 0;
-  } found_;
+  Play found_;                // the best play so far, and what the next one must be worth more than
+  float bar_ = 0;
+  // Spans are searched by lists, and in a list the last one listed first (columns before rows, from the last on).
+  u32 order_of(int bucket, int line, int span) const {
+    const Line& Q = lines_[line];
+    return (u32)bucket << 20 | (u32)(Q.dir * N + Q.at) << 12 | (u32)(span - Q.first);
+  }
 
   // Sum of the products of eight points and eight multipliers.
 #if defined(TILEFISH_SSE2)
@@ -3329,8 +3357,9 @@ class MoveGen {
   }
 #endif
 
-  // Puts the spans of line q whose bounds beat the best play so far into the lists, which hold n already.
-  int list_spans(RackTab& T, int q, int n, int& top, int& bottom) {
+  // Puts the spans of line q whose bounds beat the best play so far into the lists, which hold n already; highest: of
+  // all the bounds on the line.
+  int list_spans(RackTab& T, int q, int n, int& top, int& bottom, float& highest) {
     const Line& Q = lines_[q];
     if (items_.size() < (size_t)(n + Q.n)) items_.resize((size_t)(n + Q.n) * 2);
     // Squares where no tile of the rack fits, and those where its best tile does not: how much less another one makes.
@@ -3353,7 +3382,8 @@ class MoveGen {
       less[p] = d * Q.lm[p];
       lessw[p] = d * Q.lw[p];
     }
-    const float best = best_eq_;
+    const float bar = bar_;
+    float high = -1e30f;
     const int nr = T.nr;
     Item* const items = items_.data();
     int* const buckets = buckets_.data();
@@ -3385,7 +3415,8 @@ class MoveGen {
           var = std::max(var, (float)std::min(dot8(T.front[f], eff), cap) + T.front_rest[f]);
       }
       const float bound = (float)S.fixed + var;
-      if (!(bound > best)) continue;
+      high = std::max(high, bound);
+      if (!(bound > bar)) continue;
       const float x = bound - BUCKET_LO;
       const int b = x < 0.f ? 0 : (x >= (float)(NBUCKET - 1) ? NBUCKET - 1 : (int)x);
       items[n] = Item{bound, i, buckets[b], (u16)q, (i16)cap};
@@ -3393,6 +3424,7 @@ class MoveGen {
       top = std::max(top, b);
       bottom = std::min(bottom, b);
     }
+    highest = high;
     return n;
   }
 
@@ -3433,13 +3465,14 @@ class MoveGen {
 
   // A span as the words tried there see it.
   struct Shape {
-    int line, span;
+    int line, span, bucket;
     const Line* Q;
     const Span* S;
     u64 through[2], where[2];  // the letters played through and their places, a byte a square from the span's first on
     int eff[RACK_SIZE];        // what a tile's points are multiplied by on the squares to fill (Span::pos)
   };
-  void shape(Shape& H, int line, int span) const {
+  void shape(Shape& H, int line, int span, int bucket) const {
+    H.bucket = bucket;
     const Line& Q = lines_[line];
     const Span& S = spans_[span];
     H.line = line;
@@ -3486,9 +3519,18 @@ class MoveGen {
     for (int i = 0; i < S.k; ++i)
       if (i != at && i != at2) score += TILE_SCORE[w[S.pos[i] - S.lo]] * H.eff[i];
     const float eq = (float)score + rest;
-    if (!(eq > best_eq_)) return;
-    best_eq_ = eq;
-    found_ = Found{H.line, H.span, word, at < 0 ? -1 : S.pos[at], at2 < 0 ? -1 : S.pos[at2], score, rest};
+    if (!(eq > bar_)) return;
+    bar_ = eq;
+    found_.equity = eq;
+    found_.rest = rest;
+    found_.line = H.line;
+    found_.span = H.span;
+    found_.order = order_of(H.bucket, H.line, H.span);
+    found_.number = 0;
+    found_.word = word;
+    found_.score = (i16)score;
+    found_.blank = (signed char)(at < 0 ? -1 : S.pos[at]);
+    found_.blank2 = (signed char)(at2 < 0 ? -1 : S.pos[at2]);
   }
 
   // The words with these letters (and with blanks = 1 a blank): how many, and where (AnagramMap::find).
@@ -3497,25 +3539,25 @@ class MoveGen {
     return lex_->spell0.has(key) ? lex_->amap0.find(key, at) : 0;
   }
 
-  void search_span(RackTab& T, const Item& I) {
+  void search_span(RackTab& T, const Item& I, int bucket) {
     const Span& S = spans_[I.span];
     const int k = S.k, len = S.hi - S.lo + 1;
     alignas(16) float bound[40];
     u64 in = 0;
     switch (k) {
-      case 1: in = promising<1>(T, S, I.cap, best_eq_, bound); break;
-      case 2: in = promising<2>(T, S, I.cap, best_eq_, bound); break;
-      case 3: in = promising<3>(T, S, I.cap, best_eq_, bound); break;
-      case 4: in = promising<4>(T, S, I.cap, best_eq_, bound); break;
-      case 5: in = promising<5>(T, S, I.cap, best_eq_, bound); break;
-      case 6: in = promising<6>(T, S, I.cap, best_eq_, bound); break;
-      default: in = promising<7>(T, S, I.cap, best_eq_, bound); break;
+      case 1: in = promising<1>(T, S, I.cap, bar_, bound); break;
+      case 2: in = promising<2>(T, S, I.cap, bar_, bound); break;
+      case 3: in = promising<3>(T, S, I.cap, bar_, bound); break;
+      case 4: in = promising<4>(T, S, I.cap, bar_, bound); break;
+      case 5: in = promising<5>(T, S, I.cap, bar_, bound); break;
+      case 6: in = promising<6>(T, S, I.cap, bar_, bound); break;
+      default: in = promising<7>(T, S, I.cap, bar_, bound); break;
     }
     Shape H;
     bool shaped = false;
     for (; in; in &= in - 1) {
       const int f = lowest_bit64(in), at = AT[k] + f, blanks = T.blanks[at];
-      if (!(bound[f] > best_eq_)) continue;  // a better play has been found since
+      if (!(bound[f] > bar_)) continue;  // a better play has been found since
       const u64 key = T.key[at] + S.key;
       const float rest = T.rest[at];
       if (blanks < 2) {
@@ -3529,7 +3571,7 @@ class MoveGen {
           w = T.own_at[at];
         }
         if (!n) continue;
-        if (!shaped) shape(H, I.line, I.span);
+        if (!shaped) shape(H, I.line, I.span, bucket);
         shaped = true;
         for (; n > 0; --n) {
           if (blanks) {
@@ -3542,7 +3584,7 @@ class MoveGen {
         }
       } else {
         // Two blanks: every letter for one of them, the map gives the other's; each pair of letters once.
-        if (!shaped) shape(H, I.line, I.span);
+        if (!shaped) shape(H, I.line, I.span, bucket);
         shaped = true;
         for (int L = 1; L < NLET; ++L) {
           u32 w = 0;
@@ -3567,36 +3609,77 @@ class MoveGen {
       slots_.assign((size_t)1 << SLOT_BITS, Slot());
       lines_.clear();
       spans_.clear();
+      known_.clear();
+      for (RackTab& T : tabs_) {
+        T.nplays = 0;
+        T.stamp = ++stamps_;
+      }
     }
     RackTab& T = rack_tab(rack);
-    const bool exchange = ctx.allow_exchange && ctx.bag >= RACK_SIZE;
-    best_eq_ = exchange ? T.exchange : -1e30f;
-    found_.span = -1;
-    int n = 0, top = -1, bottom = NBUCKET;
+    const int tab = (int)(&T - tabs_.data());
+    // The board's lines: rows, then columns.
+    int lines[2 * N], nlines = 0, at[2 * N];
     if (b.empty()) {
-      n = list_spans(T, line_at(0, 7, true), n, top, bottom);
+      at[7] = lines[nlines++] = line_at(0, 7, true);
     } else {
-      for (int d = 0; d < 2; ++d)
-        for (int at = 0; at < N; ++at) n = list_spans(T, line_at(d, at, false), n, top, bottom);
+      for (; nlines < 2 * N; ++nlines) at[nlines] = lines[nlines] = line_at(nlines / N, nlines % N, false);
+    }
+    // To begin with: the best exchange, or the best of the plays found before whose lines are still there.
+    const bool exchange = ctx.allow_exchange && ctx.bag >= RACK_SIZE;
+    found_.line = -1;
+    found_.equity = exchange ? T.exchange : -1e30f;
+    for (int i = 0; i < T.nplays && i < 8; ++i) {
+      const Play& p = T.plays[i];
+      const int o = (int)(p.order >> 12) & 31;
+      if ((b.empty() && o != 7) || at[o] != p.line) continue;
+      if (p.equity > found_.equity || (p.equity == found_.equity && found_.line >= 0 && p.order > found_.order)) found_ = p;
+    }
+    const bool before = found_.line >= 0;  // then a play worth as much, but earlier in the order, beats it
+    bar_ = before ? std::nextafter(found_.equity, -1e31f) : found_.equity;
+    // The spans of the lines that may have something better.
+    int n = 0, top = -1, bottom = NBUCKET, listed = 0;
+    float high[2 * N];
+    for (int i = 0; i < nlines; ++i) {
+      const int q = lines[i];
+      const Known& K = known_[(size_t)(q * TABS + tab)];
+      if (K.rack == T.stamp && (K.most < found_.equity || (K.most == found_.equity && (!before || K.by == found_.number)))) continue;
+      n = list_spans(T, q, n, top, bottom, high[listed]);
+      lines[listed++] = q;
     }
     spans_listed += n;
+    lines_listed += listed;
     for (int k = top; k >= bottom; --k) {
       // every bound left is below this list's upper edge (the top list has none)
-      if (k < NBUCKET - 1 && BUCKET_LO + (float)(k + 1) <= best_eq_) break;
+      if (k < NBUCKET - 1 && BUCKET_LO + (float)(k + 1) <= found_.equity) break;
       for (int i = buckets_[k]; i >= 0; i = items_[i].next) {
-        if (items_[i].bound <= best_eq_) continue;
+        const Item& I = items_[i];
+        if (I.bound < found_.equity) continue;
+        bar_ = found_.equity;
+        if (before && found_.number && order_of(k, I.line, I.span) > found_.order) bar_ = std::nextafter(bar_, -1e31f);
+        if (!(I.bound > bar_)) continue;
         ++spans_searched;
-        search_span(T, items_[i]);
+        search_span(T, I, k);
       }
     }
     for (int k = bottom; k <= top; ++k) buckets_[k] = -1;
+    best_eq_ = found_.equity;
+    if (found_.line >= 0 && !found_.number) {  // a new one
+      found_.number = ++numbers_;
+      T.plays[T.nplays++ & 7] = found_;
+    }
+    for (int i = 0; i < listed; ++i) {
+      Known& K = known_[(size_t)(lines[i] * TABS + tab)];
+      K.rack = T.stamp;
+      K.most = std::min(high[i], best_eq_);
+      K.by = high[i] < best_eq_ || found_.line < 0 ? 0 : found_.number;
+    }
     Move m;
     if ((ctx.add_pass && T.pass > best_eq_) || best_eq_ <= -1e29f) {
       m.equity = T.pass;
       rest_ = 0.f;
       return m;
     }
-    if (found_.span < 0) {  // an exchange: this one is the best of
+    if (found_.line < 0) {  // an exchange: this one is the best of
       setup(b, rack, ctx);
       mode_ = GEN_BEST;
       gen_exchanges();
@@ -9386,6 +9469,47 @@ inline void App::cmd_selftest(bool quick) {
   check(gbad == 0, fmt("move generator == brute force on %d positions (%ld plays, blanks included)", npos, total));
   check(sbad == 0, "move scores match independent scoring");
   check(shbad == 0, "shadow-pruned best move == best of full generation");
+  // 2b. What the best-play search remembers of lines and racks changes nothing: the replies to many plays on the same
+  //     board, and the replies to those, are the same as from a generator that remembers nothing.
+  {
+    Rng rr(47);
+    Game g;
+    MoveGen keeps(&lex, &leaves);
+    int asked = 0, same = 0, exchanges = 0, late = 0;
+    long lines = 0;
+    for (int turn = 0; turn < (quick ? 60 : 400); ++turn) {
+      if (!turn || g.over) g.reset(rr);
+      const Position P = Position::from_game(g);
+      Rack pool = P.unseen, reply;  // the opponent's rack, the same after every play
+      while (reply.n < P.opp_n) reply.add(draw_tile(pool, rr));
+      std::vector<Move> cands = eng().simulator().candidates(P, 9);
+      for (const Move& c : cands) {
+        Board nb = P.board;
+        nb.place(lex, c);
+        Rack own = P.rack;
+        own.sub_all(c.used());
+        const Rack* racks[2] = {&reply, &own};
+        for (int ply = 0; ply < 2; ++ply) {
+          EvalCtx ctx;
+          ctx.bag = std::max(0, P.bag_n - (c.is_place() ? c.ntiles : 0));
+          ctx.opp_face = ctx.bag ? 0 : racks[1 - ply]->face();
+          ctx.allow_exchange = ctx.bag >= RACK_SIZE;
+          MoveGen forgets(&lex, &leaves);
+          const Move a = keeps.generate_best(nb, *racks[ply], ctx), b = forgets.generate_best(nb, *racks[ply], ctx);
+          ++asked;
+          same += a.same_as(b) && a.equity == b.equity && a.score == b.score && keeps.rest() == forgets.rest();
+          exchanges += a.is_exchange();
+          late += ctx.bag == 0;
+          lines += forgets.lines_listed;
+          nb.place(lex, a);
+        }
+      }
+      g.apply(lex, cands[rr.below((u32)std::min<size_t>(3, cands.size()))], rr);
+    }
+    check(same == asked && asked > 900 && late > 20 && keeps.lines_listed * 3 < lines * 2,
+          fmt("replies found again without searching all lines (%d of %d the same, %d exchanges, %d with an empty bag; %ld of %ld lines searched)",
+              same, asked, exchanges, late, keeps.lines_listed, lines));
+  }
   // 3. Endgames vs brute-force minimax
   {
     int tested = 0, wrong = 0;
