@@ -1,9 +1,10 @@
 #!/bin/bash
-# Lab: the page of commit REF in a browser without vector instructions: the engine alone, then the whole page test.   oldbrowser.sh REF [on]
+# Lab: the page of commit REF in a browser without vector instructions: the engine alone, then the whole page test.   oldbrowser.sh REF [on|off [REF of another worker.js]]
 #   (on: leave them on, to see what the test says of the same version in the same place)
 set -e
 git worktree add -q /tmp/page "$1"
 export MODE=${2:-off}
+if [ -n "$3" ]; then git show "$3:web/worker.js" > /tmp/page/web/worker.js; echo "with the worker.js of $3"; fi
 git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
 (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
 . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
