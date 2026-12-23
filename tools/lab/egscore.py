@@ -10,7 +10,7 @@ for d in dirs:
     for f in glob.glob(d + "/**/picks-*.tsv", recursive=True):
         n, ms = f.replace("\\", "/").split("/")[-1][6:].rsplit("-", 2)[:2]
         for l in open(f, encoding="utf-8"):
-            i, m, s, dep, nodes, secs = l.rstrip("\n").split("\t")
+            i, m, s, dep, nodes, secs = l.rstrip("\n").split("\t")[:6]
             picks[int(ms), n][int(i)] = (m, int(s), int(dep), int(nodes), float(secs))
 best = {}
 for (i, m), v in val.items():

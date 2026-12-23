@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
   }
   if (const char* picks = std::getenv("PICKS")) {  // every position's move, to be scored together with other runs
     std::ofstream out(picks, std::ios::binary);
-    for (const Job& j : jobs) out << j.i << '\t' << j.move << '\t' << fmt("%d\t%d\t%ld\t%.4f\n", j.solved ? 1 : 0, j.depth, j.nodes, j.secs);
+    for (const Job& j : jobs) out << j.i << '\t' << j.move << '\t' << fmt("%d\t%d\t%ld\t%.4f\t%.0f\n", j.solved ? 1 : 0, j.depth, j.nodes, j.secs, j.points);
   }
   std::map<int, Known> best;
   for (const auto& k : known) {
