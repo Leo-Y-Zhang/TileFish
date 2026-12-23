@@ -1382,7 +1382,7 @@ inline bool parse_coord(const std::string& tok, int& row, int& col, int& dir) {
   if (std::isdigit((unsigned char)t[0])) {
     size_t i = 0;
     int r = 0;
-    while (i < t.size() && std::isdigit((unsigned char)t[i])) r = r * 10 + (t[i++] - '0');
+    while (i < t.size() && std::isdigit((unsigned char)t[i])) r = std::min(r * 10 + (t[i++] - '0'), N + 1);
     if (i + 1 != t.size() || t[i] < 'A' || t[i] > 'O') return false;
     row = r - 1;
     col = t[i] - 'A';
@@ -1392,7 +1392,7 @@ inline bool parse_coord(const std::string& tok, int& row, int& col, int& dir) {
     int r = 0;
     for (size_t i = 1; i < t.size(); ++i) {
       if (!std::isdigit((unsigned char)t[i])) return false;
-      r = r * 10 + (t[i] - '0');
+      r = std::min(r * 10 + (t[i] - '0'), N + 1);
     }
     col = t[0] - 'A';
     row = r - 1;
