@@ -43,7 +43,7 @@ number of scoreless turns so far. Macondo and MAGPIE read the same format. **Mov
 (across), `D8 WORD` (down), with letters already on the board in brackets, `exch ABC`, or `pass`.
 
 `go ... json` gives `method` (`simulation`, `pre-endgame`, `endgame ...`, `static`, `only move`),
-`exact` (true only when the endgame was solved to its end), `best`, and `moves`, best first:
+`exact` (true when the best play is proven: every endgame after it was solved to its end), `best`, and `moves`, best first:
 
 | Field | Meaning |
 |---|---|
@@ -59,9 +59,8 @@ number of scoreless turns so far. Macondo and MAGPIE read the same format. **Mov
 `include`, if a move was asked about, holds two such rows: the best play and that move. In a simulation both
 were tried equally often, on the same draws. A solved endgame adds `line`, the best play to the end; there only the best move's `value` is proven.
 
-Two other interfaces: the `ui` commands (`ui new`, `ui move`, `ui hint`, `ui review`, ...), JSON for a
-whole game with a person in it, which the browser version uses, and SIU, the engine protocol
-of Woogles ([SIU.md](SIU.md)).
+For a whole game with a person in it there are the `ui` commands (`ui new`, `ui move`, `ui hint`, `ui review`,
+...), also JSON, which the browser version uses.
 
 ## A worked example in Python
 

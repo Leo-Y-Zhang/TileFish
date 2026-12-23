@@ -159,8 +159,12 @@ each play tried with each of the 8 tiles the bag may hold (win: with how many it
 best: 13G Qu(E)RIST  (50)   [pre-endgame]
 ```
 
-**The end of the game.** With the bag empty, `endgame 30` solves it. `exact` means proven; otherwise it is the best
-found in the time. A value counts the points gained from here on, for you minus for the opponent:
+QUERIST for 50 wins with four of the eight tiles, and nothing else shown wins at all. `peg 30` lists more plays; those from
+the seventh on are looked at less deeply.
+
+**The end of the game.** With the bag empty, `endgame 30` solves it. `exact` means that the best play is proven;
+otherwise it is the best found in the time. A value counts the points gained from here on, yours minus the
+opponent's, and for the other plays it is an upper limit:
 
 ```
 tilefish> gcg example.gcg 22
@@ -251,6 +255,6 @@ Tilefish uses every core; `threads 4` limits it to four.
   opponent plays much as Tilefish does.
 - It looks at the thirty most promising plays by `static`, so a quiet fishing or blocking play may be
   missing: ask for it with `go 20 include MOVE`.
-- With one tile in the bag it does not consider passing.
+- With one tile in the bag it tries the sixteen most promising plays, and does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.

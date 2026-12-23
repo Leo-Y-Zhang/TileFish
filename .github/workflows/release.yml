@@ -78,6 +78,9 @@ jobs:
           options="-O3 -ffp-contract=off -std=c++17 -pthread -arch arm64 -arch x86_64 -mmacosx-version-min=11.0"
           clang++ $options tilefish.cpp -o tilefish
           { echo "clang++ $options"; clang++ --version | head -1; } > how.txt
+      - name: What it tells a reader (the output's tests, with the program just built)
+        if: matrix.name == 'linux-x86_64'
+        run: python3 tools/test_output.py ./tilefish
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
       - name: Build (Windows, no runtime libraries needed)
