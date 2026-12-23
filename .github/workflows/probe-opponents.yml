@@ -1,0 +1,129 @@
+name: probe-opponents
+# Which engine picks the better move?  Every engine is asked in the same positions of games between static players, on the
+# same machine, and all the moves chosen are valued on the same deals (tools/duels.cpp, tools/duels.py).  No match games,
+# and none of the registered seeds: what this shows says where to look, never which engine is stronger.
+on:
+  workflow_dispatch:
+    inputs:
+      asks: { description: "NAME=ENGINE|SETTING|MS;...  (tilefish, magpie or macondo); the first is the one the others are set against", default: "t-0.1=tilefish|champion|100" }
+      games: { description: "games a job, about 23 positions each", default: "60" }
+      jobs: { description: "jobs", default: "12" }
+      first: { description: "the first game's number", default: "0" }
+      seed: { description: "development seed", default: "720001" }
+      play: { description: "play-outs a move", default: "1000" }
+      secs: { description: "seconds an exact endgame may take", default: "5" }
+      lo: { description: "ask only with at least this many tiles in the bag", default: "0" }
+      hi: { description: "ask only with at most this many tiles in the bag", default: "86" }
+permissions:
+  contents: read
+env:
+  MAGPIE: a855897a74b7ae295a675449e7006e22ace8d697
+  MACONDO: 47c8c952c477
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - id: p
+        env:
+          JOBS: ${{ inputs.jobs }}
+        run: python3 -c "import json, os; print('jobs=' + json.dumps(list(range(int(os.environ['JOBS'])))))" >> "$GITHUB_OUTPUT"
+  duel:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 16 # of the 20 machines the organisation has at once
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    env:
+      ASKS: ${{ inputs.asks }}
+      GAMES: ${{ inputs.games }}
+      FIRST: ${{ inputs.first }}
+      SEED: ${{ inputs.seed }}
+      PLAY: ${{ inputs.play }}
+      SECS: ${{ inputs.secs }}
+      LO: ${{ inputs.lo }}
+      HI: ${{ inputs.hi }}
+      JOB: ${{ matrix.job }}
+      LEX: CSW24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Word list, Tilefish and the positions
+        run: |
+          set -eu
+          sh tools/research-lexicon.sh "$LEX"
+          g++ -O3 -march=native -std=c++17 -pthread tilefish.cpp -o tf & a=$!
+          g++ -O3 -march=native -std=c++17 -pthread -Wall -Werror tools/duels.cpp -o duels & b=$!
+          wait $a; wait $b
+          ./duels positions "$LEX.kwg" "$GAMES" "$SEED" $((FIRST + JOB * GAMES)) > all.jsonl
+          python3 -c "
+          import json, os
+          lo, hi = int(os.environ['LO']), int(os.environ['HI'])
+          keep = [l for l in open('all.jsonl') if lo <= json.loads(l)['bag'] <= hi]
+          open('positions.jsonl', 'w').writelines(keep); print(len(keep), 'positions')"
+          grep -m1 'model name' /proc/cpuinfo
+      - name: Build MAGPIE
+        if: contains(inputs.asks, '=magpie|')
+        run: |
+          set -eu
+          M="$HOME/MAGPIE"
+          git clone -q https://github.com/jvc56/MAGPIE.git "$M" && git -C "$M" checkout -q "$MAGPIE"
+          V=$(clang --version | sed -n '1s/.*version \([0-9]*\).*/\1/p') # its release build needs the llvm-profdata of its clang
+          command -v llvm-profdata "llvm-profdata-$V" > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq "llvm-$V" > /dev/null; }
+          sh tools/build_magpie_bot_02.sh "$M" "$LEX"
+      - name: Build Macondo
+        if: contains(inputs.asks, '=macondo|')
+        run: |
+          set -eu
+          M="$HOME/macondo"
+          git clone -q https://github.com/domino14/macondo.git "$M" && git -C "$M" checkout -q "$MACONDO"
+          sh tools/build_macondo_zig_bot.sh "$M" "$HOME/macondo-data" "$LEX"
+      - name: Ask
+        run: |
+          set -eu
+          printf '%s\n' "$ASKS" | tr ';' '\n' | sed 's/^ *//' > asks.txt
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            name=${line%%=*}; rest=${line#*=}
+            engine=${rest%%|*}; rest=${rest#*|}
+            spec=${rest%|*}; ms=${rest##*|}
+            case "$engine" in
+              tilefish) python3 tools/duels.py ask positions.jsonl "ask-$name.jsonl" "$ms" "$name" "proto:./tf --lexicon $LEX.kwg --threads 1 --quiet" "player $spec" ;;
+              magpie) python3 tools/duels.py ask positions.jsonl "ask-$name.jsonl" "$ms" "$name" "proto:cd $HOME/MAGPIE && ./bin/magpie_bot $LEX 1 ./data $spec" ;;
+              macondo) python3 tools/duels.py ask positions.jsonl "ask-$name.jsonl" "$ms" "$name" "proto:python3 tools/macondo_zig_bot.py $HOME/macondo/bin/macondo-zig $HOME/macondo-data $LEX 1 $spec" ;;
+              *) echo "no engine $engine" >&2; exit 1 ;;
+            esac < /dev/null
+          done < asks.txt
+      - name: Value the moves
+        run: |
+          set -eu
+          python3 tools/duels.py join positions.jsonl moves.tsv ask-*.jsonl
+          time ./duels judge "$LEX.kwg" moves.tsv "$SEED" "$PLAY" "$SECS" 4 > values.jsonl
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy
+          mkdir -p "out-$JOB" && mv ask-*.jsonl values.jsonl moves.tsv "out-$JOB/"
+          /tmp/venv/bin/python tools/duels.py score "$(sed -n '1s/=.*//p' asks.txt)" "out-$JOB/ask-*.jsonl" -- "out-$JOB/values.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: duel-${{ matrix.job }}
+          path: out-*/
+          retention-days: 30
+  summary:
+    needs: duel
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      ASKS: ${{ inputs.asks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: duel-*
+          merge-multiple: true
+      - name: Pool
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy
+          { echo '```'; /tmp/venv/bin/python tools/duels.py score "${ASKS%%=*}" "out-*/ask-*.jsonl" -- "out-*/values.jsonl"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
