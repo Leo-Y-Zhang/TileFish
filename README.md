@@ -124,7 +124,8 @@ device, and browsers that offer it can install it as an app. Which word lists ar
 
 1. **Download** the zip for your computer from the
    [latest release](https://github.com/TilefishDev/TileFish/releases/latest)
-   (Windows, macOS or Linux) and unzip it.
+   (Windows, macOS or Linux) and unzip it. How to check that it is the one GitHub built from
+   this source: [docs/PLAYERS.md](docs/PLAYERS.md#check-the-download).
 2. **Start** `tilefish` (double-click `tilefish.exe` on Windows, `./tilefish` elsewhere)
    and type `play` to play it at full strength, or `help`.
 3. **Tournament lists** are their publishers' copyright, so Tilefish neither includes nor
@@ -138,17 +139,20 @@ it, otherwise ENABLE, a free list that comes with it. For British English in Oxf
 `tilefish --lexicon OXENDICT.txt` or type `lexicon OXENDICT.txt` at the prompt; that list
 comes with Tilefish ([below](#british-english-in-oxford-spelling-oxendict)), and so does the
 Common English Lexicon (`--lexicon CEL.txt`, [below](#common-english-cel)). The ready-made
-programs run on any recent computer.
+programs need no newer processor than any 64-bit one.
 
-**Windows and unsigned programs.** The downloads are not code-signed yet. SmartScreen's
-warning has a "Run anyway" button (under "More info"). **Smart App Control** (Windows 11,
-on some new installations) may block the program outright, with no override; whether it
-does is decided file by file. On one such laptop the v2.2 program ran and v2.2.1, built
-from the same source, was blocked. If that happens, use the browser version above, which
-needs no download. Signing the releases would fix this: the release workflow is ready for
-SignPath Foundation's free signing for open-source projects, which needs the owner's
-accounts to switch on ([docs/windows.md](docs/windows.md)).
-Building from source (below) gives one tuned to your processor, which is somewhat faster.
+**One page each:** [for players](docs/PLAYERS.md) (your word list, analysing a position or a whole
+game, reading the output) and [for programmers](docs/PROGRAMMERS.md) (building, the command
+protocol, an example in Python).
+
+**Unsigned programs.** The downloads carry no paid signature, so Windows and macOS warn about them.
+SmartScreen's warning has a "Run anyway" button (under "More info"); on a Mac, "Open Anyway" is in
+System Settings, Privacy & Security. **Smart App Control** (Windows 11, on some new installations)
+may block the program outright, with no override; whether it does is decided file by file. On one
+such laptop the v2.2 program ran and v2.2.1, built from the same source, was blocked. If that
+happens, use the browser version above, which needs no download. What stands in for a
+signature is GitHub's build attestation, which shows that GitHub built the file from this source
+([how to check it](docs/PLAYERS.md#check-the-download); on signing: [docs/windows.md](docs/windows.md)).
 
 ## What's in this folder
 
@@ -171,14 +175,15 @@ Building from source (below) gives one tuned to your processor, which is somewha
 | `experiments/` | Every engine change screened against the frozen 2.1: hypothesis, setup, result, decision and raw logs, failures included. |
 | `tools/make_oxendict.py` | Rebuilds `OXENDICT.txt` from a pinned version of the English Speller Database. |
 | `tools/make_cel.py` | Rebuilds `CEL.txt` from a pinned version of the Common English Lexicon. |
+| `docs/PLAYERS.md`, `docs/PROGRAMMERS.md` | One page each: analysing games with Tilefish, and driving it from another program. `docs/example.gcg` is the game they use. |
 | `docs/DISTRIBUTING.md` | What may be shared freely, what needs permission, and how to obtain it. |
 | `tools/referee.py` | Neutral referee for engine-vs-engine matches (its own rules code, paired games, parallel play). |
 | `tools/analyze.py` | Statistics for the referee's raw logs: wins, draws, losses, Elo and spread with intervals over deal pairs, and match lengths. |
 | `tools/magpie_bot.c`, `tools/build_magpie_bot.sh` | Lets MAGPIE play through the same protocol, for head-to-head matches. |
 | `tools/macondo_bot/`, `tools/build_macondo_bot.sh` | The same for Macondo with Woogles' BestBot settings. |
 | `.github/workflows/selftest.yml` | Builds with g++, clang and Visual Studio and runs the quick self-test on every push. |
-| `.github/workflows/release.yml` | Builds the ready-made Windows, macOS and Linux downloads and publishes a release. |
-| `tools/release/QUICKSTART.txt` | The short instructions that come with the downloads. |
+| `.github/workflows/release.yml` | Builds the Windows, macOS and Linux downloads and tries each on its own system; publishes a release only when asked to. |
+| `tools/release/` | What goes with a release: the short instructions in the downloads, the release's text, and the script that writes its software list. |
 | `README.md` | This file. |
 
 ## Build

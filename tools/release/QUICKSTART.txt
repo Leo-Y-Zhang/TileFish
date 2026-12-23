@@ -26,9 +26,19 @@ in any browser. This download is the full engine: every core, game review, analy
      review mygame.gcg    go through a game move by move: what you lost where
      help                 everything else (positions, endgames, analysis, matches)
 
-If macOS says the program cannot be opened, type   xattr -d com.apple.quarantine tilefish
-If Windows SmartScreen warns, choose "More info" and then "Run anyway".
+The first start. The program carries no paid signature, so your computer may warn you:
+     Windows   "Windows protected your PC": choose "More info", then "Run anyway".
+               Smart App Control (some Windows 11 machines) may block it with no way
+               round it; the browser version above needs no download.
+     macOS     says Apple could not check it for malware: choose Done, then open System
+               Settings, Privacy & Security, scroll down and choose "Open Anyway"; or
+               type   xattr -d com.apple.quarantine tilefish   in this folder.
+To make sure first that the download is the one GitHub built, see docs/PLAYERS.md,
+"Check the download". BUILD.txt names the source and the compiler.
 
+docs/PLAYERS.md is a one-page guide to analysing positions and games, and
+docs/PROGRAMMERS.md one to driving Tilefish from another program. example.gcg is the game
+they use.
 README.md is the full manual. Tilefish is free software under the GNU GPL, version 3
 or later (LICENSE). Collins Scrabble Words and the NASPA Word List belong to their
 publishers.

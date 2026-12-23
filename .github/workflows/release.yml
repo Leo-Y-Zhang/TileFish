@@ -1,58 +1,101 @@
-# Builds ready-to-run downloads for Windows, macOS and Linux and publishes them as a
-# GitHub release.  Run it from the Actions tab ("release", then "Run workflow").
+# The downloads for Windows, macOS and Linux: built, tried and, only when asked, published.
+#
+# Run it from the Actions tab ("release", then "Run workflow").
+#   Rehearsal (publish off, the default): builds the archives, writes SHA256SUMS, and unpacks and
+#   runs every archive on its own kinds of machine.  It makes no release, tag or attestation; the
+#   files are kept for a week under "Artifacts" on the run's page.
+#   Release (publish on, from main, with a tag): the same, and only if all of it passed, GitHub's
+#   build attestation for every file and then the release.
 name: release
+run-name: ${{ inputs.publish && format('Release {0}', inputs.tag) || 'Rehearsal of a release (publishes nothing)' }}
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag, e.g. v2.1
-        required: true
-        default: v2.1
+        description: Release tag, e.g. v2.2.4 (a rehearsal needs none)
+        default: ""
+      publish:
+        description: Publish the release (off = rehearsal, publishes nothing)
+        type: boolean
+        default: false
 permissions:
-  contents: write
+  contents: read
+concurrency: release
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: windows-x86_64
-          - os: macos-latest
-            name: macos
-          - os: ubuntu-latest
-            name: linux-x86_64
-    runs-on: ${{ matrix.os }}
-    env:
-      PKG: tilefish-${{ inputs.tag }}-${{ matrix.name }}
+  check:
+    name: Tag and version
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.name.outputs.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build (Linux, static, any x86-64 processor from about 2009 on)
+      - id: name
+        env:
+          TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(sed -n 's/.*"Tilefish \([0-9.]*\) - crossword game engine.*/\1/p' tilefish.cpp)
+          echo "the program calls itself Tilefish $version"
+          if [ "$PUBLISH" = true ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "releases are made from main, not $GITHUB_REF"; exit 1; }
+          else
+            TAG=${TAG:-v$version-rehearsal}
+          fi
+          pattern="^v${version//./\\.}([.-][0-9a-z.]+)?\$"
+          [[ $TAG =~ $pattern ]] || { echo "the tag must be v$version or v$version.N, not '$TAG'"; exit 1; }
+          echo "name=tilefish-$TAG" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x86_64 }
+          - { os: macos-15, name: macos }
+          - { os: ubuntu-latest, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    env:
+      PKG: ${{ needs.check.outputs.name }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No option asks for a newer processor, so the program starts on every 64-bit one, and
+      # -ffp-contract=off makes every build play exactly the same.
+      - name: Build (Linux, static, any 64-bit x86 or ARM processor)
         if: runner.os == 'Linux'
-        run: g++ -O3 -march=x86-64-v2 -std=c++17 -pthread -static tilefish.cpp -o tilefish
+        run: |
+          options="-O3 -ffp-contract=off -std=c++17 -pthread -static"
+          g++ $options tilefish.cpp -o tilefish
+          { echo "g++ $options"; g++ --version | head -1; } > how.txt
       - name: Build (macOS 11 or later, Apple silicon and Intel in one file)
         if: runner.os == 'macOS'
-        run: clang++ -O3 -std=c++17 -pthread -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 tilefish.cpp -o tilefish
+        run: |
+          options="-O3 -ffp-contract=off -std=c++17 -pthread -arch arm64 -arch x86_64 -mmacosx-version-min=11.0"
+          clang++ $options tilefish.cpp -o tilefish
+          { echo "clang++ $options"; clang++ --version | head -1; } > how.txt
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
       - name: Build (Windows, no runtime libraries needed)
         if: runner.os == 'Windows'
-        run: cl /nologo /O2 /MT /std:c++17 /EHsc /Fe:tilefish.exe tilefish.cpp
-      - name: Self-test
-        shell: bash
-        run: ./tilefish --threads 2 "selftest quick"
+        run: |
+          cl /nologo /O2 /MT /std:c++17 /EHsc /Fe:tilefish.exe tilefish.cpp
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "cl /O2 /MT /std:c++17 /EHsc", "Visual C++ $env:VCToolsVersion" | Out-File -Encoding ascii how.txt
       # Code signing (docs/windows.md).  Dormant until the owner has a SignPath project and
       # sets the repository variable SIGNPATH_ORGANIZATION_ID and the secret
-      # SIGNPATH_API_TOKEN; until then releases are built unsigned, as before.
+      # SIGNPATH_API_TOKEN; until then releases are built unsigned.
       - name: Upload the unsigned program for signing
         id: unsigned
-        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: runner.os == 'Windows' && inputs.publish && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-${{ matrix.name }}
           path: tilefish.exe
       - name: Sign with SignPath (waits for the owner's approval in SignPath)
-        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: runner.os == 'Windows' && inputs.publish && vars.SIGNPATH_ORGANIZATION_ID != ''
         uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
@@ -64,73 +107,172 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed
       - name: Use the signed program, and check its signature
-        if: runner.os == 'Windows' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        if: runner.os == 'Windows' && inputs.publish && vars.SIGNPATH_ORGANIZATION_ID != ''
         shell: pwsh
         run: |
           Copy-Item signed/tilefish.exe tilefish.exe -Force
           $sig = Get-AuthenticodeSignature tilefish.exe
           "signature: $($sig.Status), signer: $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { throw "the signed program's signature is not valid" }
-          ./tilefish.exe --threads 2 "selftest quick"
       - name: Package
         shell: bash
         run: |
-          mkdir "$PKG"
-          if [ -f tilefish.exe ]; then
-            cp tilefish.exe "$PKG/"
-          else
-            cp tilefish "$PKG/"
-          fi
+          mkdir -p "$PKG/docs"
+          if [ -f tilefish.exe ]; then cp tilefish.exe "$PKG/"; else cp tilefish "$PKG/"; fi
           cp ENABLE.txt ENABLE.leaves ENABLE.win CSW24.win NWL23.win OXENDICT.txt OXENDICT.klv2 OXENDICT.win CEL.txt CEL.klv2 CEL.win CSW24.klv2 NWL23.klv2 README.md LEXICONS.md LICENSE \
             tools/release/QUICKSTART.txt "$PKG/"
+          cp docs/example.gcg "$PKG/"
+          cp docs/PLAYERS.md docs/PROGRAMMERS.md "$PKG/docs/"
+          if [ -f docs/SIU.md ]; then cp docs/SIU.md "$PKG/docs/"; fi
+          { echo "Built by GitHub from https://github.com/$GITHUB_REPOSITORY"
+            echo "commit $GITHUB_SHA"
+            echo "run https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            tr -d '\r' < how.txt; } > "$PKG/BUILD.txt"
+          cat "$PKG/BUILD.txt"
           if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip "$PKG.zip" "$PKG" > /dev/null; else zip -qr "$PKG.zip" "$PKG"; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.name }}
+          path: ${{ env.PKG }}.zip
+          retention-days: 1
+          if-no-files-found: error
+
+  sums:
+    name: Checksums and software list
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Software list (SPDX) and SHA256SUMS
+        env:
+          NAME: ${{ needs.check.outputs.name }}
+        run: |
+          cd dist
+          test "$(ls "$NAME"-*.zip | wc -l)" = 4
+          python3 ../tools/release/software_list.py "$NAME" "$NAME"-*.zip > "$NAME.spdx.json"
+          sha256sum "$NAME"-*.zip "$NAME.spdx.json" | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  try:
+    # No checkout here: only what a person downloads, checked and unpacked as docs/PLAYERS.md
+    # tells them to, on machines other than those that built it.
+    needs: [check, sums]
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { os: windows-2022, name: windows-x86_64 }
+          - { os: macos-15, name: macos }
+          - { os: macos-15-intel, name: macos }
+          - { os: ubuntu-22.04, name: linux-x86_64, old: "qemu-x86_64 -cpu Opteron_G1,-pni" }
+          - { os: ubuntu-22.04-arm, name: linux-arm64, old: "qemu-aarch64 -cpu cortex-a53" }
+    name: Try ${{ matrix.name }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      PKG: ${{ needs.check.outputs.name }}-${{ matrix.name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+      - name: Check the checksum and unpack (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $hash = (Get-FileHash "$env:PKG.zip").Hash
+          if (-not (Select-String -Path SHA256SUMS -SimpleMatch "$hash  $env:PKG.zip")) { throw "$hash is not the checksum in SHA256SUMS" }
+          "$env:PKG.zip: $hash, as in SHA256SUMS"
+          Expand-Archive "$env:PKG.zip" .
+      - name: Check the checksum and unpack (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          grep "$PKG.zip" SHA256SUMS | shasum -a 256 -c
+          ditto -x -k "$PKG.zip" .
+      - name: Check the checksum and unpack (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          grep "$PKG.zip" SHA256SUMS | sha256sum -c
+          unzip -q "$PKG.zip"
+      - name: Self-test, the fixed-work checksum and one move
+        shell: bash
+        run: |
+          cat > try.sh <<'EOF'
+          # try.sh [COMMAND PREFIX...]: the program in the current folder passes its self-test,
+          # plays exactly as every other build does, and answers a program that asks for a move.
+          set -eo pipefail
+          "$@" ./tilefish --threads 2 "selftest quick" | tail -3
+          "$@" ./tilefish "benchsim 0 1 3000" | tee sim.txt
+          grep -q "checksum 349.2837" sim.txt
+          printf '%s\n' "position cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0" "go movetime 1000" quit |
+            "$@" ./tilefish --quiet --threads 2 | tee move.txt
+          grep -q "^bestmove E5 AN" move.txt
+          EOF
+          cd "$PKG" && bash ../try.sh
+      - name: The Intel half on Apple silicon, through Rosetta
+        if: matrix.os == 'macos-15'
+        run: cd "$PKG" && bash ../try.sh arch -x86_64
+      - name: On the oldest 64-bit processors (emulated; x86 of 2003, ARM of 2012)
+        if: matrix.old
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user > /dev/null
+          cd "$PKG" && bash ../try.sh ${{ matrix.old }}
       - name: A player's own copy of a tournament list gets the program's own data for it
         shell: bash
         run: |
           # ENABLE stands in for the player's copy: the download contains no tournament list.
-          mkdir mine && cp "$PKG/ENABLE.txt" mine/CSW24.txt
-          "$PKG/$(ls "$PKG" | grep -E '^tilefish(\.exe)?$')" --threads 2 --lexicon mine/CSW24.txt "cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0; gen 3" | tee out.txt
+          cd "$PKG" && mkdir mine && cp ENABLE.txt mine/CSW24.txt
+          ./tilefish --threads 2 --lexicon mine/CSW24.txt "cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0; gen 3" | tee out.txt
           grep -q "lexicon CSW24" out.txt
           grep -q "leave values: .*CSW24.klv2" out.txt
           grep -q "win model from CSW24.win" out.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.name }}
-          path: ${{ env.PKG }}.zip
+
   publish:
-    needs: build
+    name: Attest and publish
+    needs: [check, try]
+    if: inputs.publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release and its tag
+      id-token: write # the attestation's signature
+      attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: release-files
           path: dist
-          merge-multiple: true
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - name: GitHub's build attestation, for every file in SHA256SUMS
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Check the attestation as a user would, signed in to GitHub and not
+        env:
+          TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          NAME: ${{ needs.check.outputs.name }}
+        run: |
+          cd dist
+          cp "$BUNDLE" "$NAME.sigstore.json"
+          for f in "$NAME"-*.zip "$NAME.spdx.json"; do
+            GH_TOKEN=$TOKEN gh attestation verify "$f" --repo "$GITHUB_REPOSITORY"
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --bundle "$NAME.sigstore.json"
+          done
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
-          cat > notes.md <<'EOF'
-          Tilefish, a crossword game engine. To play without installing anything, open
-          https://tilefishdev.github.io/TileFish/ in any browser.
-
-          To run it on your computer, download the zip for your system, unzip it and
-          follow QUICKSTART.txt inside:
-
-          1. Start `tilefish` and type `play`. It plays ENABLE, a free list that comes with it,
-             as do the Common English Lexicon and British English in Oxford spelling.
-          2. Collins and NWL belong to their publishers and are not included: if you have
-             a copy you are entitled to use, save it as CSW24.txt or NWL2023.txt next to the
-             program, and Tilefish's own leave values for it are picked up.
-
-          The Windows build needs no other software. The macOS build runs on Apple
-          silicon and Intel Macs (macOS 11 or later). The Linux build runs on any
-          64-bit x86 Linux. Building from source with `build.sh` gives the fastest
-          program for your own processor.
-
-          SCRABBLE(R) is a registered trademark of Hasbro, Inc. in the USA and Canada and
-          of J.W. Spear & Sons Ltd, a subsidiary of Mattel, Inc., elsewhere. Tilefish is an
-          independent project, not affiliated with, sponsored or endorsed by Hasbro, Mattel,
-          HarperCollins, NASPA, WESPA, the ABSP, Oxford University Press or Woogles.
-          EOF
-          gh release create "${{ inputs.tag }}" dist/*.zip --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Tilefish ${{ inputs.tag }}" --notes-file notes.md
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Tilefish $TAG" --notes-file tools/release/NOTES.md

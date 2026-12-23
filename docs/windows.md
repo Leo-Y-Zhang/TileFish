@@ -73,6 +73,11 @@ powershell -NoProfile -Command "[bool](Get-Command Get-FileHash -ErrorAction Sil
 
 ## Code signing
 
+*December 2026: SignPath Foundation turned the application down, so the downloads stay unsigned
+until a later application succeeds. What a user sees on the first start, and how to check a download
+against GitHub's build attestation, is in [PLAYERS.md](PLAYERS.md#check-the-download). The section below
+is kept for that later application.*
+
 Smart App Control (Windows 11) blocks unsigned programs it has no reputation for, with
 no override, and it decides file by file. On the owner's laptop it let v2.2's
 `tilefish.exe` run and blocked v2.2.1's. The fix is a code signature. The browser
