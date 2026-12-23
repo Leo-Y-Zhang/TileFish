@@ -5249,6 +5249,12 @@ namespace tf {
 #ifndef EG_MARGIN4
 #define EG_MARGIN4 -1
 #endif
+#ifndef EG_ROOT4
+#define EG_ROOT4 30
+#endif
+#ifndef EG_ROOT6
+#define EG_ROOT6 -1
+#endif
 #ifndef EG_STEP
 #define EG_STEP 2
 #endif
@@ -5906,7 +5912,10 @@ class EndgameSolver {
         }
       }
     };
-    if (have_tt) consider(ttm);
+    // First the move that was best here before, or else the one a greedy player makes: it often settles the matter, and
+    // finding it takes less than listing all moves.
+    if (!have_tt) have_tt = greedy(w, s, side, ttm) >= 0;
+    if (have_tt) consider(Play(ttm));
     if (!cut && !stop_.load(std::memory_order_relaxed)) {
       std::vector<Play>& mv = w.tried[ply];
       moves(w, s, side, mv);
@@ -5990,6 +5999,11 @@ class EndgameSolver {
     std::vector<Play> root;
     moves(w, at, 0, root);
     put_in_order(w, at, 0, -1, root);
+    list_both(w, at, 0);
+    for (Play& m : root) {
+      bool proven = false;
+      m.order = (i16)estimate(w, at, 0, m, proven);
+    }
     std::sort(root.begin(), root.end(), goes_first);
     std::vector<int> vals(root.size(), 0);
     Play best = root[0];
@@ -6011,8 +6025,14 @@ class EndgameSolver {
       int it_best = -1, it_val = -100000;
       std::vector<int> nv(root.size(), -100000);
       bool finished = true;
+      const int margin = depth == 1 ? EG_MARGIN1 : depth == 2 ? EG_MARGIN2 : depth <= 4 ? EG_ROOT4 : depth <= 6 ? EG_ROOT6 : -1;
       for (size_t i = 0; i < root.size(); ++i) {
         const Play& m = root[i];
+        if (i && margin >= 0 && m.order + margin <= alpha) {  // not worth a search yet
+          all_exact = false;
+          nv[i] = std::min((int)m.order, alpha);
+          continue;
+        }
         bool ex = true;
         int v;
         if (i == 0) {
