@@ -17,9 +17,10 @@ self-play training, engine-vs-engine matches, game-record import/export and a te
 UI. It uses only the C++ standard library.
 
 **Tilefish 2.2** plays tournament lexicons (CSW24, NWL23) straight from `.kwg` files.
-Its simulation is about 3.5 times as fast as 2.0's and 8 times as fast as 1.0's, a
-little faster than MAGPIE's on the same positions; differential tests compare optimized
-searches with brute force or full generation on sampled positions, but are not proofs.
+Since December 2026 its simulation runs at about 70,000 positions a second on one server core,
+2.6 times as fast as before and with exactly the same moves ([speed](#speed-csw24-one-thread-same-machine));
+differential tests compare optimized searches with brute force or full generation on sampled
+positions, but are not proofs.
 In December 2026 it met the current versions of five other engines under a neutral referee, with
 0.1, 0.3 and 1 second a move on one core, 4,000 games each: it was **stronger than Quackle, Wolges and
 Crab** at all three times and **level with Macondo 1.0.8 and MAGPIE**
@@ -714,6 +715,21 @@ more than a single best-play search because it also shares work between candidat
 with common random numbers every candidate hands the opponent the same rack, and each
 candidate's board is set up once per simulation.
 
+**December 2026: the search for the best play rewritten.** Two builds run in turn on one
+GitHub machine (AMD EPYC 9V74), the best of three runs each; the browser figures are from Node on
+such a machine, with ENABLE:
+
+| | Before | After | Times as fast |
+|---|---|---|---|
+| Best static play (`benchgen`, about 590 midgame positions) | 89 µs | 31 µs | 2.9 |
+| Simulation, one thread (`benchsim 6 1`) | 27,200 positions/s | 70,900 positions/s | 2.6 |
+| Simulation, four threads (`benchsim 6 4`) | 79,600 positions/s | 210,600 positions/s | 2.6 |
+| A play-out move in many midgame positions (`tools/lab/speedlab.cpp`) | 61.5 µs | 16.2 µs | 3.8 |
+| Simulation in the browser, one thread | 22,500 positions/s | 56,300 positions/s | 2.5 |
+
+It finds the same plays as before: with a fixed amount of work the simulations end in the same
+sums, and `verifybest` finds no difference from full generation in 40,000 positions.
+
 ### Self-play on ENABLE (from 1.0)
 
 Measured with engine-vs-engine matches on this machine (ENABLE lexicon, games played
@@ -784,10 +800,11 @@ The last row is the whole job. The plan, in order of expected payoff:
    bag. Valuing a pass needs a nested solve from the opponent's side, because they
    don't know which tile is in the bag. Assuming they do makes a pass look never better
    than the best play, so that shortcut was left out.
-3. **Speed = strength for simulation.** 2.1 made simulation 3.5 times as fast again, a
-   little faster than MAGPIE's. Where its time now goes: bounding every span, about
-   half; searching the spans for words, about a quarter; setting up a rack that is not
-   in the cache, about a sixth. Cross-check updates after each simulated play take 4%.
+3. **Speed = strength for simulation.** 2.1 made simulation 3.5 times as fast, and the search of
+   December 2026 2.6 to 3.8 times as fast again, by remembering what a row or column offers instead
+   of working it out for every position (how: [docs/HANDOVER.md](docs/HANDOVER.md)). Where its
+   time now goes: looking up words for the choices of tiles, about a third; bounding the
+   spans of a line, a fifth; listing the spans of lines not seen before, a twelfth.
 4. **Endgame.** 2.0 generates each side's plays once and filters them, and plays out
    greedily at the depth limit. Next: a lexicon pruned to the words the remaining tiles
    can make (fast move generation in the endgame), better move ordering, and handling

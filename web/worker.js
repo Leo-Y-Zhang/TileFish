@@ -18,7 +18,8 @@ if ((self.name || "").startsWith("em-pthread")) {
 } else {
   // The engine thinks on several cores where the page is cross-origin isolated (coi-sw.js
   // adds the headers) and SharedArrayBuffer exists: tilefish-mt.js, one search thread per
-  // core up to 8.  Otherwise, or if that build fails to start, the one-core tilefish.js.
+  // core up to 8.  Otherwise, or if that build fails to start (in a browser without vector
+  // instructions, say), the one-core tilefish.js.
   const CORES = Math.max(1, Math.min(8, (self.navigator && navigator.hardwareConcurrency) || 1));
   const MT = self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function" && CORES > 1;
   let threads = 1;
