@@ -1675,6 +1675,23 @@ Why was not looked into.
 Six of the new solver's moves took more than twice their 0.1 s, two in the first match and four in the whole games, all from an empty bag; they are
 the fault described above, and the match with the time limit kept has none. Both rules are met.
 
+### Added at 21:50 on 23 December 2026, before any game of them: is the new solver on time everywhere?
+
+"Slow" above means more than half a second over. Counted more strictly, as moves later than 1.2 times the limit and 20 ms more, the new solver
+was late in 94 of the 32,000 whole games at 0.1 s and the one before in 6. All 95 late moves had a blank that was not on the board yet: 58 with the
+bag empty and 37 with one tile in it, where the pre-endgame solver calls the same endgame solver. So it is one cause in two places, and the
+repair is in the shared solver; but whole games, and endgames at 0.3 and 1 s, have not been played with it. They are now, with the engine that is to be merged
+(`tilefish.cpp` as at `782f87a`) against `9c1702e`, CSW24, one thread, no history, no interim looks:
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `endgame-ontime-games-0.1s` | the first move | 0.1 s | 8,000 | 9844 |
+| `endgame-ontime-0.3s` | bag empty | 0.3 s | 2,000 | 9845 |
+| `endgame-ontime-1s` | bag empty | 1 s | 2,000 | 9846 |
+
+**Rule, fixed now:** the solver is merged only if in each of the three it is late, by the stricter count, in no more games than the solver before
+plus 3 (a machine can stall under either), and no interval of its score lies entirely below 50%.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
