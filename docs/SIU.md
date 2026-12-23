@@ -45,7 +45,7 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 - `go sim` takes `depth`, `iterations`, `candidates`, `top`, `movetime`, `only`, `also`, `useinference`, `seed` and
   `threads`; without a limit it runs until `stop`.
 - A word list is loaded before the position that needs it is answered, not during a search: `movetime` starts at `go`.
-- `go gen top 10` lists moves by static equity, `go endgame` solves with an empty bag, `go infer` reads the last move, given
+- `go gen top 10` lists moves by static equity, `go endgame` solves with an empty bag (as deep as `depth` says), `go infer` reads the last move, given
   as `-lm 8G.S(CAT)TER 10` or in `moves`.
 - Tiles the opponent is known to hold are used: a simulation deals them. Only the classic board and English tiles are known.
 
@@ -53,8 +53,8 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 
 - `go peg`: `go auto` solves the pre-endgame with one tile in the bag, but not with counts of wins, draws and losses. Its
   `info peg move` lines give `points` and `spread` only.
-- Endgames report their final line, not one for each depth, and only the best move; `top`, `only`, `also`, `depth` and
-  `firstwin` are answered with `info string ignored`. So is `stopcondition`.
+- Endgames report their final line, not one for each depth, and only the best move; `top`, `only`, `also` and `firstwin`
+  are answered with `info string ignored`. So is `stopcondition`.
 - `result` queries are answered with `unsupported-result`. There is no `ponder`: the protocol has none.
 
 ## Checks

@@ -6195,6 +6195,7 @@ struct EngineConfig {
   std::vector<Move> cands;  // these candidates only, when the caller names them (SIU)
   Rack opp_has;             // tiles the opponent is known to hold: dealt instead of inferred ones (SIU)
   int endgame_bits = 20;    // EndgameParams::tt_bits
+  int endgame_depth = 40;   // EndgameParams::max_depth
   // Searches for a move to play that may take up to this many seconds of one thread's time are shared out by halves
   // (SimParams::halve; experiments/README.md, section 15).  `halve=0` and `halve=1` decide it for searches of any length.
   double halve_up_to = 1.0;
@@ -6393,6 +6394,7 @@ class Engine {
       ep.threads = std::max(1, cfg.threads);
       ep.verbose = verbose;
       ep.tt_bits = cfg.endgame_bits;
+      ep.max_depth = cfg.endgame_depth;
       if (cfg.endgame_nodes > 0) {
         ep.max_nodes = cfg.endgame_nodes;
         ep.tt_bits = FIXED_TT_BITS;
@@ -10923,7 +10925,10 @@ class Siu {
       free.sub_all(*k);
     }
     P.derive();
-    if (P.bag_n == 0) known_ = Rack();  // the unseen tiles are the opponent's, written or not
+    if (P.bag_n == 0) {
+      known_ = Rack();  // the unseen tiles are the opponent's, written or not
+      app_.eng().endgame().resize_tt(hash_bits_);  // clearing 320 MB takes 0.2 s: not in the time of a search
+    }
     // The clocks of the game, in milliseconds: what the player to move has left, and the increment.
     long ms = 0;
     const std::string timers = first("tmr");
@@ -10992,6 +10997,7 @@ class Siu {
         else if (k == "threads") c.threads = (int)std::min(256L, n);
         else if (k == "top" && !play && s.mode != "endgame") s.top = (int)n;
         else if (k == "depth" && sim) c.sim.plies = (int)std::min(40L, n);
+        else if (k == "depth" && s.mode == "endgame") c.endgame_depth = (int)std::min(40L, n);
         else if (k == "candidates" && sim) c.sim.max_candidates = (int)std::min(1000L, n);
         else if ((k == "iterations" || k == "cap") && sim) c.sim.max_iterations = (int)(iterations = std::min(1000000L, n));
         else ignored.push_back(k);

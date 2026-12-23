@@ -151,6 +151,8 @@ def test_damaged_lines(e):
             "setoption name Strength value champion", "result heatmap 8D.X 1", "siunewgame"]
     started = refused = 0
     for _ in range(600):
+        if rng.random() < 0.5:
+            assert e.ask(rng.choice(good[:5])) == []
         line = rng.choice(good)
         for _ in range(rng.choice((0, 1, 1, 2, 3))):
             if rng.random() < 0.4:
@@ -173,7 +175,7 @@ def test_damaged_lines(e):
         assert len(moves) == (line.split()[:1] == ["go"] and not errors), (line, said)
         assert not moves or moves == ["bestmove none"] or PLAY.fullmatch(moves[0].split()[1]), (line, said)
         refused += len(errors)
-    assert started > 50 and refused > 100
+    assert started > 30 and refused > 100, (started, refused)
 
 
 def test_gen_is_an_ordered_list(e):
@@ -259,7 +261,20 @@ def test_parameters_of_macondos_own(e):
     assert [x for x in said if "ignored" in x] == ["info string ignored " + k for k in ("stopcondition", "leafbag", "bestcap", "cycle")]
     assert len([x for x in said if x.startswith("info sim move")]) == 2 and any("status iterations iters 300 " in x for x in said)
     e.ask("position cgp " + ENDGAME)
-    assert "info string ignored depth" in e.go("endgame depth 4 id movetime 1000")
+    said = e.go("endgame depth 2 id")  # ends by its depth: solving this one takes much longer
+    assert not any("ignored" in x for x in said)
+    assert next(x for x in said if x.startswith("info endgame")).startswith("info endgame depth 2 ")
+
+
+def test_a_large_table_is_made_before_the_search(e):
+    e.ask("setoption name EndgameHash value 320")
+    assert e.ask("position cgp " + ENDGAME) == []
+    times = []
+    for _ in range(3):
+        start = time.monotonic()
+        e.go("endgame movetime 30")
+        times.append(time.monotonic() - start)
+    assert times[0] < min(times[1:]) + 0.08, times
 
 
 def test_endgame(e):

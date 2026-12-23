@@ -27,6 +27,8 @@ jobs:
           python -m pip install --quiet pytest
           bash -euo pipefail -c "$RUN"
   plan:
+    needs: windows  # one machine at a time
+    if: always()
     runs-on: ubuntu-latest
     outputs:
       jobs: ${{ steps.p.outputs.jobs }}
@@ -37,6 +39,7 @@ jobs:
         run: python3 -c "import json, os; print('jobs=' + json.dumps(list(range(int(os.environ['JOBS'])))))" >> "$GITHUB_OUTPUT"
   lab:
     needs: plan
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
