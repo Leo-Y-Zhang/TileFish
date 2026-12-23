@@ -1579,6 +1579,72 @@ searches of 3 s and more of one thread's time. The gain is small, about three qu
 of the game: with 1 to 7 tiles in the bag it makes 1.6 points a game more, with 8 to 19 it gives up 0.9 of them. At 10 s alone
 it is not proven (the interval holds 50%); there the rule asked only that it does no harm.
 
+## 19. What the faster search is worth in games (registered 23 December 2026, before any game)
+
+**Why.** The search for the best play was rewritten in December 2026 (pull request #79): the same plays, found 2.6 to 3.8 times
+as fast. With a fixed amount of work nothing changes, so nothing here decides whether it is used; with a fixed time the
+engine now sees more deals, and this measures what they are worth.
+
+**What development positions say.** In 19,915 positions of 900 games between static players (`tools/duels.cpp`, seed 720001, no match
+games) the moves of both versions were valued on the same deals. If the gains of a game's turns simply add up, the
+faster search wins this many points of a hundred more (95%): **+1.45 ± 0.26 at 0.1 s a move, +0.62 ± 0.22 at 0.3 s and
++0.27 ± 0.15 at 1 s.** These are the predictions that the matches test.
+
+**Runs.** A is the engine at the commit that adds this section, B is `main` at `921c24e`, the version before; both `champion`,
+CSW24, one thread each, no history, played to full size, no interim looks.
+
+| Run | Time a move | Pairs | Seed |
+|---|---|---|---|
+| `faster-0.1s` | 0.1 s | 8,000 | 9824 |
+| `faster-0.3s` | 0.3 s | 8,000 | 9825 |
+| `faster-1s` | 1 s | 4,000 | 9826 |
+
+With a pair-score SD of 0.30 the 95% intervals are ±0.7, ±0.7 and ±0.9 points of score.
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`):
+the faster search is called stronger at a time a move only if the whole interval lies above 50%, and otherwise the result is
+"not told apart at this time". At 1 s the predicted gain is smaller than the interval, so that match can hardly
+prove it. All three are reported whatever they show.
+
+### Results of section 19 (23 December 2026): stronger at 0.1 and 0.3 s, not told apart at 1 s
+
+All three matches were played to full size, 40,000 games and 914,584 moves, without an illegal move, a crash or a fallback. The longest move
+passed 105% of its time in 1,017 games at 0.1 s, 205 at 0.3 s and 12 at 1 s, about as often for either side. Logs without the moves of the games: `faster-0.1s.jsonl.gz`, `faster-0.3s.jsonl.gz`,
+`faster-1s.jsonl.gz`. The match at 1 s was started once before and stopped before its first game, to free machines.
+
+| Run | Games | Score (95%) | Predicted | Points a game (95%) |
+|---|---|---|---|---|
+| [`faster-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51407279648) | 16,000 | **51.07%** (50.38 to 51.74) | 51.45 | +1.5 (+0.2 to +2.8) |
+| [`faster-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51407287713) | 16,000 | **50.71%** (50.07 to 51.35) | 50.62 | +1.4 (+0.2 to +2.6) |
+| [`faster-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51410920579) | 8,000 | 49.80% (49.01 to 50.58) | 50.27 | -0.4 (-1.9 to +1.0) |
+
+By the rule fixed beforehand the faster search is stronger at 0.1 and 0.3 s a move, and at 1 s the two are not told apart. Every
+prediction lies inside its interval.
+
+## 20. The new endgame solver (registered 23 December 2026, before any game)
+
+**Why.** The endgame solver was rewritten (`docs/HANDOVER.md`). On 2,290 endgames of games between static players, against the
+exact best move, it gives away 0.04 points a turn at 0.1 s instead of 0.84, and 0.04% of winning chance instead of 0.42%. With
+1.27 turns a player and game after the bag is empty, that predicts **+0.5 points of score in a hundred at 0.1 s, +0.2 at 0.3 s and
++0.1 at 1 s** in whole games.
+
+**Runs.** A is the engine at the commit that adds this section, B is the same engine with the solver before (`9c1702e`, pull
+request #79); both `champion`, CSW24, one thread each, no history, no interim looks. So small a gain drowns in the
+luck of a whole game, so in three of the four matches a static Tilefish plays both seats until the bag is empty and the engines
+play the endgame only, each from both sides.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `endgame-only-0.1s` | bag empty | 0.1 s | 8,000 | 9827 |
+| `endgame-only-0.3s` | bag empty | 0.3 s | 8,000 | 9828 |
+| `endgame-only-1s` | bag empty | 1 s | 4,000 | 9829 |
+| `endgame-games-0.1s` | the first move | 0.1 s | 16,000 | 9830 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`):
+the new solver becomes the default if the intervals of `endgame-only-0.1s` and `endgame-only-0.3s` both lie entirely above 50% and the
+lower ends of `endgame-only-1s` and `endgame-games-0.1s` are above 49.5%. Otherwise the old one stays. All four are
+reported whatever they show.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled

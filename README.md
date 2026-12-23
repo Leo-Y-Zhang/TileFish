@@ -811,11 +811,12 @@ The last row is the whole job. The plan, in order of expected payoff:
 
    | Time | Points lost a turn, before | now | MAGPIE (22 December) | Winning chance lost a turn, before | now | MAGPIE |
    |---|---|---|---|---|---|---|
-   | 0.1 s | 0.81 | 0.04 | 0.24 | 0.44% | 0.04% | 0.04% |
-   | 0.3 s | 0.23 | 0.02 | 0.10 | 0.22% | 0.04% | 0.04% |
-   | 1 s | 0.09 | 0.003 | 0.04 | 0.09% | 0.00% | 0.00% |
+   | 0.1 s | 0.84 | 0.04 | 0.24 | 0.42% | 0.04% | 0.04% |
+   | 0.3 s | 0.26 | 0.02 | 0.10 | 0.22% | 0.04% | 0.04% |
+   | 1 s | 0.07 | 0.003 | 0.04 | 0.09% | 0.00% | 0.00% |
 
-   (`tools/lab/egrace.sh`; one of the 2,290 positions is 0.04% of winning chance. MAGPIE's moves were made
+   (`tools/lab/egrace.sh`; one of the 2,290 positions is 0.04% of winning chance. Both solvers prove 2,001 of them
+   within 8 s and agree on every one. MAGPIE's moves were made
    on another machine of the same kind.) Next: stuck tiles, and starting from a lexicon pruned to the words
    the remaining tiles can make.
 5. **Train on the real lexicon.** For CSW24, MAGPIE's leave values are used as is. For
