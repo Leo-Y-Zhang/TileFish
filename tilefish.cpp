@@ -10788,8 +10788,13 @@ class Siu {
   }
 
   // Loads a word list if it is not the one in use: a file, or a name looked up below DataPath and beside the program.
+  // Then makes the table of the endgames: clearing 320 MB takes 0.2 s, which no turn has to spare.
   bool need_lexicon(const std::string& code) {
-    if (code == loaded_) return true;
+    if (code != loaded_ && !find_lexicon(code)) return false;
+    app_.eng().endgame().resize_tt(hash_bits_);
+    return true;
+  }
+  bool find_lexicon(const std::string& code) {
     std::vector<std::string> files, dirs;
     if (code.find_first_of("/\\.") != std::string::npos) files.push_back(code);
     std::istringstream is(data_path_);
@@ -10808,7 +10813,6 @@ class Siu {
       app_.leaves_src = app_.win_src = "built-in";
       loaded_.clear();
       if (!app_.load_lexicon(f, true)) continue;
-      app_.eng();  // its tables too, before a search has a limit to keep
       loaded_ = code;
       return true;
     }
@@ -10925,10 +10929,7 @@ class Siu {
       free.sub_all(*k);
     }
     P.derive();
-    if (P.bag_n == 0) {
-      known_ = Rack();  // the unseen tiles are the opponent's, written or not
-      app_.eng().endgame().resize_tt(hash_bits_);  // clearing 320 MB takes 0.2 s: not in the time of a search
-    }
+    if (P.bag_n == 0) known_ = Rack();  // the unseen tiles are the opponent's, written or not
     // The clocks of the game, in milliseconds: what the player to move has left, and the increment.
     long ms = 0;
     const std::string timers = first("tmr");

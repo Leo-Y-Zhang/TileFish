@@ -9,7 +9,7 @@ m() {  # name, sed expression, tests
 m "stop is not obeyed" 's/if (busy_ \&\& g_stopped == 0) g_stopped = steady_s();/;/' "stop"
 m "isready loads nothing" 's/if (preload_ \&\& /if (false \&\& /' "word_list"
 m "lower case word lists" 's/{code, to_upper(code)}/{code}/' "word_list"
-m "the table is made in the search" 's/app_.eng().endgame().resize_tt(hash_bits_);/;/' "large_table"
+m "the table is made in the search" 's/app_.eng().endgame().resize_tt(hash_bits_);/app_.eng();/' "large_table"
 m "depth of an endgame" 's/ep.max_depth = cfg.endgame_depth;/;/' "macondos_own"
 m "busy is not said" 's/} else if (busy_) {/} else if (false) {/' "busy"
 m "through tiles unmarked" 's/(m.tiles\[i++\] != 0) == through/false/' "wrong"

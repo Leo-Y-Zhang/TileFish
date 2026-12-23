@@ -250,7 +250,7 @@ def test_stop_right_after_go(e):
 def test_seed_repeats_a_search(e):
     e.ask("position cgp " + OPENING)
     go = "sim seed 7 threads 1 iterations 500"
-    one, two = ([x for x in e.go(go) if x.startswith("info sim move")] for _ in range(2))
+    one, two = ("\n".join(e.go(go)).split("info sim status ")[1].split("\n")[1:] for _ in range(2))  # the final sets
     assert one == two and len(one) > 5
 
 
@@ -266,12 +266,14 @@ def test_parameters_of_macondos_own(e):
     assert next(x for x in said if x.startswith("info endgame")).startswith("info endgame depth 2 ")
 
 
-def test_a_large_table_is_made_before_the_search(e):
+def test_a_large_table_is_made_before_the_first_endgame(e):
+    """With the word list, so that neither the position of an endgame nor its search waits for it."""
     e.ask("setoption name EndgameHash value 320")
-    assert e.ask("position cgp " + ENDGAME) == []
+    assert e.ask("position cgp " + OPENING) == []
     times = []
     for _ in range(3):
         start = time.monotonic()
+        assert e.ask("position cgp " + ENDGAME) == []
         e.go("endgame movetime 30")
         times.append(time.monotonic() - start)
     assert times[0] < min(times[1:]) + 0.08, times
