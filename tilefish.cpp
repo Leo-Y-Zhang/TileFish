@@ -10143,7 +10143,7 @@ inline void App::cmd_selftest(bool quick) {
     std::string err;
     Rng rr(7);
     const bool parsed = from_cgp("A2FETWA3B3/YA1U1Z1ATHEISE1/1ROD1A5L3/1TUG1R5L3/KI1YO10/EE2V10/ER2EDH8/F2GRIOT7/2MUG1XI1V5/"
-                                 "2ANOW2QI5/2N1AE1BUNJE3/2I1DIP1IO5/2C2LOOR6/6ONE6/ETESIANS7 NPRST??/ACDLM 381/411 0", lex, g, rr, err);
+                                 "2ANOW2QI5/2N1AE1BUNJE3/2I1DIP1IO5/2C2LOOR6/6ONE6/ETESIANS7 NPRST?" "?/ACDLM 381/411 0", lex, g, rr, err);
     int wrong = 0;
     double list = 1e9, none = 1e9;
     bool ok = parsed;
