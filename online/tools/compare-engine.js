@@ -8,7 +8,7 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { EMPTY, checkPlay } from "../src/rules.js";
+import { checkPlay, take } from "../src/rules.js";
 import { move, newGame } from "../src/game.js";
 import { openGraph } from "../src/words.js";
 
@@ -47,9 +47,8 @@ for (const lexicon of ["ENABLE", "OXENDICT", "CEL"]) {
     g.phase = "playing";
     for (;;) {
       // The engine draws its own tiles; take over what it holds.
-      for (const seat of [0, 1]) g.racks[seat] = ask("seat " + seat).state.rack;
+      for (const seat of [0, 1]) g.racks[seat] = ask("seat " + seat).state.rack;  // (sorted)
       const st = ask("seat " + g.mover).state;
-      g.bag = "E".repeat(st.bag);  // only its size matters here
       const rack = g.racks[g.mover], board = st.board.join("");
       if (board !== g.board) differ("board", board, g.board);
       count.positions++;
@@ -122,6 +121,10 @@ for (const lexicon of ["ENABLE", "OXENDICT", "CEL"]) {
       }
       if (ask("check exch " + rack[0]).ok !== st.bag >= 7) differ("exchange limit", st.bag);
       const after = ask("force " + text).state;
+      // The server draws the tiles the engine drew.
+      const spent = m.t === "play" ? m.tiles.map(([, l]) => (l >= "a" ? "?" : l)) : m.t === "exchange" ? m.tiles : "";
+      const drawn = take(ask("seat " + g.mover).state.rack, take(rack, spent));
+      g.bag = drawn + "E".repeat(st.bag - drawn.length);
       const e = move(g, g.mover, { ...m, turn: g.turn }, 0, graph, () => 0);
       if (e.error) differ("move", text, e, board, rack);
       const shown = after.seat === 0 ? [after.you, after.bot] : [after.bot, after.you];
@@ -133,5 +136,4 @@ for (const lexicon of ["ENABLE", "OXENDICT", "CEL"]) {
     }
   }
 }
-if (EMPTY.length !== 225) differ("board size");
 console.log(`the same in ${+games * 3} games:`, JSON.stringify(count));
