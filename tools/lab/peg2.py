@@ -93,4 +93,15 @@ sub("""#ifndef PEG_WIDE
 #endif
 #ifndef PEG_WIDE
 """)
+sub("""      const int v = greedy_playout(w, at, w.at[1], 0, 0, zeros);
+      if (!stop_.load()) {
+""","""      const int v = PEG_EST && p.max_depth == 0 ? root[0].order : greedy_playout(w, at, w.at[1], 0, 0, zeros);
+      if (!stop_.load()) {
+""")
+sub("""class EndgameSolver {
+""","""#ifndef PEG_EST
+#define PEG_EST 0     // at depth 0 the best of the estimates of all replies instead of one play-out
+#endif
+class EndgameSolver {
+""")
 open(sys.argv[2],'w',encoding='utf-8',newline='\n').write(s); print('ok')
