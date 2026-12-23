@@ -20,7 +20,11 @@ UI. It uses only the C++ standard library.
 Its simulation is about 3.5 times as fast as 2.0's and 8 times as fast as 1.0's, a
 little faster than MAGPIE's on the same positions; differential tests compare optimized
 searches with brute force or full generation on sampled positions, but are not proofs.
-Under a neutral referee it has played both of the Woogles team's engines:
+In December 2026 it met the current versions of five other engines under a neutral referee, with
+0.1, 0.3 and 1 second a move on one core, 4,000 games each: it was **stronger than Quackle, Wolges and
+Crab** at all three times and **level with Macondo 1.0.8 and MAGPIE**
+([the table](#december-2026-five-engines-at-01-to-1-second-a-move)).
+Before that, in September and October, it played older versions of both of the Woogles team's engines:
 **MAGPIE**, their open-source C engine, and **Macondo** with the settings of BestBot,
 which Woogles calls the best crossword-game engine it knows of. On one core at 1 to 20
 seconds a move, Tilefish won 57.1% of 760 CSW24 games against MAGPIE's full search, and
@@ -507,6 +511,28 @@ ENABLE's values are measurably worse on it: with fewer hooks and plurals, an S i
 
 ## How strong is it?
 
+### December 2026: five engines, at 0.1 to 1 second a move
+
+Tilefish with the search it has now against the versions current on 22 December 2026, each with its own
+strongest settings for the time as far as trials could tell: CSW24, one thread each, 2,000 deals played twice
+with the seats swapped for every cell, and rules, seeds and sizes fixed before any game. Tilefish's score, with its 95% interval:
+
+| Engine | 0.1 s a move | 0.3 s | 1 s |
+|---|---|---|---|
+| Macondo 1.0.8 | 51.0% (49.6 to 52.4) | 49.7% (48.3 to 51.0) | 50.8% (49.5 to 51.9) |
+| MAGPIE, 22 December | 48.8% (47.5 to 50.2) | 49.4% (48.1 to 50.6) | 49.3% (48.0 to 50.5) |
+| Quackle, 18 December | **56.4%** (55.0 to 57.8) | **57.3%** (55.8 to 58.6) | **54.8%** (53.4 to 56.1) |
+| Wolges, 18 December | **52.1%** (50.7 to 53.5) | **52.0%** (50.7 to 53.3) | **51.3%** (50.0 to 52.5) |
+| Crab 0.1.1, its CPU engine | **51.7%** (50.3 to 53.1) | **52.3%** (50.9 to 53.7) | **52.0%** (50.6 to 53.3) |
+
+Bold: stronger, the whole interval above 50%. Against Macondo and MAGPIE it is **level within the interval**, no more. At 0.1 s
+MAGPIE runs 1.5 to 1.7 times as many simulations a second. No engine could infer the other's rack: the
+referee sends positions, not the game. Longer times were not played against these versions, nor engines that need
+a graphics card. Settings, commits and logs:
+[sections 16 and 17](experiments/README.md#16-against-the-current-versions-of-four-other-engines-at-01-03-and-1-second-a-move-registered-23-december-2026-before-any-game).
+
+The matches below are older, against older versions; where they differ, the table above is the current one.
+
 ### Against MAGPIE
 
 MAGPIE (an open-source C engine that started as a rewrite of Macondo) was built from
@@ -517,7 +543,7 @@ solver when the bag is low, and its endgame solver when the bag is empty.
 The exact MAGPIE and Macondo commits used for the matches below were not recorded, and
 neither were the raw game logs; only the summaries are here. Matches played from now on
 record both (see [Record every match](#driving-tilefish-from-other-programs-guis-broadcasts-scripts)).
-Tilefish has not played Quackle.
+Tilefish had not played Quackle then.
 
 Both engines used the CSW24 lexicon (NWL23 where stated) and **the same leave values**
 (MAGPIE's `.klv2` files), one thread each unless stated otherwise, and the same fixed
@@ -827,8 +853,12 @@ and `benchendgame` measure speed on fixed positions.
   second of one thread's time, it now shares that time out by halves: after each round the
   better half of the candidates goes on, until two are left. Against the old search, 16,000
   games each, it scored 52.4% (51.7 to 53.1) at 0.1 s a move, 51.3% (50.6 to 52.0) at 0.3 s
-  and 50.0% (49.4 to 50.6) at 1 s ([section 15](experiments/README.md)). Longer searches,
-  hints and reviews are as before; `halve=0` and `halve=1` decide it for searches of any length.
+  and 50.0% (49.4 to 50.6) at 1 s ([section 15](experiments/README.md)). Hints and reviews are as
+  before; `halve=0` and `halve=1` decide it for searches of any length.
+* **Long searches look deeper.** With 3 s or more of one thread's time the champion also shares it out by
+  halves, looks four plies ahead instead of two, and plays out to the end of the game from 13 tiles in the
+  bag instead of 7. Against the search before it, it scored 50.8% (50.1 to 51.4) at 3 s a move over 16,000
+  games and 50.9% (49.9 to 51.9) at 10 s over 6,000 ([section 18](experiments/README.md)).
 * **Timed searches keep to their time.** At 0.1 s a move the old search took 19 ms too long, or
   more, on one move in twenty. No batch is now planned to take more than half of the time left.
 * **Windows builds have 8 MB of stack**, as on Linux and macOS. The self-test, which has grown,
