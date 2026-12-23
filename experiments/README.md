@@ -1477,6 +1477,46 @@ five intervals above 50%.
 **Limits.** Crab's formulas for winning chances were fitted on NWL23 and its net for racks does not know CSW24, so it may do
 better on that list; its published results are those of its engine for NVIDIA cards, which is not tested here.
 
+## 18. Longer searches: halves, four plies, and playing out from 13 tiles (registered 23 December 2026, before any game)
+
+**Why.** Section 15 changed only searches of up to a second. The page's levels think for 3 and 10 seconds. On
+development positions a search of 3 s or more gains from looking four plies ahead instead of two once its
+time is shared out by halves, which sections 1 and 10 could not find because they shared it as the default does; and late in
+the game from playing out to the end earlier than at 7 tiles in the bag.
+
+**What development positions say**, in points of winning chance a move (95%):
+
+| Comparison on the same positions | Tiles in the bag | Gain |
+|---|---|---|
+| 3 s: `halve=1,plies=4` less the default | 8 to 86 | +0.08 (0.05 to 0.10) |
+| 6 s: the same | 8 to 86 | +0.08; six plies no better than four |
+| 3 s, both by halves: played out to the end less four plies | 8 to 9 | +0.23 (0.11 to 0.34) |
+| | 10 to 11 | +0.40 (0.24 to 0.56) |
+| | 12 to 13 | +0.20 (0.05 to 0.35) |
+| | 14 to 16 | +0.05 (-0.03 to 0.14) |
+
+(The last four rows: 3,900 ENABLE positions with 8 to 24 tiles in the bag, seed 700004, run 51142171921, of which 14 of 16 parts were
+played.) Over a game that is about one point of score in a hundred.
+
+**Runs.** Tilefish `9bca82d` with `champion:halve=1,plies=4,playout=13` against the same build with `champion`,
+CSW24, one thread, no history:
+
+| Run | Time a move | Pairs | Seed |
+|---|---|---|---|
+| `long-3s` | 3 s | 8,000 | 9822 |
+| `long-10s` | 10 s | 3,000 | 9823 |
+
+With a pair-score SD of 0.30 the 95% intervals are ±0.7 and ±1.1 points of score.
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs):
+
+1. The setting becomes the default for searches of 3 s and more of one thread's time if the interval of `long-3s` lies entirely
+   above 50% and the lower end of `long-10s` is above 49%.
+2. If `long-3s` passes and `long-10s` does not, it becomes the default from 3 s to less than 10 s. If `long-3s` fails, nothing changes.
+
+No interim looks; both are played to full size and reported. Nothing here says anything about searches between one and three
+seconds, about four threads, or about other engines.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
