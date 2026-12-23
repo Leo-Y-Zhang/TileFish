@@ -3097,10 +3097,7 @@ class MoveGen {
 
   // On two spans of three that hold several tiles no word fits, whatever the rack.  A line that keeps coming back loses
   // those (a new one does not: finding them takes as long as a move).
-#ifndef HOT_USES
-#define HOT_USES 16
-#endif
-  static constexpr int HOT = HOT_USES;
+  static constexpr int HOT = 24;  // uses of a line before that (16 to 32 are as fast)
   void prune_line(int q) {
     const int from = lines_[q].first, end = from + lines_[q].n, first = (int)spans_.size();
     for (int i = from; i < end; ++i) {
@@ -3625,11 +3622,9 @@ class MoveGen {
     found_.blank2 = (signed char)(at2 < 0 ? -1 : S.pos[at2]);
   }
 
-#ifndef SLACK_POINTS
-#define SLACK_POINTS 20.f
-#endif
-  static constexpr float SLACK = SLACK_POINTS;
-  // Tries the choices of span number i of list b whose bounds belong there, and puts the span into the list of the next.
+  // Tries the choices of span number i of list b whose bounds belong there or up to SLACK points below, and puts the span
+  // into the list of the next one.  (Without slack spans come up too often, and with none left behind too many are tried.)
+  static constexpr float SLACK = 20.f;
   void search_span(RackTab& T, int i, int b) {
     Item& I = items_[i];
     const Span& S = spans_[I.span];

@@ -1,6 +1,29 @@
-# Handover (state at 12 October 2026)
+# Handover (state at 23 December 2026)
 
 Read this first in a new session, then `experiments/README.md` sections 9–14.
+
+**23 December: the search for the best play rewritten (3.4 times as fast, the same play).**
+`MoveGen::generate_best`, which play-outs call all the time, gives bit for bit what it gave
+before: the fixed-work checksum is still `349.2837`, `verifybest` finds no difference in 40,000
+positions, and simulations on Collins 2024 end in the same sums. Timed in turn on one machine
+(`tools/lab/variants.sh`), a simulated move takes 13 us instead of 45. What it does now:
+
+- *Lines.* A board keeps a number for all that a play along each row and column depends on
+  (`Board::look`), and the search remembers a line's spans under it: 92 lines of 100 were seen
+  before. A line that keeps coming back loses the spans where no word fits whatever the rack
+  (`prune_line`; they are 63% of the spans that hold several tiles).
+- *Racks.* `RackTab` holds the choices of tiles to play, with their keys, scores and leave
+  values; leave values lie in one plain table, by rank among all multisets of up to six tiles.
+- *Replies.* Every candidate hands the opponent the same rack and changes about ten lines of
+  thirty, so what a line offers a rack is remembered (`Known`), and the reply to the next
+  candidate looks at the new lines only.
+- *Look-ups.* A move asks some 800 times whether tiles spell a word with those played through,
+  and 30 times they do: a filter of three bits a key (`KeyFilter`) answers first.
+- *Ties.* Of plays worth the same, `order_of` names one, so that the search may go in any order.
+- *Cross-checks* are looked up by their letters (`Lexicon::fits`).
+
+The self-test checks each of these against the plain way. `set_shadow(false)` is the plain
+generator (`benchgen ... plain`).
 
 **13 October, later: no risk (the owner left the decisions to the project).** Tilefish no
 longer fetches Collins or NWL from anywhere: a player loads their own copy (the start card's
