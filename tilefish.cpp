@@ -10640,7 +10640,7 @@ class Siu {
       if (!(is >> word)) continue;
       if (word == "quit") return;
       if (word == "stop") {
-        if (busy_) g_stopped = steady_s();
+        if (busy_ && g_stopped == 0) g_stopped = steady_s();
       } else if (word == "isready") {
         if (preload_ && !busy_ && !ready_) {  // the word list an option named; a position names its own
           halt();
@@ -10736,7 +10736,7 @@ class Siu {
 
   // Ends the search that runs, if one does.
   void halt() {
-    if (busy_) g_stopped = steady_s();
+    if (busy_ && g_stopped == 0) g_stopped = steady_s();
     if (thread_.joinable()) thread_.join();
     g_stopped = 0;
   }

@@ -33,7 +33,7 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 
 | Option | Values | Meaning |
 | --- | --- | --- |
-| `Lexicon` | a name such as `ENABLE`, `CSW24`, or a file | word list for positions without `-lex` |
+| `Lexicon` | a name such as `ENABLE`, `CSW24`, or a file | word list for positions without `-lex`, loaded by the next `isready` |
 | `DataPath` | folders, separated by `;` | where `NAME.kwg` or `NAME.txt` is looked for first (also in `lexica/gaddag` below them), then the program's folder |
 | `Threads` | 1 to 256; default: all cores | search threads |
 | `EndgameHash` | 40 to 320 MB; default 40 | table of the endgame search |
@@ -44,6 +44,7 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
   clocks), and without those the level's own time, 12 seconds.
 - `go sim` takes `depth`, `iterations`, `candidates`, `top`, `movetime`, `only`, `also`, `useinference`, `seed` and
   `threads`; without a limit it runs until `stop`.
+- A word list is loaded before the position that needs it is answered, not during a search: `movetime` starts at `go`.
 - `go gen top 10` lists moves by static equity, `go endgame` solves with an empty bag, `go infer` reads the last move, given
   as `-lm 8G.S(CAT)TER 10` or in `moves`.
 - Tiles the opponent is known to hold are used: a simulation deals them. Only the classic board and English tiles are known.

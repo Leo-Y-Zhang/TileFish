@@ -6,7 +6,7 @@ m() {  # name, sed expression, tests
   g++ -O2 -std=c++17 -pthread /tmp/m.cpp -o tilefish-m || return 0
   echo "$1: $(TILEFISH=./tilefish-m timeout 400 /tmp/v/bin/python -m pytest -q tools/test_siu.py -k "$3" 2>&1 | tail -1)"
 }
-m "stop is not obeyed" 's/if (busy_) g_stopped = steady_s();/;/' "stop"
+m "stop is not obeyed" 's/if (busy_ \&\& g_stopped == 0) g_stopped = steady_s();/;/' "stop"
 m "isready loads nothing" 's/if (preload_ \&\& /if (false \&\& /' "word_list"
 m "lower case word lists" 's/{code, to_upper(code)}/{code}/' "word_list"
 m "busy is not said" 's/} else if (busy_) {/} else if (false) {/' "busy"

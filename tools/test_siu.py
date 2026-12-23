@@ -5,6 +5,7 @@
 """
 import os
 import queue
+import random
 import re
 import subprocess
 import threading
@@ -33,7 +34,7 @@ class Session:
 
     def reader(self):
         for raw in self.p.stdout:
-            self.lines.put(raw.decode().rstrip("\r\n"))
+            self.lines.put(raw.decode(errors="replace").rstrip("\r\n"))
         self.lines.put(None)
 
     def send(self, *lines):
@@ -138,6 +139,41 @@ def test_wrong_commands(e):
         assert e.ask("go " + bad)[0].startswith("info string error bad-"), bad
     assert e.ask("go peg") == ["info string error unsupported-mode peg"]
     assert e.ask("go infer")[0].startswith("info string error cannot-infer")
+
+
+def test_damaged_lines(e):
+    """Words and characters lost, doubled or changed: every line is answered, a refused `go` by an error and no move."""
+    rng = random.Random(15)
+    good = ["position cgp " + OPENING + " -lex ENABLE", "position cgp " + SCATTER + " AEINRS?/AB 0/20 0 -lm 8G.S(CAT)TER 10 -tmr 60000/500",
+            "position cgp " + ENDGAME, "position cgp " + PEG + " -oru", "position cgp " + EMPTY + " / 10/0 0 moves 8H.CAT ex.QVV 8G.S(CAT)TER rack.AEINRST",
+            "go gen top 5 also pass ex.AE", "go sim depth 2 candidates 5 seed 7 movetime 50 also ex.A", "go sim only pass useinference",
+            "go infer top 3 movetime 50", "go endgame movetime 50", "go auto movetime 50", "go", "setoption name Threads value 2",
+            "setoption name Strength value champion", "result heatmap 8D.X 1", "siunewgame"]
+    started = refused = 0
+    for _ in range(600):
+        line = rng.choice(good)
+        for _ in range(rng.choice((0, 1, 1, 2, 3))):
+            if rng.random() < 0.4:
+                words = line.split(" ")
+                at = rng.randrange(len(words))
+                words[at:at + 1] = rng.choice(([], [words[at]] * 2, [rng.choice(rng.choice(good).split(" "))]))
+                line = " ".join(words)
+            else:
+                at = rng.randrange(len(line) + 1)
+                line = line[:at] + rng.choice(("", rng.choice("0123456789/.()-?;ABQZaq _!\t\0\u00e9") * rng.choice((1, 1, 9)))) + line[at + 1:]
+        said = e.ask(line)
+        errors = [x for x in said if x.startswith("info string error ")]
+        assert len(errors) <= 1, (line, said)
+        if line.split()[:1] == ["go"] and not errors:
+            started += 1
+            if not any(x.startswith("bestmove ") for x in said):
+                e.send("stop")
+                said += e.until("bestmove ")
+        moves = [x for x in said if x.startswith("bestmove ")]
+        assert len(moves) == (line.split()[:1] == ["go"] and not errors), (line, said)
+        assert not moves or moves == ["bestmove none"] or PLAY.fullmatch(moves[0].split()[1]), (line, said)
+        refused += len(errors)
+    assert started > 50 and refused > 100
 
 
 def test_gen_is_an_ordered_list(e):
