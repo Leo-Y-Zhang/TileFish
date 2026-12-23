@@ -5237,6 +5237,21 @@ namespace tf {
 //  Rules modelled: playing out ends the game (+2x opponent rack); two consecutive
 //  passes, or six scoreless turns in a row, end it (each side loses its own rack).
 
+#ifndef EG_MARGIN1
+#define EG_MARGIN1 12
+#endif
+#ifndef EG_MARGIN2
+#define EG_MARGIN2 8
+#endif
+#ifndef EG_MARGIN3
+#define EG_MARGIN3 -1
+#endif
+#ifndef EG_MARGIN4
+#define EG_MARGIN4 -1
+#endif
+#ifndef EG_STEP
+#define EG_STEP 2
+#endif
 struct EndgameParams {
   double time_limit = 10.0;
   int max_depth = 40;
@@ -5411,6 +5426,7 @@ class EndgameSolver {
     std::vector<Best> best;
     std::vector<State> at;
     std::vector<Play> tried[PLIES];
+    std::vector<Play> ours, theirs, moved;  // the plays of the side to move and of the other one, from the highest score
     u32 killer[PLIES][2];
     long nodes = 0;
     u32 ticks = 0;  // clock checks are spaced by these (nodes and play-out steps)
@@ -5708,6 +5724,88 @@ class EndgameSolver {
     return spread + (side == side0 ? 1 : -1) * (s.face[side ^ 1] - s.face[side]);
   }
 
+  // The squares of every line where a play changes what plays there depend on.
+  struct Hits {
+    u16 of[2 * N] = {};
+    // Whether it changes a square of another play, or one just before or behind it.
+    bool on(const Play& p) const { return (of[p.line] & (((4u << p.hi) - 1) ^ ((1u << p.lo >> 1) - (p.lo > 0)))) != 0; }
+  };
+  void hit(Hits& H, const Board& b, const Play& p) const {
+    const bool down = p.line >= N;
+    const int at = p.line % N, along = down ? N : 1, across = down ? 1 : N, first = down ? at : at * N;
+    u16 *const same = H.of + (down ? N : 0), *const other = H.of + (down ? 0 : N);  // lines that go as the play does, and those across
+    const u16 here = (u16)(1u << at);
+    if (p.lo > 0) other[p.lo - 1] |= here;
+    if (p.hi < N - 1) other[p.hi + 1] |= here;
+    for (int i = p.lo; i <= p.hi; ++i) {
+      const int s = first + i * along;
+      if (b.sq[s]) continue;
+      const u16 there = (u16)(1u << i);
+      same[at] |= there;
+      other[i] |= here;
+      int a = at - 1;  // the squares at the ends of the tiles across
+      while (a >= 0 && b.sq[s + (a - at) * across]) --a;
+      if (a >= 0) same[a] |= there;
+      a = at + 1;
+      while (a < N && b.sq[s + (a - at) * across]) ++a;
+      if (a < N) same[a] |= there;
+    }
+  }
+  // Both sides' plays in the order of their scores, for `estimate`.
+  void list_both(Worker& w, const State& s, int side) {
+    for (int k = 0; k < 2; ++k) {
+      moves(w, s, k ? side ^ 1 : side, w.moved);
+      int count[257] = {};
+      for (const Play& p : w.moved) ++count[256 - std::min<int>(p.score, 255)];
+      for (int i = 1; i <= 256; ++i) count[i] += count[i - 1];
+      std::vector<Play>& to = k ? w.theirs : w.ours;
+      to.resize(w.moved.size());
+      for (const Play& p : w.moved) to[(size_t)count[255 - std::min<int>(p.score, 255)]++] = p;
+    }
+  }
+  // What move m is worth if both sides then take in turn the highest-scoring of the plays listed that still stands, or one
+  // that goes out.  Nearly always this is what the play-out on the board gives; what the plays on the way make
+  // possible is missing.  Proven: the other side goes out at once, so m is worth no more than that.
+  int estimate(const Worker& w, const State& s, int side, const Play& m, bool& proven) const {
+    proven = true;
+    if (m.used == s.have[side]) return m.score + 2 * s.face[side ^ 1];
+    proven = false;
+    Hits H;
+    u32 have[2] = {s.have[side], s.have[side ^ 1]};  // the side to move, the other one
+    int face[2] = {s.face[side], s.face[side ^ 1]}, spread = m.score, passes = m.line == PASS;
+    if (!passes) {
+      hit(H, s.b, m);
+      have[0] -= m.used;
+      face[0] -= m.face;
+    }
+    for (int turn = 1, step = 0; step < 12; turn ^= 1, ++step) {
+      const std::vector<Play>& of = turn ? w.theirs : w.ours;
+      const u32 left = have[turn];
+      const Play* best = nullptr;
+      for (const Play& p : of) {
+        if (p.used == left && !H.on(p)) {
+          proven = step == 0 && !passes;
+          return turn ? spread - p.score - 2 * face[0] : spread + p.score + 2 * face[1];
+        }
+      }
+      for (const Play& p : of)
+        if (enough(left, p.used) && !H.on(p)) {
+          best = &p;
+          break;
+        }
+      if (!best) {
+        if (++passes >= 2) break;
+        continue;
+      }
+      passes = 0;
+      spread += turn ? -best->score : best->score;
+      have[turn] -= best->used;
+      face[turn] -= best->face;
+      hit(H, s.b, *best);
+    }
+    return spread + face[1] - face[0];
+  }
+
   bool out_of_time(Worker& w) {
     if (stop_.load(std::memory_order_relaxed)) return true;
     if (max_nodes_ && w.nodes >= max_nodes_) {
@@ -5813,7 +5911,39 @@ class EndgameSolver {
       std::vector<Play>& mv = w.tried[ply];
       moves(w, s, side, mv);
       put_in_order(w, s, side, ply, mv);
+      static constexpr int MARGIN[5] = {-1, EG_MARGIN1, EG_MARGIN2, EG_MARGIN3, EG_MARGIN4};
+      const int margin = depth < 5 ? MARGIN[depth] : -1;
+      bool judged = false;
       for (size_t i = 0; i < mv.size() && !cut; ++i) {
+        if (searched && !judged) {  // the first move did not settle it: those that cannot matter go
+          judged = true;
+          list_both(w, s, side);
+          size_t n = i;
+          for (size_t j = i; j < mv.size(); ++j) {
+            if (have_tt && same(mv[j], ttm)) continue;
+            bool proven = false;
+            const int e = estimate(w, s, side, mv[j], proven);
+            if (proven && e <= alpha) {
+              best = std::max(best, e);
+              continue;
+            }
+            mv[n] = mv[j];
+            mv[n++].order = (i16)e;
+          }
+          mv.resize(n);
+          std::sort(mv.begin() + (long)i, mv.end(), goes_first);
+          if (i >= mv.size()) break;
+        }
+        if (judged) {
+          if (margin >= 0 && mv[i].order + margin <= alpha) {  // nor do the others
+            all_exact = false;
+            best = std::max(best, alpha);
+            break;
+          }
+          consider(Play(mv[i]));
+          if (stop_.load(std::memory_order_relaxed)) break;
+          continue;
+        }
         // The first few one by one, as one of them often settles it; then the rest at once.
         if (i < 3) std::iter_swap(mv.begin() + (long)i, std::min_element(mv.begin() + (long)i, mv.end(), goes_first));
         else if (i == 3) std::sort(mv.begin() + 3, mv.end(), goes_first);
@@ -5874,7 +6004,7 @@ class EndgameSolver {
       }
     }
     const int start_depth = 1 + (w.id & 1);
-    for (int depth = start_depth; depth <= p.max_depth; ++depth) {
+    for (int depth = start_depth; depth <= p.max_depth; depth += depth < 2 ? 1 : EG_STEP) {
       int alpha = -100000;
       const int beta = 100000;
       bool all_exact = true;
