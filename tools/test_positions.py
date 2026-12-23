@@ -32,12 +32,14 @@ class StubEngine:
         self.name = name
         self.moves = iter(moves)
         self.seen = []
+        self.times = set()
 
     def cpu(self):
         return 0.0
 
     def best(self, cgp, ms, hist=None):
         self.seen.append((cgp, hist))
+        self.times.add(ms)
         return next(self.moves, "pass")
 
 
@@ -163,7 +165,7 @@ def test_load_positions_uses_absolute_pair_index_and_checks_length(tmp_path):
 
 def test_play_pair_handover_history_and_summary(monkeypatch):
     args = SimpleNamespace(seed=17, positions="starts.jsonl", position_data=[None, start_position()],
-                           prefix="", prefix_until_bag=7, history_lexicon="", movetime=1000, gcg_dir="",
+                           prefix="", prefix_until_bag=7, history_lexicon="", movetime=1000, b_movetime=0, gcg_dir="",
                            a_name="A", b_name="B", single=False)
     engines = [StubEngine("A"), StubEngine("B")]
     monkeypatch.setattr(referee, "WORKER", dict(args=args, engines=engines, prefix=None))
@@ -185,6 +187,17 @@ def test_play_pair_handover_history_and_summary(monkeypatch):
     assert engines[1].seen[0][1].split(" | ")[-2].endswith("+0 190")
 
 
+@pytest.mark.parametrize("own, expected", [(0, 1000), (3000, 3000)])
+def test_engine_b_may_have_a_move_time_of_its_own(monkeypatch, own, expected):
+    args = SimpleNamespace(seed=17, positions="starts.jsonl", position_data=[start_position()],
+                           prefix="", prefix_until_bag=7, history_lexicon="", movetime=1000, b_movetime=own, gcg_dir="",
+                           a_name="A", b_name="B", single=False)
+    engines = [StubEngine("A"), StubEngine("B")]
+    monkeypatch.setattr(referee, "WORKER", dict(args=args, engines=engines, prefix=None))
+    referee.run_pair(0)  # both games, so that each engine sits in each seat
+    assert (engines[0].times, engines[1].times) == ({1000}, {expected})
+
+
 def test_bingo_errors_and_empty_bag_visibility(monkeypatch):
     board = referee.parse_board(BOARD)
     # Put seven tiles at 6E, extending XYYZ and making seven cross words.
@@ -192,7 +205,7 @@ def test_bingo_errors_and_empty_bag_visibility(monkeypatch):
         board[5][c] = t
     words = {"XYYZ" + RACKS[0]} | {"".join(board[r][c] for r in range(6)) for c in range(4, 11)}
     args = SimpleNamespace(seed=17, positions="starts.jsonl", position_data=[start_position()],
-                           history_lexicon="", movetime=1000, gcg_dir="")
+                           history_lexicon="", movetime=1000, b_movetime=0, gcg_dir="")
     engines = [StubEngine("A", ["6A (XYYZ)" + RACKS[0], "bad move"]), StubEngine("B")]
     monkeypatch.setattr(referee, "WORDS", words)
     monkeypatch.setattr(referee, "WORKER", dict(args=args, engines=engines, prefix=None))
@@ -207,7 +220,7 @@ def test_bingo_errors_and_empty_bag_visibility(monkeypatch):
 
 def test_prefix_still_hands_over_identically(monkeypatch):
     args = SimpleNamespace(seed=17, positions="", prefix="stub", prefix_until_bag=85,
-                           history_lexicon="", movetime=1000, gcg_dir="", single=False,
+                           history_lexicon="", movetime=1000, b_movetime=0, gcg_dir="", single=False,
                            a_name="A", b_name="B")
     g = referee.Game(set(), args.seed * 1000003)
     word = referee.rack_str(g.racks[0]).replace("?", "")[:2]
@@ -255,7 +268,7 @@ def test_run_meta_records_basename_and_hash(tmp_path):
     args = SimpleNamespace(positions=str(out), lexicon=str(lex), a="", b="", a_name="A", b_name="B",
                            a_init="", b_init="", a_info="", b_info="", a_history=False, b_history=False,
                            prefix="", prefix_init="", prefix_until_bag=7, games=1, first_pair=0, single=False,
-                           movetime=1000, parallel=1, seed=1)
+                           movetime=1000, b_movetime=0, parallel=1, seed=1)
     meta = referee.run_meta(args)
     assert meta["positions"] == out.name
     assert meta["positions_sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()

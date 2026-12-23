@@ -114,6 +114,8 @@
 #include <vector>
 #if defined(_MSC_VER)
 #include <intrin.h>
+// Every thread gets 8 MB of stack, as on Linux and macOS: the self-test needs more than Visual Studio's 1 MB.
+#pragma comment(linker, "/STACK:8388608")
 #endif
 // 64-bit x86 gets a second version of the neural evaluator's inner loops (§8b), compiled for AVX2 and FMA
 // whatever the compiler's options and used only where the processor has them.  Not with GCC on Windows, which
