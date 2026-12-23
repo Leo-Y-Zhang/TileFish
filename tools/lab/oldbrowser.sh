@@ -31,7 +31,7 @@ s = s[:a] + """async function launch() {
   if (on) throw new Error("vector instructions are on");
   return browser;""" + s[b:]
 if os.environ["MODE"] == "on":
-    s = s.replace('{ args: ["--js-flags=--no-enable-sse4-1"] }', "").replace('if (on) throw new Error("vector instructions are on");', "")
+    s = s.replace('chromium.launch({ args: ["--js-flags=--no-enable-sse4-1"] })', "chromium.launch()").replace('if (on) throw new Error("vector instructions are on");', "")
 open("web/ui-test.js", "w").write(s)
 Y
 timeout 1500 docker run --rm --ipc=host -v /tmp/page:/page -w /page mcr.microsoft.com/playwright:v1.56.1-noble node web/ui-test.js > /tmp/ui.txt 2>&1 && echo "RESULT: page test passes" || echo "RESULT: page test FAILS"
