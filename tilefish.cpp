@@ -3379,8 +3379,8 @@ class MoveGen {
   // Eight numbers whose k lowest bytes are points, turned into k rows of eight, `wide` apart.
   static void turn_points(const u64* p, i16* rows, int k, int wide) {
 #if defined(TILEFISH_SSE2)
-    const __m128i* in = (const __m128i*)p;
-    const __m128i a = _mm_load_si128(in), b = _mm_load_si128(in + 1), c = _mm_load_si128(in + 2), d = _mm_load_si128(in + 3);
+    const auto two_at = [p](int i) { return _mm_load_si128((const __m128i*)&p[i]); };
+    const __m128i a = two_at(0), b = two_at(2), c = two_at(4), d = two_at(6);
     // bytes 0, 1, ... of the first two numbers in turn, and so on
     const __m128i ab = _mm_unpacklo_epi8(a, _mm_unpackhi_epi64(a, a)), cd = _mm_unpacklo_epi8(b, _mm_unpackhi_epi64(b, b));
     const __m128i ef = _mm_unpacklo_epi8(c, _mm_unpackhi_epi64(c, c)), gh = _mm_unpacklo_epi8(d, _mm_unpackhi_epi64(d, d));
