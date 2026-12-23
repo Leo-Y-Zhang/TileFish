@@ -50,23 +50,28 @@ class Output(unittest.TestCase):
             self.assertRegex(row, r"not searched$|\d \( *\d+\.\d\) +\+?-?\d+\.\d \( *\d+\.\d\) +\d+(  dropped)?$|\? \)")
 
     def test_and_my_move(self):
-        asked = "exch E"
-        text = run(f"gcg {GAME} 3", f"go 1 include {asked}")
-        mine = [r for r in rows_of(text).values() if r.startswith(asked + " ")]
-        self.assertEqual(len(mine), 1, text)
-        self.assertNotIn("not searched", mine[0])
-        self.assertIn("error: you do not hold", run(f"gcg {GAME} 3", "go 1 include 8D ZZZ"))
+        text = run(f"gcg {GAME} 3", "go 2 include exch E")
+        self.assertRegex(text, r"\nYour move exch E against it, \d+ iterations each:\n")
+        best, mine = rows_of(text.split("Your move")[1]).values()
+        self.assertTrue(mine.startswith("exch E "), mine)
+        self.assertEqual(best.split()[-1], mine.split()[-1], text)  # neither was dropped, so both were tried equally often
+        self.assertIn("2L NO is its choice too", run(f"gcg {GAME} 23", "go 1 include 2L NO"))
+        both = json.loads(run(f"gcg {GAME} 3", "go 1 json include exch E").split("\n")[1])["include"]
+        self.assertEqual(both[1]["move"], "exch E")
+        self.assertEqual(both[0]["iterations"], both[1]["iterations"])
+        self.assertLess(both[1]["win"] + both[1]["gapMargin"], both[0]["win"])
+        self.assertIn("error: you do not hold", run(f"gcg {GAME} 3", "go 1 include exch Z"))
         self.assertIn("error:", run(f"gcg {GAME} 3", "go 1 json include QQQ"))
 
     def test_and_my_move_at_the_end(self):
-        text = run(f"gcg {GAME} 23", "go 5 include 2L NO", "go 5 include pass")  # the bag is empty
-        self.assertRegex(text, r"your move: 2L NO +value \+2[34]\n(.*\n)*your move: pass +value -?\+?\d+")
+        text = run(f"gcg {GAME} 23", "go 5 include pass")  # the bag is empty
+        self.assertRegex(text, r"Your move pass: win .*, value -?\+?\d+\.0; its choice: win 100\.0%, value \+24\.0\n")
         # One tile in the bag, and a play that is not among the first five shown.
         solved = json.loads(run(f"gcg {GAME} 21", "go 5 json").split("\n")[1])
         self.assertEqual(solved["method"], "pre-endgame")
         move = solved["moves"][6]["move"]
         text = run(f"gcg {GAME} 21", f"go 5 include {move}")
-        self.assertRegex(text, r"\nyour move: " + re.escape(move) + r" +win +\d+\.\d%  spread +[-+]\d+\.\d\n")
+        self.assertRegex(text, r"\nYour move " + re.escape(move) + r": win \d+\.\d%, value [-+]\d+\.\d; its choice: ")
 
     def test_the_other_rack_is_not_shown_as_known(self):
         cgp = "15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0"

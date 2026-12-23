@@ -191,9 +191,10 @@ jobs:
       - name: Check the checksum and unpack (Windows)
         if: runner.os == 'Windows'
         run: |
-          $hash = (Get-FileHash "$env:PKG.zip").Hash
+          Get-ChildItem tilefish-* -Exclude "$env:PKG.zip" | Remove-Item # as for a person who took one file
+          $hash = (Get-FileHash tilefish-*.zip).Hash
           if (-not (Select-String -Path SHA256SUMS -SimpleMatch "$hash  $env:PKG.zip")) { throw "$hash is not the checksum in SHA256SUMS" }
-          "$env:PKG.zip: $hash, as in SHA256SUMS"
+          "${env:PKG}.zip: $hash, as in SHA256SUMS"
           Expand-Archive "$env:PKG.zip" .
       - name: Check the checksum and unpack (macOS)
         if: runner.os == 'macOS'
@@ -201,6 +202,8 @@ jobs:
           find . -name 'tilefish-*' ! -name "$PKG.zip" -delete # as for a person who took one file
           shasum -a 256 -c SHA256SUMS --ignore-missing
           ditto -x -k "$PKG.zip" .
+          cd "$PKG" && xattr -w com.apple.quarantine "0083;00000000;Safari;" tilefish # as a browser marks it
+          xattr -d com.apple.quarantine tilefish
       - name: Check the checksum and unpack (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -239,6 +242,21 @@ jobs:
           grep -q "lexicon CSW24" out.txt
           grep -q "leave values: .*CSW24.klv2" out.txt
           grep -q "win model from CSW24.win" out.txt
+          # Saved next to the program, it is used without being named.
+          mv mine/CSW24.txt . && rmdir mine && ./tilefish quit | tee out.txt && rm CSW24.txt
+          grep -q "lexicon CSW24" out.txt && grep -q "leave values: .*CSW24.klv2" out.txt
+      - name: Every command of the two pages, as written there
+        shell: bash
+        run: |
+          cd "$PKG"
+          sed -n 's/^tilefish> //p' docs/PLAYERS.md | tr -d '\r' | tee typed.txt
+          test "$(wc -l < typed.txt)" -ge 8
+          ./tilefish < typed.txt | tee said.txt
+          if grep -E "^(tilefish> )*(error|usage|unknown)" said.txt; then echo "a command of docs/PLAYERS.md failed"; exit 1; fi
+          tr -d '\r' < docs/PROGRAMMERS.md | awk '/^```python/{p=1; next} /^```/{p=0} p' > example.py
+          if [ -f tilefish.exe ]; then sed -i 's|"./tilefish"|"tilefish.exe"|' example.py; python=python; else python=python3; fi
+          $python example.py | tr -d '\r' | tee said.txt
+          grep -q "^simulation best: E5 AN" said.txt
 
   publish:
     name: Attest and publish
