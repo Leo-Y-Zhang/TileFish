@@ -44,7 +44,7 @@ func main() {
 	})
 	must(err)
 	fmt.Println("engine:", e.Name, "|", e.Protocol, "|", strings.Join(e.Capabilities, " "))
-	rules, err := game.NewBasicGameRules(cfg, lexicon, board.CrosswordGameLayout, "english", game.CrossScoreOnly, game.VarClassic)
+	rules, err := game.NewBasicGameRules(cfg, lexicon, board.CrosswordGameLayout, "english", game.VarClassic)
 	must(err)
 	players := []*pb.PlayerInfo{{Nickname: "one", RealName: "one"}, {Nickname: "two", RealName: "two"}}
 	turns, illegal, errors, points, late := 0, 0, 0, 0, 0
