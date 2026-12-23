@@ -1406,7 +1406,13 @@ moves within 102 ms, 99% within 104), the old default 104 ms (119, 130), because
 search in one go from the first few iterations. So the winner had the shorter time. Since then no
 batch of a timed search is planned to take more than half of the time left.
 
-The fourth run, `halves-1s-for-3s` (rule 2), is still being played; its result follows here whatever it is.
+**Rule 2: met by the smallest step there is, and not used for now.**
+[`halves-1s-for-3s`](https://github.com/TilefishDev/TileFish/actions/runs/51192969772) (12,000 games, no illegal move or
+crash; log `halves-1s-for-3s.jsonl.gz`): with 1 s a move `halve=1` scored 49.66% against the old default with 3 s, and lost 1.5
+points a game (2.7 to 0.4). The registered interval is 49.00% to 50.33%; unrounded its lower end is 49.004%, the
+first possible value above 49%, and with other random numbers for the bootstrap it falls on either side (48.99% to 49.03% in
+twelve tries). So thinking a third as long costs about a third of a point of score, at most about one. The rule says that the page
+*may* think 1 s instead of 3; its levels stay as they are until section 18 has shown what 3 s can give.
 
 ## 16. Against the current versions of four other engines at 0.1, 0.3 and 1 second a move (registered 23 December 2026, before any game)
 
