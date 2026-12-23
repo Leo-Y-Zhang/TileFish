@@ -196,12 +196,14 @@ jobs:
       - name: Check the checksum and unpack (macOS)
         if: runner.os == 'macOS'
         run: |
-          grep "$PKG.zip" SHA256SUMS | shasum -a 256 -c
+          find . -name 'tilefish-*' ! -name "$PKG.zip" -delete # as for a person who took one file
+          shasum -a 256 -c SHA256SUMS --ignore-missing
           ditto -x -k "$PKG.zip" .
       - name: Check the checksum and unpack (Linux)
         if: runner.os == 'Linux'
         run: |
-          grep "$PKG.zip" SHA256SUMS | sha256sum -c
+          find . -name 'tilefish-*' ! -name "$PKG.zip" -delete # as for a person who took one file
+          sha256sum -c SHA256SUMS --ignore-missing
           unzip -q "$PKG.zip"
       - name: Self-test, the fixed-work checksum and one move
         shell: bash
