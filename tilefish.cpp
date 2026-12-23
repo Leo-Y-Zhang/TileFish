@@ -5329,6 +5329,34 @@ class EndgameSolver {
     return bad;
   }
 
+  // Test hook: whether the first play that `estimate` finds in a long list is the one that going through the whole list
+  // finds, after random plays.  Returns mismatches, -1 if the side to move has no long list or nothing was found.
+  int check_long_list(const Board& b, const Rack& me, const Rack& opp, Rng& rng, int times) {
+    set_racks(me, opp, nullptr);
+    if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
+    workers_[0]->start(0);
+    Worker& w = *workers_[0];
+    const State s = start(b);
+    list_both(w, s, 0);
+    int bad = 0, outs = 0, fits = 0;
+    for (int t = 0; t < times && !w.ours.empty(); ++t) {
+      Hits H;
+      u64 left = s.have[0];
+      for (int k = 0; k <= t % 3; ++k) {
+        const Play& p = w.ours[rng.below((u32)w.ours.size())];
+        if (p.used == left || !enough(left, p.used)) continue;
+        hit(H, s.b, p);
+        left -= p.used;
+      }
+      for (const bool out : {false, true}) {
+        const Play* const p = first_play(w.ours, w.groups[0], left, H, out);
+        bad += p != first_play(w.ours, typename Worker::Groups(), left, H, out);
+        (out ? outs : fits) += p != nullptr;
+      }
+    }
+    return w.groups[0].of.empty() || !outs || !fits ? -1 : bad;
+  }
+
   // `me` is the side to move.
   EndgameResult solve(const Board& b, const Rack& me, const Rack& opp, int zeros, const EndgameParams& p) {
     EndgameResult R;
@@ -5415,9 +5443,19 @@ class EndgameSolver {
     std::vector<State> at;
     std::vector<Play> tried[PLIES];
     std::vector<Play> ours, theirs, moved;  // the plays of the side to move and of the other one, from the highest score
+    // Where in such a list the plays with the same tiles are, if it is long: with both blanks it can have tens of thousands.
+    struct Groups {
+      struct Group {
+        u64 used = 0;
+        u32 first = 0, end = 0;  // in `at`
+      };
+      std::vector<Group> of;  // empty: the list is short
+      std::vector<u32> at;    // places in the list, ascending in every group
+      std::vector<u8> number;
+    } groups[2];
     u32 killer[PLIES][2];
     long nodes = 0;
-    u32 ticks = 0;  // clock checks are spaced by these (nodes and play-out steps)
+    u32 ticks = 0;  // the clock is read after 32 of these: a node, a step of a play-out, a quarter of a list, an estimate
     int id = 0;
     explicit Worker(const Lexicon* l) : gen(l, nullptr), at(PLIES) {
       sets.reserve(MAX_SETS + 256);  // they stay where they are
@@ -5440,6 +5478,7 @@ class EndgameSolver {
     }
   };
   static constexpr u16 NO_LIST = 0xFFFF;
+  static constexpr size_t LONG_LIST = 1000;
   static constexpr size_t MAX_SETS = 512;  // a solve adds 256 at most: a rack leaves up to 128 different ones
   static constexpr size_t MAX_PLAYS = (size_t)1 << 19;  // in the lists of a thread, before all are forgotten: 10 MB
 
@@ -5546,6 +5585,8 @@ class EndgameSolver {
     Worker::List* l = find(w, key);
     if (l->key && l->n != NO_LIST) return *l;
     if (!l->key) l = add(w, key);
+    // A list takes longer than a step, with both blanks up to a thousand times as long.
+    w.ticks += unit_[BLANK] && (have >> shift_[BLANK] & 15u) > 1 ? 32 : 4;
     l->first = (u32)w.plays.size();
     w.gen.line_plays(b, C, w.choice.data(), o / N, o % N, w.plays);
     l->n = (u16)std::min<size_t>(w.plays.size() - l->first, NO_LIST - 1);
@@ -5793,7 +5834,49 @@ class EndgameSolver {
       std::vector<Play>& to = k ? w.theirs : w.ours;
       to.resize(w.moved.size());
       for (const Play& p : w.moved) to[(size_t)count[255 - std::min<int>(p.score, 255)]++] = p;
+      group(to, w.groups[k]);
     }
+  }
+  static void group(const std::vector<Play>& list, typename Worker::Groups& G) {
+    G.of.clear();
+    if (list.size() < LONG_LIST) return;
+    G.number.resize(list.size());
+    int place[256];  // of the groups, by their tiles; there are 127 at most
+    std::fill(place, place + 256, -1);
+    for (size_t i = 0; i < list.size(); ++i) {
+      size_t h = (size_t)(mix64(list[i].used) & 255);
+      while (place[h] >= 0 && G.of[(size_t)place[h]].used != list[i].used) h = (h + 1) & 255;
+      if (place[h] < 0) {
+        place[h] = (int)G.of.size();
+        G.of.push_back({list[i].used, 0, 0});
+      }
+      G.number[i] = (u8)place[h];
+      ++G.of[(size_t)place[h]].end;
+    }
+    u32 sum = 0;
+    for (auto& g : G.of) {
+      const u32 n = g.end;
+      g.first = g.end = sum;
+      sum += n;
+    }
+    G.at.resize(list.size());
+    for (size_t i = 0; i < list.size(); ++i) G.at[G.of[G.number[i]].end++] = (u32)i;
+  }
+  // The first play of the list that still stands and takes all tiles left, or (out: false) that they can make.
+  static const Play* first_play(const std::vector<Play>& list, const typename Worker::Groups& G, u64 left, const Hits& H, bool out) {
+    if (G.of.empty()) {
+      for (const Play& p : list)
+        if ((out ? p.used == left : enough(left, p.used)) && !H.on(p)) return &p;
+      return nullptr;
+    }
+    size_t best = list.size();
+    for (const auto& g : G.of) {
+      if (out ? g.used != left : !enough(left, g.used)) continue;
+      for (u32 i = g.first; i < g.end && G.at[i] < best; ++i)
+        if (!H.on(list[G.at[i]])) best = G.at[i];
+      if (out) break;
+    }
+    return best < list.size() ? &list[best] : nullptr;
   }
   // What move m is worth if both sides then take in turn the highest-scoring of the plays listed that still stands, or one
   // that goes out.  Nearly always this is what the play-out on the board gives; what the plays on the way make
@@ -5813,18 +5896,11 @@ class EndgameSolver {
     for (int turn = 1, step = 0; step < 12; turn ^= 1, ++step) {
       const std::vector<Play>& of = turn ? w.theirs : w.ours;
       const u64 left = have[turn];
-      const Play* best = nullptr;
-      for (const Play& p : of) {
-        if (p.used == left && !H.on(p)) {
-          proven = step == 0 && !passes;
-          return turn ? spread - p.score - 2 * face[0] : spread + p.score + 2 * face[1];
-        }
+      if (const Play* const p = first_play(of, w.groups[turn], left, H, true)) {
+        proven = step == 0 && !passes;
+        return turn ? spread - p->score - 2 * face[0] : spread + p->score + 2 * face[1];
       }
-      for (const Play& p : of)
-        if (enough(left, p.used) && !H.on(p)) {
-          best = &p;
-          break;
-        }
+      const Play* const best = first_play(of, w.groups[turn], left, H, false);
       if (!best) {
         if (++passes >= 2) break;
         continue;
@@ -5844,9 +5920,12 @@ class EndgameSolver {
       stop_.store(true);
       return true;
     }
-    if ((++w.ticks & 31) == 0 && now_s() > deadline_) {
-      stop_.store(true);
-      return true;
+    if (++w.ticks >= 32) {
+      w.ticks = 0;
+      if (now_s() > deadline_) {
+        stop_.store(true);
+        return true;
+      }
     }
     return false;
   }
@@ -5953,7 +6032,7 @@ class EndgameSolver {
           judged = true;
           list_both(w, s, side);
           size_t n = i;
-          for (size_t j = i; j < mv.size(); ++j) {
+          for (size_t j = i; j < mv.size() && !out_of_time(w); ++j) {
             if (have_tt && same(mv[j], ttm)) continue;
             bool proven = false;
             const int e = estimate(w, s, side, mv[j], proven);
@@ -5964,6 +6043,7 @@ class EndgameSolver {
             mv[n] = mv[j];
             mv[n++].order = (i16)e;
           }
+          if (stop_.load(std::memory_order_relaxed)) break;
           mv.resize(n);
           std::sort(mv.begin() + (long)i, mv.end(), goes_first);
           if (i >= mv.size()) break;
@@ -6026,14 +6106,19 @@ class EndgameSolver {
     moves(w, at, 0, root);
     put_in_order(w, at, 0, -1, root);
     list_both(w, at, 0);
-    for (Play& m : root) {
+    if (root.size() > LONG_LIST) std::sort(root.begin(), root.end(), goes_first);  // the time may not be enough for all
+    for (size_t i = 0; i < root.size(); ++i) {
+      if (i && out_of_time(w)) {  // the others come after those that have an estimate
+        for (; i < root.size(); ++i) root[i].order = -30000;
+        break;
+      }
       bool proven = false;
-      m.order = (i16)estimate(w, at, 0, m, proven);
+      root[i].order = (i16)estimate(w, at, 0, root[i], proven);
     }
     std::sort(root.begin(), root.end(), goes_first);
     std::vector<int> vals(root.size(), 0);
     Play best = root[0];
-    int best_val = 0;
+    int best_val = root[0].order;  // the estimate, should there be no time for more
     // Depth 0: both sides play greedily to the end.  A first estimate of the value,
     // for when not even one ply of search fits in the time limit.
     if (w.id == 0) {
@@ -10050,6 +10135,38 @@ inline void App::cmd_selftest(bool quick) {
       same += eq;
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
+  }
+  // With both blanks a side can have tens of thousands of plays.  The estimates find in such a list what going through all
+  // of it finds, and a solve without any time ends when the plays are listed: it took 0.87 s here on a limit of 0.1 s.
+  {
+    Game g;
+    std::string err;
+    Rng rr(7);
+    const bool parsed = from_cgp("A2FETWA3B3/YA1U1Z1ATHEISE1/1ROD1A5L3/1TUG1R5L3/KI1YO10/EE2V10/ER2EDH8/F2GRIOT7/2MUG1XI1V5/"
+                                 "2ANOW2QI5/2N1AE1BUNJE3/2I1DIP1IO5/2C2LOOR6/6ONE6/ETESIANS7 NPRST??/ACDLM 381/411 0", lex, g, rr, err);
+    int wrong = 0;
+    double list = 1e9, none = 1e9;
+    bool ok = parsed;
+    if (parsed) {
+      const Position P = Position::from_game(g);
+      EndgameParams ep;
+      ep.time_limit = 0;
+      ep.tt_bits = 10;
+      for (int k = 0; k < 3; ++k) {
+        EndgameSolver one(&lex, 10), two(&lex, 10);
+        double t0 = now_s();
+        one.check_long_list(P.board, P.rack, P.unseen, rr, 0);  // only lists the plays
+        list = std::min(list, now_s() - t0);
+        const int bad = one.check_long_list(P.board, P.rack, P.unseen, rr, 200);
+        t0 = now_s();
+        const EndgameResult er = two.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+        none = std::min(none, now_s() - t0);
+        ok = ok && bad >= 0 && er.best.type == MT_PLACE;
+        wrong += bad;
+      }
+    }
+    check(ok && wrong == 0 && none < 6 * list,
+          fmt("an endgame with both blanks: long lists are searched rightly (%d wrong), and a solve without time ends at once (after %.1f times what the lists take)", wrong, none / list));
   }
   // 4. CGP round trip + notation
   {
