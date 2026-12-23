@@ -13,7 +13,7 @@
 //
 // It is compiled with a copy of tilefish.cpp whose clock is tf_fuzz_now() below: the clock
 // moves on at every look at it, by more each time, so any finite time limit runs out after
-// a few hundred looks and a run does the same work each time.  A search that never looks at
+// some two hundred looks and a run does the same work each time.  A search that never looks at
 // the clock, or never stops, is reported by libFuzzer's -timeout.
 //
 // Besides crashes and sanitizer reports it stops on: a move that is illegal by the rules
@@ -32,7 +32,7 @@ using namespace tf;
 static std::atomic<double> clock_at{1000.0}, clock_step{2e-4};
 double tf_fuzz_now() {
   const double s = clock_step.load();
-  clock_step.store(s * 1.02);
+  clock_step.store(s * 1.05);
   const double t = clock_at.load() + s;
   clock_at.store(t);
   return t;

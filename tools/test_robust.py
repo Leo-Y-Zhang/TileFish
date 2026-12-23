@@ -202,5 +202,16 @@ def test_fuzz_regressions_of_the_protocol(small):
             ask(small, *(text.splitlines() if kind == "proto" else ["cgp " + " ".join(text.split()), "gen 5", "go movetime 50"]))
 
 
+@pytest.mark.parametrize("kind, ext, command", [("kwg", ".kwg", "lexicon"), ("words", ".txt", "lexicon"), ("klv", ".klv2", "leaves"),
+                                                ("leaves", ".leaves", "leaves"), ("win", ".win", "win")])
+def test_fuzz_regressions_of_files(small, tmp_path, kind, ext, command):
+    """tools/fuzz/regress/<kind>/*: a file of each kind, loaded and played with."""
+    d = os.path.join(HERE, "fuzz", "regress", kind)
+    for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        with open(os.path.join(d, name), "rb") as f:
+            path = write(tmp_path / (name + ext), f.read())
+        ask(small, command + " " + path, "cgp %s AEINRS?/ 0/0 0" % EMPTY, "gen 3", "go movetime 50")
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

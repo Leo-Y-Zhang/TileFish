@@ -146,9 +146,14 @@ def worker(job):
             scores = [m for m in map(CGP.match, answer) if m]
             # After six scoreless turns the racks count, and the engine does not know the other one.
             if not (g.over and had_bag):
-                if not scores or sorted(map(int, scores[-1].groups())) != sorted(g.scores):
+                right = [g.scores[g.turn], g.scores[1 - g.turn]]
+                if g.over and g.moves[-1][4] > 0:
+                    # Played out: the referee gives that player twice the other rack's points, as tournaments
+                    # do; the engine takes them from one and gives them to the other.  The margin is the same.
+                    right = [s - g.moves[-1][4] // 2 for s in right]
+                if not scores or list(map(int, scores[-1].groups())) != right:
                     broken("wrong_scores", "%s after %s: the referee has %s, the engine %s at %s" % (
-                        "game over" if g.over else "scores", text, g.scores, answer[-1:], cgp))
+                        "game over" if g.over else "scores", text, right, answer[-1:], cgp))
         n["games"] += 1
     engine.close()
     return n
