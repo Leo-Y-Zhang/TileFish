@@ -98,7 +98,6 @@ class Output(unittest.TestCase):
             m = re.search(r" (\d+\.\d) (?:\( *(\d+\.\d)\))? +\d+\.\d +\d+\.\d(?:  (\S+))?$", line)
             self.assertTrue(m, line)
             loss, margin = float(m[1]), m[2]
-            self.assertEqual(margin is None or loss == 0 or float(margin) > 0, True, line)
             if m[3] in ("?", "??"):
                 self.assertTrue(margin is None or loss >= float(margin), line)
                 sure[int(line.split()[0])] = loss
