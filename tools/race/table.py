@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The tables of the speed race, from the folder tools/race/run.sh wrote:   python3 tools/race/table.py race
 
-Best of the rounds.  An endgame counts as proven where the engine says so within the time, and as right where the
-value it had at the end of the time is the exact one.  Exact values are those that an engine proved in any run; two
-engines proving different values is an error."""
+Best of the rounds, with every round beside it.  An endgame counts as proven where the engine says so within the time,
+and as right where the value it had at the end of the time is the exact one.  Exact values are those that an engine
+proved in any run; two engines proving different values is an error."""
 import collections
 import glob
 import os
@@ -11,31 +11,60 @@ import re
 import sys
 
 folder = sys.argv[1]
-ENGINES = ["Tilefish", "Tilefish (new solver)", "MAGPIE", "MAGPIE without PAT", "Macondo"]
-best, every, info = {}, collections.defaultdict(list), {}
+ENGINES = ["Tilefish", "MAGPIE", "Macondo"]
+SOLVERS = ["Tilefish", "Tilefish (new solver)", "MAGPIE", "Macondo", "Macondo (at once)"]
+TASKS = {"static-shuffled": "Best play, random order", "static-played": "Best play, order of play", "sim": "Simulation"}
+SETUPS = {"same": "the same values", "own": "as they ship"}
+
+rounds, info = collections.defaultdict(list), {}
 for line in open(folder + "/results.tsv"):
     f = line.rstrip("\n").split("\t")
     if len(f) == 2:
         info[f[0]] = f[1]
-        continue
-    task, engine, threads, text = f
-    number = float(text.split()[0])
-    every[task, engine, threads].append(number)
-    keep = min if "us/position" in text else max
-    best[task, engine, threads] = keep(best.get((task, engine, threads), number), number)
+    else:
+        rounds[tuple(f[:4])].append(f[4])
 
-print("Machine:", info["machine"])
-names = {"static-shuffled": "Best static play, positions in random order", "static-played": "Best static play, in the order of play",
-         "sim": "Simulation"}
-for (task, engine, threads), number in sorted(best.items(), key=lambda x: (x[0][0], x[0][2], ENGINES.index(x[0][1]))):
-    unit = "us a position" if task != "sim" else "positions/s"
-    print("| %s | %s | %s | %s %s | rounds: %s |" % (
-        names[task], threads, engine, format(number, ",.0f" if number > 1000 else ".1f"), unit,
-        ", ".join("%g" % x for x in every[task, engine, threads])))
+print("Machine: %s\n" % info["machine"])
+print("| Task | Threads | Leave values | %s |" % " | ".join(ENGINES))
+print("|---|---|---|" + "---|" * len(ENGINES))
+work = collections.defaultdict(set)
+for setup in SETUPS:
+    for task in TASKS:
+        for threads in ("1", "4"):
+            cells = []
+            for engine in ENGINES:
+                texts = rounds.get((task, setup, engine, threads))
+                if not texts:
+                    continue
+                numbers = [float(t.split()[0]) for t in texts]
+                if task == "sim":
+                    cells.append("%s positions/s (%s)" % (format(max(numbers), ",.0f"), ", ".join("%.0f" % n for n in numbers)))
+                    work[setup].update((engine, t.split(" rollouts")[0].split()[-1]) for t in texts)
+                else:
+                    cells.append("%.1f us (%s)" % (min(numbers), ", ".join("%.1f" % n for n in numbers)))
+            if cells:
+                print("| %s | %s | %s | %s |" % (TASKS[task], threads, SETUPS[setup], " | ".join(cells)))
+print("\nPlay-outs in every simulation run: %s" % ", ".join("%s %s" % x for x in sorted(set.union(*work.values()))))
+
+# With the same leave values the three must find plays of the same value.  Their adjustments for a bag that is nearly
+# empty differ (as shipped), so the positions are split at 14 tiles in the bag, from which no play leaves fewer than 7.
+for task, n in (("static-played", "the best play"), ("sim", "the 15 candidates")):
+    files = {e: [[float(x) for x in line.split()] for line in open("%s/check/%s-%s.txt" % (folder, task, e))] for e in ENGINES}
+    bags = [int(row[0]) for row in files["Tilefish"]]
+    files["Tilefish"] = [row[1:] for row in files["Tilefish"]]
+    for name, chosen in (("14 or more", [i for i, b in enumerate(bags) if b >= 14]), ("7 to 13", [i for i, b in enumerate(bags) if b < 14])):
+        def same(a, b, i):
+            x, y = (sorted(files[e][i], reverse=True) for e in (a, b))
+            return len(x) == len(y) and all(abs(p - q) < 0.006 for p, q in zip(x, y))
+        if chosen:
+            print("Value of %s, %s tiles in the bag, %d positions: the same in Tilefish and MAGPIE %d, Tilefish and Macondo %d, "
+                  "MAGPIE and Macondo %d" % ((n, name, len(chosen)) + tuple(
+                      sum(same(a, b, i) for i in chosen) for a, b in (ENGINES[:2], ENGINES[::2], ENGINES[1:]))))
 
 runs = collections.defaultdict(list)
-exact = {}
+exact, provers = {}, collections.defaultdict(set)
 for file in sorted(glob.glob(folder + "/eg/*.txt")):
+    name = re.match(r"(.*)-(\d+)-(\d+)-\d+\.txt$", os.path.basename(file))
     rows = {}
     for line in open(file):
         i, value, proven, secs, depth = line.split()
@@ -44,18 +73,30 @@ for file in sorted(glob.glob(folder + "/eg/*.txt")):
             known = exact.setdefault(int(i), (value, file))
             if known[0] != value:
                 print("DIFFERENT EXACT VALUES: endgame %s is %s in %s and %s in %s" % (i, known[0], known[1], value, file))
-    name = re.match(r"(.*)-(\d+)-(\d+)-\d+\.txt$", os.path.basename(file))
+            provers[int(i)].add(name.group(1).split()[0] if name else "Tilefish")
     if name:
         runs[name.groups()].append(rows)
-print("\nEndgames: %s, exact value known for %d" % (info["endgames"], len(exact)))
-print("| time | threads | engine | proven (each round) | right (each round) | longest search |")
+count = collections.Counter(len(p) for p in provers.values())
+print("\nEndgames: %s; exact value known for %d, proven by all three engines %d, by two %d, by one %d (%s)" % (
+    info["endgames"], len(exact), count[3], count[2], count[1],
+    ", ".join("%s %d" % x for x in sorted(collections.Counter(min(p) for p in provers.values() if len(p) == 1).items()))))
+print("\n| Time | Threads | Engine | Proven | Right at the end | Longest search |")
+print("|---|---|---|---|---|---|")
 for ms, threads in sorted({k[1:] for k in runs}, key=lambda x: (int(x[1]), int(x[0]))):
-    for engine in ENGINES:
-        rounds = runs.get((engine, ms, threads))
-        if not rounds:
+    for engine in SOLVERS:
+        tries = runs.get((engine, ms, threads))
+        if not tries:
             continue
-        proven = [sum(p and s <= int(ms) / 1000 for _, p, s in r.values()) for r in rounds]
-        right = [sum(i in exact and v == exact[i][0] for i, (v, _, _) in r.items()) for r in rounds]
-        print("| %s ms | %s | %s | %s | %s | %.0f ms |" % (
-            ms, threads, engine, "does not say" if engine == "MAGPIE" else proven, right,
-            1000 * max(s for r in rounds for _, _, s in r.values())))
+        proven = [sum(p and s <= int(ms) / 1000 for _, p, s in r.values()) for r in tries]
+        right = [sum(i in exact and v == exact[i][0] for i, (v, _, _) in r.items()) for r in tries]
+        print("| %s ms | %s | %s | %d (%s) | %d (%s) | %.0f ms |" % (
+            ms, threads, engine, max(proven), ", ".join(map(str, proven)), max(right), ", ".join(map(str, right)),
+            1000 * max(s for r in tries for _, _, s in r.values())))
+for threads in ("1", "4"):  # the same endgames, the same proof: the total time of those that every engine proves in 1 s
+    long = {e: runs[e, "1000", threads] for e in SOLVERS if runs.get((e, "1000", threads))}
+    common = [i for i in exact if all(r[i][1] for tries in long.values() for r in tries)]
+    print("\nTime to prove the %d endgames that all prove in 1 s every time, %s thread(s), best round: %s" % (
+        len(common), threads, ", ".join("%s %.2f s" % (e, min(sum(r[i][2] for i in common) for r in tries)) for e, tries in long.items())))
+    for extra in (0, 0.01):
+        print("Proven within %.0f ms in the 1 s runs, best round: %s" % (100 + 1000 * extra, ", ".join(
+            "%s %d" % (e, max(sum(p and s <= 0.1 + extra for _, p, s in r.values()) for r in tries)) for e, tries in long.items())))

@@ -2,6 +2,7 @@
 //   positions LEXICON ENDGAMES.tsv DIR        the positions of every task, as CGPs for all three engines
 //   static    LEXICON FILE ROUNDS             best static play
 //   sim       LEXICON FILE ROLLOUTS THREADS   simulation: 15 candidates, two plies, ROLLOUTS of each candidate
+//   moves     LEXICON FILE N                  not timed: tiles in the bag, the N best static values of each position
 //   endgame   LEXICON FILE MS THREADS         one line an endgame: its number, value, 1 if proven, seconds, depth
 // Another version of the engine: -DENGINE='"/path/to/tilefish.cpp"'
 #ifndef ENGINE
@@ -86,6 +87,18 @@ int main(int argc, char** argv) {
   for (std::string line; std::getline(in, line);) {
     Game g;
     pos.push_back(read(app, line, g));
+  }
+  if (task == "moves") {
+    MoveGen gen(&app.lex, &app.leaves);
+    const Simulator sim(&app.lex, &app.leaves, &app.wm);
+    const int n = std::atoi(argv[4]);
+    for (const Position& P : pos) {
+      std::printf("%d", P.bag_n);
+      if (n == 1) std::printf(" %.3f", (double)gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)).equity);
+      else for (const Move& m : sim.candidates(P, n)) std::printf(" %.3f", (double)m.equity);
+      std::printf("\n");
+    }
+    return 0;
   }
   if (task == "static") {
     MoveGen gen(&app.lex, &app.leaves);

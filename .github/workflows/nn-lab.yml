@@ -54,5 +54,6 @@ jobs:
             race/*.cgp
             race/table.md
             race/eg/
+            race/check/
           retention-days: 14
           if-no-files-found: ignore

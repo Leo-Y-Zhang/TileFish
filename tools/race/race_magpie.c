@@ -5,8 +5,11 @@
 // get_top_equity_move, its `sim` command and endgame_solve, with its own defaults but for what is said here.
 //   race_magpie static  FILE ROUNDS           [MAGPIE options]   best static play
 //   race_magpie sim     FILE ROLLOUTS THREADS [MAGPIE options]   15 candidates, two plies, ROLLOUTS of each
-//   race_magpie endgame FILE MS THREADS       [MAGPIE options]   a line an endgame: number, value, 0, seconds, depth
-// MAGPIE does not say whether a value is proven, hence the 0.  Results go to stderr: `sim` prints to stdout.
+//   race_magpie moves   FILE N 1              [MAGPIE options]   not timed: the N best static values of each position
+//   race_magpie endgame FILE MS THREADS       [MAGPIE options]   a line an endgame: number, value, 1 if proven,
+//                                                                seconds, depth
+// A value is proven where MAGPIE's own play_chooser.c takes it as exact: the depth it reports is the whole depth asked
+// for, which is also what it reports once a search has met no estimate.  Results go to stderr: `sim` prints to stdout.
 #include "../src/compat/ctime.h"
 #include "../src/ent/endgame_results.h"
 #include "../src/ent/equity.h"
@@ -48,13 +51,6 @@ static void run(Config *config, ErrorStack *es, const char *cmd) {
 
 static double now(void) { return (double)ctimer_monotonic_ns() / 1e9; }
 
-static int last_depth;
-static void on_depth(int depth, int32_t value, const struct PVLine *pv, const struct Game *game,
-                     const struct PVLine *ranked, int n, void *data) {
-  (void)value, (void)pv, (void)game, (void)ranked, (void)n, (void)data;
-  last_depth = depth;
-}
-
 int main(int argc, char **argv) {
   if (argc < 4) return 2;
   const char *task = argv[1];
@@ -67,6 +63,8 @@ int main(int argc, char **argv) {
   Config *config = config_create(&args, es);
   check(es);
   int len = snprintf(cmd, sizeof cmd, "set -lex CSW24 -wmp true -threads %d -savesettings false", threads);
+  const bool is_moves = !strcmp(task, "moves");
+  if (is_moves) len += snprintf(cmd + len, sizeof cmd - (size_t)len, " -numplays %d -printboards false", amount);
   if (!strcmp(task, "sim")) {
     len += snprintf(cmd + len, sizeof cmd - (size_t)len,
                     " -numplays 15 -plies 2 -sr rr -threshold none -iterations %d -minplayiterations 1 -pfrequency 0 "
@@ -87,6 +85,30 @@ int main(int argc, char **argv) {
   const char *pat = players_data_get_data_name(config_get_players_data(config), PLAYERS_DATA_TYPE_PAT, 0);
   if (!pat) pat = "none";
 
+  if (is_moves) {
+    for (int i = 0; i < n; i++) {
+      if (amount == 1) {  // the call that is timed below
+        Game *game = config_game_create(config);
+        game_load_cgp(game, lines[i], es);
+        check(es);
+        draw_to_full_rack(game, 1 - game_get_player_on_turn_index(game));
+        MoveList *list = move_list_create(1);
+        fprintf(stderr, " %.3f\n", equity_to_double(move_get_equity(get_top_equity_move(game, list))));
+        move_list_destroy(list);
+        game_destroy(game);
+        continue;
+      }
+      snprintf(cmd, sizeof cmd, "cgp %s", lines[i]);
+      run(config, es, cmd);
+      run(config, es, "gen");
+      const MoveList *list = config_get_move_list(config);
+      for (int k = 0; k < move_list_get_count(list); k++) {
+        fprintf(stderr, " %.3f", equity_to_double(move_get_equity(move_list_get_move(list, k))));
+      }
+      fprintf(stderr, "\n");
+    }
+    return 0;
+  }
   if (is_static) {
     Game **games = malloc(sizeof(Game *) * (size_t)n);
     for (int i = 0; i < n; i++) {
@@ -135,7 +157,6 @@ int main(int argc, char **argv) {
     thread_control_set_status(tc, THREAD_CONTROL_STATUS_STARTED);
     if (ctx) endgame_ctx_clear_transposition_table(ctx);  // outside the clock, as in MAGPIE's own benchmark
     endgame_results_reset(results);
-    last_depth = 0;
     EndgameArgs ea = {0};
     ea.thread_control = tc;
     ea.game = game;
@@ -145,7 +166,6 @@ int main(int argc, char **argv) {
     ea.num_threads = threads;
     ea.use_heuristics = true;
     ea.num_top_moves = 1;
-    ea.per_ply_callback = on_depth;
     ea.dual_lexicon_mode = DUAL_LEXICON_MODE_IGNORANT;
     ea.forced_pass_bypass = true;
     ea.incremental_movegen = true;
@@ -156,8 +176,9 @@ int main(int argc, char **argv) {
     const double secs = (double)(ctimer_monotonic_ns() - t0) / 1e9;
     check(es);
     if (i < 0) continue;
-    fprintf(stderr, "%d %d 0 %.5f %d\n", i, (int)endgame_results_get_pvline(results, ENDGAME_RESULT_BEST)->score, secs,
-            last_depth);
+    const int depth = endgame_results_get_depth(results, ENDGAME_RESULT_BEST);
+    fprintf(stderr, "%d %d %d %.5f %d\n", i, endgame_results_get_value(results, ENDGAME_RESULT_BEST),
+            depth >= MAX_SEARCH_DEPTH, secs, depth);
   }
   return 0;
 }
