@@ -139,7 +139,7 @@ it, otherwise ENABLE, a free list that comes with it. For British English in Oxf
 `tilefish --lexicon OXENDICT.txt` or type `lexicon OXENDICT.txt` at the prompt; that list
 comes with Tilefish ([below](#british-english-in-oxford-spelling-oxendict)), and so does the
 Common English Lexicon (`--lexicon CEL.txt`, [below](#common-english-cel)). The ready-made
-programs need no newer processor than any 64-bit one.
+programs run on any 64-bit processor.
 
 **One page each:** [for players](docs/PLAYERS.md) (your word list, analysing a position or a whole
 game, reading the output) and [for programmers](docs/PROGRAMMERS.md) (building, the command
@@ -254,7 +254,8 @@ tilefish> cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0
 tilefish> rack AEINST?             # change the rack of the player to move
 tilefish> gen 20                   # top 20 moves by static equity
 tilefish> sim 20                   # simulate for 20 seconds
-tilefish> go                       # what the engine would play, and why
+tilefish> go                       # what the engine would play, with win chances and margins of error
+tilefish> go 20 include 8D WORD    # the same, and that move of yours compared with it
 tilefish> endgame                  # bag empty: exact within the searched depth, with greedy estimates at the depth limit
 tilefish> peg                      # pre-endgame: exactly one tile in the bag
 ```

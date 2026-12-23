@@ -74,12 +74,25 @@ Load a game record and go to the position before a move. The examples use `examp
 the program, so you can follow them; `gcg example.gcg` alone lists the moves with their numbers.
 
 ```
-tilefish> gcg example.gcg @@N@@
+tilefish> gcg example.gcg 19
 tilefish> go 10
 ```
 
+`go 10` thinks for ten seconds:
+
 ```
 @@GO@@
+```
+
+Would you have played EH for 30? Ask about your own move, and it is compared with the best one alone,
+for half of the time:
+
+```
+tilefish> go 20 include J9 EH
+```
+
+```
+@@INCLUDE@@
 ```
 
 No game record? Paste a position in CGP form, as Woogles, Macondo and MAGPIE write it, and set the rack:
@@ -91,41 +104,47 @@ tilefish> rack AEINST?
 
 ### Reading it
 
-```
-tilefish> sim 10
-```
+- **win%** is the chance to win the game from here. The plays are ranked by it, not by points, which is why
+  21 points can come before 30.
+- **vs #1** is the difference in win% from the first play.
+- **(+/-)** is how sure the search is: with 95% confidence the true average lies that close to the number before
+  it. If "vs #1" is smaller than its own margin, the search has not settled which play is better, and the
+  line at the end says so. It covers the luck of the draws only, not what Tilefish may misjudge.
+- **static** is the play's points plus the value of the tiles it **keeps** (a table learned from self-play): what a
+  quick look says, before any search.
+- **sim-eq** is what the search says in points: how much better your lead is expected to be a few turns
+  later, tiles kept included.
+- **iters** is how often a play was tried. **dropped** plays looked weaker early on and got less of the time, so
+  their margins are wide; ask with `include` before you trust them. A play marked *not searched* was too far
+  behind in static.
+- **Why this play?** Compare the columns. More `static`: it scores more or keeps better tiles. Less `static`
+  but more win%, as here: the difference is what comes next, for your rack and for the opponent's reply.
+  Tilefish does not say it in words here; the browser version's review does, briefly.
+
+`sim 10` prints the same table for thirty plays. It looks two plies ahead where `go` looks four when it has the time,
+so the two can differ a little.
+
+**One tile in the bag.** `go` tries the plays with each tile that may be left. Two moves later in the same game:
 
 ```
-@@SIM@@
+tilefish> gcg example.gcg 21
+tilefish> go 10
 ```
-
-- **win%** is the chance to win the game from here, and the plays are ranked by it, not by points. That is why
-  a lower score can come first when you are ahead or behind.
-- **static** is the play's points plus the value of the tiles you keep (a table learned from
-  self-play). It is what a quick look says, before any search.
-- **sim-eq** (`sim` in `go`) is what the search says in points: how much better your lead
-  is expected to be a few turns later, tiles kept included.
-- **(+/-)** is how sure the search is: with 95% confidence the true average lies that close. If two
-  plays are nearer than that, treat them as equal and choose by taste. It covers the luck of
-  the draws only, not what Tilefish may misjudge.
-- **iters** is how often a play was tried. `x` or `pruned` marks plays dropped early as clearly worse, so their
-  numbers are rough. In `go`, a play with `0 it` was never searched: ignore its `sim` and `win`.
-- **Why this play?** Compare the columns. More `static`: it scores more or keeps better tiles
-  (`gen 10` lists points and tiles kept). Equal `static` but more `win%`: the difference is what the
-  opponent can do next, or what the board leaves you. Tilefish does not say it in words here; the
-  browser version's review does, briefly.
-
-**The end of the game.** With the bag empty, `go` or `endgame 30` solves it. `exact` means proven;
-otherwise it is the best found in the time:
-
-```
-@@END@@
-```
-
-With one tile in the bag, `peg 30` tries every play against each tile that may be left:
 
 ```
 @@PEG@@
+```
+
+**The end of the game.** With the bag empty, `endgame 30` solves it. `exact` means proven; otherwise it is the best
+found in the time. A value counts the points gained from here on, for you minus for the opponent:
+
+```
+tilefish> gcg example.gcg 22
+tilefish> endgame 30
+```
+
+```
+@@END@@
 ```
 
 ## Analyse a whole game
@@ -134,26 +153,26 @@ With one tile in the bag, `peg 30` tries every play against each tile that may b
 tilefish> review example.gcg 3
 ```
 
-Three seconds a move. Woogles and Quackle save games as `.gcg`; only moves whose rack is in the record
-are judged.
+Three seconds a move, and three more to compare your move with its choice where they differ. Woogles and
+Quackle save games as `.gcg`; only moves whose rack is in the record are judged.
 
 ```
 @@REVIEW@@
 ```
 
-`=` means that you played Tilefish's choice. **win% lost** is what the move cost in winning chance, `?` marks 2 to
-5% and `??` more, and **spread lost** is the same in points. **P1 win%** is player 1's chance before
-the move, so reading down the column shows where the game turned. A loss of a few tenths of a per cent is
-within the error of a short search: look again at that position with `gcg FILE N` and `sim 30` before you
-believe it.
+`=` means that you played Tilefish's choice. **win% lost** is what the move cost in winning chance, with its
+margin of error: `?` marks 2 to 5%, `??` more, and `(?)` a loss that the margin still covers. **spread lost** is the same
+in points. **P1 win%** is player 1's chance before the move, so reading down the column shows where the
+game turned.
 
 ## How long to think
 
 | For | Time |
 |---|---|
-| A whole game | `review FILE 3`, about a minute or two a game |
+| A whole game | `review FILE 3`, about two minutes a game |
 | One position | `go 10`. Most middle-game choices settle within seconds, and more time seldom changes them |
-| Two plays that stay close | `sim 60`: four times the time halves the (+/-) |
+| Your move against its choice | `go 20 include MOVE` |
+| Two plays that stay close | `go 60 include MOVE`: four times the time halves the margin |
 | An endgame that is not yet `exact` | `endgame 60` or more |
 
 Tilefish uses every core; `threads 4` limits it to four.
@@ -166,8 +185,8 @@ Tilefish uses every core; `threads 4` limits it to four.
   ([the figures](../README.md#how-strong-is-it)).
 - Before the bag is empty every number is an estimate from random draws, and assumes that the
   opponent plays much as Tilefish does.
-- It looks at the thirty most promising plays by `static`; a play outside them is not searched. A quiet
-  fishing or blocking play may be missing.
+- It looks at the thirty most promising plays by `static`, so a quiet fishing or blocking play may be
+  missing: ask for it with `go 20 include MOVE`.
 - With one tile in the bag it does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.

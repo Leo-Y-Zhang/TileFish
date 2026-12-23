@@ -30,6 +30,7 @@ the program says `ready` once its word list is loaded.
 |---|---|
 | `cgp <CGP>` or `position cgp <CGP>` | nothing, or a line that starts `error:` |
 | `go 5 json` | after 5 seconds, one line of JSON (below) |
+| `go 5 json include 8D WORD` | the same, with a comparison of that move with the best one, for which half of the time is kept |
 | `go movetime 1000` | perhaps a line `info {...}`, then `bestmove 8D WORD` |
 | `history <GCG>`, before `position` | nothing; the game so far, GCG lines joined by ` \| `, so that it can judge from the opponent's last play what they kept |
 | `player champion:plies=4,threads=2` | `player: ...`; settings as in the [README](../README.md#command-reference) |
@@ -48,12 +49,15 @@ number of scoreless turns so far. Macondo and MAGPIE read the same format. **Mov
 |---|---|
 | `move`, `score`, `leave` | the play, its points, the tiles kept |
 | `static` | points plus the value of the tiles kept, before any search |
-| `value` | what the mover's lead is expected to gain, in points, after search |
-| `win` | the mover's chance to win, 0 to 1 |
-| `iterations` | how many times the play was tried; **0 means it was not searched, and its `value` and `win` say nothing** |
-| `pruned` | dropped before the end, as others were clearly better |
+| `value` | what the mover's lead is expected to gain, in points, after search; `null` if the play was not searched |
+| `win` | the mover's chance to win, 0 to 1, or `null` |
+| `iterations` | in a simulation, how many times the play was tried (0: not searched); otherwise -1 |
+| `pruned` | dropped before the end, as it looked weaker |
+| `valueMargin`, `winMargin` | simulations: the 95% margins of error of `value` and `win` |
+| `gapMargin` | simulations: the margin of the difference in `win` from the first play. It is smaller than `winMargin` suggests, as the plays are tried on the same draws |
 
-A solved endgame adds `line`, the best play to the end; there only the best move's `value` is proven.
+`include`, if a move was asked about, holds two such rows: the best play and that move. In a simulation both
+were tried equally often, on the same draws. A solved endgame adds `line`, the best play to the end; there only the best move's `value` is proven.
 
 Two other interfaces: the `ui` commands (`ui new`, `ui move`, `ui hint`, `ui review`, ...), JSON for a
 whole game with a person in it, which the browser version uses, and SIU, the engine protocol
@@ -84,7 +88,7 @@ engine = Tilefish("./tilefish", "--quiet", "--threads", "4", "--lexicon", "ENABL
 result = engine.analyse("15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0", 3)
 print(result["method"], "best:", result["best"])
 for m in result["moves"][:4]:
-    if m["iterations"]:
+    if m["win"] is not None:
         print(f"{m['move']:<16} {m['score']:>3} points  win {100 * m['win']:.1f}%  value {m['value']:+.1f}")
 ```
 
@@ -106,6 +110,7 @@ amount of work instead of a time: `player champion:iters=2000,time=1000`, `--thr
 | Linux, macOS and Windows, sanitizers, a fuzzer, short refereed matches | `.github/workflows/selftest.yml`, on every push |
 | The browser version | `web/smoke.js`, `web/ui-test.js` |
 | The downloads | `.github/workflows/release.yml`; run by hand it is a rehearsal and publishes nothing |
+| What `go`, `sim` and `review` say | `python3 tools/test_output.py ./tilefish` |
 | Strength | `tools/referee.py` plays two engines against each other; [experiments/](../experiments/README.md) has the rules and every result |
 
 A change that alters the checksum alters the search, and needs a registered experiment first.
