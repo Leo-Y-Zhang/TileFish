@@ -1,0 +1,28 @@
+#character-encoding UTF-8
+#player1 player1 player1
+#player2 player2 player2
+#lexicon ENABLE
+>player1: EIMNORT 8H OM +8 8
+>player2: AEJNPR? 9G JEAN +27 27
+>player1: EGIINRT 7B IGNITER +64 72
+>player2: DDKPRU? D4 DRU.K +30 57
+>player1: HLLORTU 10C HULLO +19 91
+>player2: ADIMPR? 11A PRIMA +31 88
+>player1: ARSSTTU K3 STRATUS +76 167
+>player2: ADOOTW? J2 WO +15 103
+>player1: EGIOTY? A11 .OGEY +36 203
+>player2: ABDIOT? 11G TABlOID +78 181
+>player1: IQRTUY? 14A .QUITY +52 255
+>player2: FINNOTV H11 .VION +36 217
+>player1: ADFIRV? 6H FAV. +25 280
+>player2: CEEEFNT 12L FEET +29 246
+>player1: DIINOR? 15H .ONRIgID +77 357
+>player2: CEEHINP 4F PHENE.IC +88 334
+>player1: CEGLLRS N1 CELS +28 385
+>player2: AAEEOSW 12F WA.E +25 359
+>player1: ABDGLRX M7 BLAD..R +30 415
+>player2: AAEEOSZ 2H SA. +6 365
+>player1: EGNX 1G GEN +20 435
+>player2: AEEOZ C1 ZOEAE +33 398
+>player1: (X) -8 427
+>player2: (X) +8 406
