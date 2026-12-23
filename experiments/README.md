@@ -1457,6 +1457,26 @@ looks; every match is played to full size and reported whatever the outcome. The
 Nothing here says anything about longer times, several threads, other word lists, or engines not in the table. Crab,
 which was first released on 22 December, gets its own section once its adapter is proven.
 
+## 17. Against Crab at 0.1, 0.3 and 1 second a move (registered 23 December 2026, before any game)
+
+**Question.** The same as in section 16, for a fifth engine: Crab (`52e998af7a`, version 0.1.1, first released on
+22 December), its CPU engine, driven over the open protocol SIU by `tools/siu_bot.py`.
+
+**Setup.** As in section 16, with Crab's setting `bayesian:3` at all three times: its authors' default, which weighs the racks
+the opponent may hold by what it played. It needs the game so far, so Crab is sent the history; Tilefish, as in every registered
+match, is not. In trials that setting beat Crab's other one at 0.1 s (53.9% ± 3.1 over 400 pairs); at 0.3 and 1 s
+the two were not told apart. Both engines use MAGPIE's leave values of October. **2,000 deal pairs a match, seeds 9819 (0.1 s),
+9820 (0.3 s) and 9821 (1 s)**, no interim looks, everything reported.
+
+**What is known before.** Against the Tilefish of before section 15, at 0.1 s and 100 pairs each, Crab scored
+53.2% ± 6.2 with this setting and 48.0% ± 5.9 with the other: too few games to say who is stronger.
+
+**Rules.** Rules 1, 3 and 5 of section 16. "Stronger than every engine tested" at a time a move now needs all
+five intervals above 50%.
+
+**Limits.** Crab's formulas for winning chances were fitted on NWL23 and its net for racks does not know CSW24, so it may do
+better on that list; its published results are those of its engine for NVIDIA cards, which is not tested here.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
