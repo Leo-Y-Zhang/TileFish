@@ -120,6 +120,10 @@
 // 64-bit x86 gets a second version of the neural evaluator's inner loops (§8b), compiled for AVX2 and FMA
 // whatever the compiler's options and used only where the processor has them.  Not with GCC on Windows, which
 // may keep such registers on a stack that is not aligned for them (GCC bug 54412).
+#if (defined(__SSE2__) || defined(_M_X64)) && !defined(_M_ARM64EC)
+#include <emmintrin.h>
+#define TILEFISH_SSE2
+#endif
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_M_ARM64EC) && (!defined(__MINGW32__) || defined(__clang__))
 #include <immintrin.h>
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -751,6 +755,7 @@ class Lexicon {
       amap0.add(by_key[i].first, at, (u32)(j - i));
       i = j;
     }
+    wl_letters.resize(wl_letters.size() + 16, 0);  // so that any word can be read as 16 letters
     radix_sort(blank);
     spell1.build(k1);
     amap1.clear(k1.size());
@@ -2664,6 +2669,9 @@ namespace tf {
 //  The leave value is looked up once per distinct subset of the rack (at most 128
 //  per call): the rack tiles get bit positions, and removing a letter always clears
 //  the highest remaining bit of that letter, so every leave has one canonical mask.
+//
+//  Play-outs only ever ask for the play with the best static equity: that one is found another
+//  way (best_by_words, below).
 
 enum GenMode { GEN_ALL = 0, GEN_BEST = 1 };
 
@@ -2689,8 +2697,8 @@ class MoveGen {
   void set(const Lexicon* lex, const LeaveTable* leaves) {
     lex_ = lex;
     leaves_ = leaves;
-    rcache_.clear();  // the per-rack tables depend on both
-    wmask_.clear();
+    tabs_.clear();  // what is kept from move to move depends on both
+    slots_.clear();
   }
   const LeaveTable* leaves() const { return leaves_; }
   const Lexicon* lexicon() const { return lex_; }
@@ -2718,12 +2726,22 @@ class MoveGen {
   }
   // Returns the move with the highest static equity.
   Move generate_best(const Board& b, const Rack& rack, const EvalCtx& ctx) {
+    if (use_shadow_ && rack.n > 0 && rack.n <= RACK_SIZE && lex_ && !lex_->amap0.empty()) return best_by_words(b, rack, ctx);
     setup(b, rack, ctx);
     mode_ = GEN_BEST;
     out_ = nullptr;
     run();
+    Rack kept = rack;
+    kept.sub_all(best_.used());
+    rest_ = ctx.use_leaves && (best_.is_exchange() || (best_.is_place() && ctx.bag > 0)) ? leave_value(kept) : 0.f;
     return best_;
   }
+  // The leave value of what the last move of generate_best keeps (0 after a pass, and once the bag is empty).
+  float rest() const { return rest_; }
+  // false: generate_best goes through all plays, as generate_all does (to check the search, and to time it).
+  void set_shadow(bool on) { use_shadow_ = on; }
+  long spans_listed = 0, spans_searched = 0;  // by generate_best, so far
+
   float leave_value(const Rack& leave) const { return leaves_ ? leaves_->value(leave) : 0.f; }
 
   // Static equity of an arbitrary move (e.g. a human's), consistent with the generator.
@@ -2748,7 +2766,9 @@ class MoveGen {
   GenMode mode_ = GEN_ALL;
   std::vector<Move>* out_ = nullptr;
   Move best_;
-  float best_eq_ = -1e30f;
+  float best_eq_ = -1e30f, rest_ = 0.f;
+  bool use_shadow_ = true;
+  const bool* near_ = nullptr;  // generate_near: the allowed anchor squares
 
   // rack state
   int nr_ = 0;
@@ -2773,86 +2793,6 @@ class MoveGen {
   bool no_right_ = true;
   u8 strip_[N];
   bool is_anchor_[NSQ];
-
-  // shadow (upper-bound) pruning for GEN_BEST
-  struct AnchorInfo {
-    float bound;
-    u8 dir, line, col;
-    int8_t last;
-    bool refined;
-    bool operator<(const AnchorInfo& o) const { return bound < o.bound; }
-  };
-  AnchorInfo anchors_[2 * NSQ];
-  // Leave and score are coupled: for each number k of tiles played, the Pareto
-  // frontier of (scores of the tiles played, descending; rest of the equity).  A rack
-  // has at most C(7,3) = 35 distinct subsets of any one size.
-  struct ShadowSubset {
-    float rest;
-    u8 sc[RACK_SIZE];
-    u8 blanks;  // blanks among the tiles played
-    bool ok0;   // do the tiles played (alone) spell a word?
-    u64 key;    // multiset key of the non-blank tiles played
-  };
-  static constexpr int MAX_SUBSETS = 36;
-  ShadowSubset front_[RACK_SIZE + 1][MAX_SUBSETS];
-  ShadowSubset frontw_[RACK_SIZE + 1][MAX_SUBSETS];  // frontier of the subsets that spell a word on their own
-  int nfrontw_[RACK_SIZE + 1];
-  ShadowSubset allsub_[RACK_SIZE + 1][MAX_SUBSETS];
-  int nallsub_[RACK_SIZE + 1];
-  int nfront_[RACK_SIZE + 1];
-  float rest1_[NLET];  // rest of the equity after playing just this one tile (-inf if not on the rack)
-  u32 rack_letters_ = 0;
-  u32 cap_mask_[RACK_SIZE];  // rack letters grouped by tile score, highest score first
-  int cap_val_[RACK_SIZE];
-  int ncap_ = 0;
-  bool has_blank_ = false;
-  bool use_shadow_ = true;
-  bool use_refine_ = true;
-  bool use_wmp_ = true;
-  const bool* near_ = nullptr;  // generate_near: the allowed anchor squares
-  bool span_prune_ = false;
-  float span_lmax_[N];
-  float span_rmax_[N][N];
-  bool bingo7_ = true;      // can the rack form a 7-letter word?
-  u32 bingo8_ = ALL_LETTERS;  // board letters that complete an 8-letter word
-  // Word-map search: for k tiles played through tiles of multiset key kt, the subsets
-  // (bits = indices into allsub_[k]) that spell at least one word with them.  Memoized
-  // per rack: entries carry the stamp of the rack tables they were computed for.
-  struct WordMask {
-    u64 kt = 0, mask = 0;
-    u32 stamp = 0;
-    u8 k = 0, through = 0;
-  };
-  std::vector<WordMask> wmask_;  // allocated on first use
-  u32 wstamp_ = 0;               // stamp of the current rack's tables
-  // Everything the best-play search derives from the rack (and the context the equity
-  // uses), kept for the last few racks: in a simulation every candidate hands the
-  // opponent the same rack, and candidates with the same leave draw the same tiles.
-  struct RackTables {
-    int8_t cnt[NLET];
-    int bagc = -1, opp_face = 0;
-    bool use_leaves = false;
-    u32 stamp = 0, used = 0;  // stamp 0: empty; used: LRU clock
-    bool exch_known = false;  // best exchange (GEN_BEST), computed when first allowed
-    float exch_eq = -1e30f;
-    Move exch;
-    int nallsub[RACK_SIZE + 1], nfront[RACK_SIZE + 1], nfrontw[RACK_SIZE + 1];
-    ShadowSubset allsub[RACK_SIZE + 1][MAX_SUBSETS], front[RACK_SIZE + 1][MAX_SUBSETS], frontw[RACK_SIZE + 1][MAX_SUBSETS];
-    float rest1[NLET];
-    u32 rack_letters, cap_mask[RACK_SIZE], bingo8;
-    int cap_val[RACK_SIZE], ncap;
-    bool has_blank, bingo7;
-  };
-  std::vector<RackTables> rcache_;  // allocated on first use
-  u32 rclock_ = 0, rstamp_ = 0;
-
- public:
-  void set_shadow(bool on) { use_shadow_ = on; }
-  void set_refine(bool on) { use_refine_ = on; }
-  void set_wmp(bool on) { use_wmp_ = on; }
-  long anchors_searched = 0, anchors_total = 0;  // with word maps: spans
-
- private:
 
   void setup(const Board& b, const Rack& rack, const EvalCtx& ctx) {
     B_ = &b;
@@ -2925,27 +2865,17 @@ class MoveGen {
     }
   }
 
+  // Every play, exchange and pass, or (GEN_BEST) the best of them.
   void run() {
     const Board& b = *B_;
-    const bool can_play = nr_ > 0 && lex_ && lex_->loaded();
-    if (mode_ == GEN_BEST && use_shadow_ && can_play) select_rack_tables();  // and the best exchange
-    else if (ctx_.allow_exchange && ctx_.bag >= RACK_SIZE && nr_ > 0) gen_exchanges();
-    if (can_play) {
+    if (ctx_.allow_exchange && ctx_.bag >= RACK_SIZE && nr_ > 0) gen_exchanges();
+    if (nr_ > 0 && lex_ && lex_->loaded()) {
       if (b.empty()) {
         load_line(0, 7);
         anchor_ = 7;
         last_anchor_ = -1;
         no_right_ = true;
-        if (mode_ == GEN_BEST && use_shadow_ && use_wmp_ && !lex_->amap0.empty()) {
-          spans_.clear();
-          save_line();
-          collect_spans(7);  // the opening: every span through the centre square
-          search_spans();
-        } else {
-          rec(7, lex_->gaddag_root, 0, 1, 0, 7);
-        }
-      } else if (mode_ == GEN_BEST && use_shadow_) {
-        run_best_shadow();
+        rec(7, lex_->gaddag_root, 0, 1, 0, 7);
       } else {
         u32 rows = 0, cols = 0;  // lines holding an anchor
         if (near_) {
@@ -2998,864 +2928,698 @@ class MoveGen {
     }
   }
 
-  // --- Shadow pruning -----------------------------------------------------------------
-  // For each anchor compute an upper bound on the equity of any play generated from it:
-  // the highest rack tile scores are matched with the highest effective multipliers
-  // (rearrangement inequality) for every feasible span, plus the best possible leave
-  // for that many tiles played.  Anchors are then searched best-bound-first and the
-  // search stops once no remaining anchor can beat the best play found.
+  // --- The best play, by words ----------------------------------------------------------
+  // What a play-out asks for thousands of times a second.  A span is a stretch of a line that
+  // a play could cover: some empty squares, an anchor among them, and the tiles between and
+  // beside them, which are played through.  Every span of the board gets an upper bound of the
+  // equity of a play there: the rack's k tiles with their highest scores on the squares that
+  // multiply them most, and what the tiles kept are worth, for the best choice of k tiles.
+  // The spans are then searched best bound first over the whole board, until no bound beats the
+  // best play found: in each, the choices of k tiles whose own bound still beats it are looked up
+  // in the anagram maps together with the tiles played through, and the words found are checked
+  // against the line and scored.  (Shadow playing and word maps are ideas of MAGPIE's and
+  // wolges' authors; the code is Tilefish's own.)
+  //
+  // Next to nothing is worked out twice in a simulation, where the same positions come back all the time:
+  //   Line     a line's spans, whoever plays there: known by the number the board keeps of what
+  //            is on the line (Board::look), and kept from move to move;
+  //   RackTab  what follows from the rack: its choices of tiles with their keys, scores and leave values.
 
-  // Makes the rack tables current: restored if this rack was seen recently, else
-  // computed (prepare_shadow) and kept.  Then applies the best exchange, if allowed.
-  void select_rack_tables() {
-    if (rcache_.empty()) {
-      rcache_.resize(4);
-      wmask_.assign(2048, WordMask());
+  // A span, without regard to the rack.
+  struct Span {
+    u64 key = 0;            // multiset key of the tiles played through
+    i16 fixed = 0;          // points without the tiles played: those played through, those in cross words, and 50 for seven tiles
+    u16 tight = 0;          // squares to fill where not every letter fits, as bits of the line
+    u16 sum = 0;            // of eff
+    u8 lo = 0, hi = 0;      // its first and last square
+    u8 k = 0;               // squares to fill
+    u8 wmul = 1;            // word multiplier
+    u8 through = 0;         // 0: nothing is played through, 1..26: this one letter, 32: several
+    u8 pos[RACK_SIZE] = {};      // the squares to fill: the anchor, then leftwards, then rightwards
+    u8 eff[RACK_SIZE + 1] = {};  // what the points of a tile there are multiplied by, highest first
+  };
+  struct Line {
+    int first = 0, n = 0;  // its spans, in the order the search takes them in
+    u16 tight = 0;         // squares where some letters fit and others do not, as bits
+    u8 dir = 0, at = 0;
+    u8 t[32] = {};         // letters on the line (0: an empty square, or none)
+    u8 lm[N] = {};         // letter multipliers
+    u8 lw[N] = {};         // letter times word multiplier where a tile makes a cross word too, else 0
+    u32 x[N] = {};         // letters that fit
+  };
+  struct Slot {
+    u64 look = 0;
+    int line = 0;  // 1 + its number in lines_; 0: a free slot
+  };
+  static constexpr int SLOT_BITS = 12;
+  static constexpr size_t MAX_LINES = 2000, MAX_SPANS = 40000;  // kept, before all are forgotten
+  std::vector<Slot> slots_;
+  std::vector<Line> lines_;
+  std::vector<Span> spans_;
+
+  // The number in lines_ of row `at` (d = 0) or column `at` of the board.  Opening: the centre square is its only anchor.
+  int line_at(int d, int at, bool opening) {
+    const u64 look = opening ? ~B_->look[d][at] : B_->look[d][at];
+    for (u32 h = (u32)(look >> (64 - SLOT_BITS));; h = (h + 1) & ((1u << SLOT_BITS) - 1)) {
+      Slot& s = slots_[h];
+      if (s.look == look && s.line) return s.line - 1;
+      if (!s.line) {
+        s.look = look;
+        add_line(d, at, opening);
+        s.line = (int)lines_.size();
+        return s.line - 1;
+      }
     }
-    int8_t cnt[NLET];
-    for (int L = 0; L < NLET; ++L) cnt[L] = (int8_t)rk_[L];
-    const int bagc = std::min(ctx_.bag, 16 + RACK_SIZE);  // with more in the bag, its size does not matter
-    const int oface = ctx_.bag == 0 ? ctx_.opp_face : 0;  // used only when the bag is empty
-    RackTables* T = nullptr;
-    RackTables* victim = &rcache_[0];
-    for (auto& E : rcache_) {
-      if (E.stamp && E.bagc == bagc && E.opp_face == oface && E.use_leaves == ctx_.use_leaves &&
-          std::memcmp(E.cnt, cnt, NLET) == 0) {
-        T = &E;
+  }
+  void add_line(int d, int at, bool opening) {
+    load_line(d, at);
+    Line Q;
+    Q.first = (int)spans_.size();
+    Q.dir = (u8)d;
+    Q.at = (u8)at;
+    for (int s = 0; s < N; ++s) {
+      Q.t[s] = lt_[s] & 31;
+      Q.lm[s] = llm_[s];
+      Q.lw[s] = lxs_[s] >= 0 ? (u8)(llm_[s] * lwm_[s]) : 0;
+      Q.x[s] = lx_[s];
+      if (lx_[s] && lx_[s] != ALL_LETTERS) Q.tight |= (u16)(1u << s);
+    }
+    int last = -1;  // the anchor before: spans that hold it are its own
+    for (int a = 0; a < N; ++a) {
+      if (lt_[a]) continue;
+      const bool anchor = opening ? a == 7 : lxs_[a] >= 0 || (a > 0 && lt_[a - 1]) || (a < N - 1 && lt_[a + 1]);
+      if (!anchor) continue;
+      if (lx_[a]) add_spans(a, last, Q.tight);
+      last = a;
+    }
+    Q.n = (int)spans_.size() - Q.first;
+    lines_.push_back(Q);
+  }
+  // The spans of anchor a of the loaded line: to each start, leftwards, all ends, rightwards.
+  void add_spans(int a, int last, u32 tight) {
+    struct Part {  // what the squares taken in so far come to
+      int k = 0, w = 1;             // squares to fill and the product of their word multipliers
+      int lms = 0, lws = 0;         // sums of their letter multipliers, and of Line::lw
+      int cross = 0;                // points of the tiles in their cross words
+      int points = 0, tiles = 0, letter = 0;  // of the tiles played through: face values, how many, the last one's letter
+      u64 key = 0;
+      int e[RACK_SIZE] = {};        // multipliers of the tiles' points, highest first
+    };
+    u8 pos[RACK_SIZE] = {};
+    int lm[RACK_SIZE], lw[RACK_SIZE];
+    const auto insert = [](int* e, int n, int v) {
+      while (n > 0 && e[n - 1] < v) {
+        e[n] = e[n - 1];
+        --n;
+      }
+      e[n] = v;
+    };
+    const auto fill_square = [&](Part& P, int s) {
+      const int k = P.k++, wm = lwm_[s];
+      pos[k] = (u8)s;
+      lm[k] = llm_[s];
+      lw[k] = lxs_[s] >= 0 ? lm[k] * wm : 0;
+      if (lxs_[s] >= 0) P.cross += lxs_[s] * wm;
+      P.lms += lm[k];
+      P.lws += lw[k];
+      if (wm == 1) {
+        insert(P.e, k, lm[k] * P.w + lw[k]);
+      } else {
+        P.w *= wm;
+        for (int j = 0; j <= k; ++j) insert(P.e, j, lm[j] * P.w + lw[j]);
+      }
+    };
+    const auto play_through = [&](Part& P, int s) {
+      P.points += tile_face(lt_[s]);
+      P.letter = lt_[s] & 31;
+      P.key += lex_->lkey[P.letter];
+      ++P.tiles;
+    };
+    Part left;
+    fill_square(left, a);
+    for (int lo = a;;) {
+      if (lo == 0 || !lt_[lo - 1]) {
+        Part P = left;
+        for (int hi = a;;) {
+          // A lone tile needs a word along the line here; of the two directions it may make words in, the first lists it.
+          if ((hi == N - 1 || !lt_[hi + 1]) && (P.k > 1 || (P.tiles && !(dir_ == 1 && lxs_[a] >= 0)))) {
+            Span S;
+            S.key = P.key;
+            S.fixed = (i16)(P.points * P.w + P.cross + (P.k == RACK_SIZE ? BINGO_BONUS : 0));
+            S.tight = (u16)(tight & (((2u << hi) - 1) ^ ((1u << lo) - 1)));
+            S.sum = (u16)(P.lms * P.w + P.lws);
+            S.lo = (u8)lo;
+            S.hi = (u8)hi;
+            S.k = (u8)P.k;
+            S.wmul = (u8)P.w;
+            S.through = (u8)(P.tiles > 1 ? 32 : P.letter);
+            std::memcpy(S.pos, pos, sizeof S.pos);  // (those past k mean nothing)
+            for (int j = 0; j < P.k; ++j) S.eff[j] = (u8)P.e[j];
+            spans_.push_back(S);
+          }
+          if (hi == N - 1) break;
+          if (lt_[hi + 1]) play_through(P, ++hi);
+          else if (P.k == RACK_SIZE || !lx_[hi + 1]) break;
+          else fill_square(P, ++hi);
+        }
+      }
+      if (lo == 0) break;
+      if (lt_[lo - 1]) play_through(left, --lo);
+      else if (lo - 1 == last || left.k == RACK_SIZE || !lx_[lo - 1]) break;
+      else fill_square(left, --lo);
+    }
+  }
+
+  // What follows from a rack.  The different choices of k of its tiles to play have the numbers AT[k] on, those that
+  // keep the first letters of the alphabet first (in the order of the tiles kept as a number, the blank its lowest bits).
+  static constexpr int SUBSETS = 152;                                     // places for them: a rack has 35 choices of 3 or 4
+  static constexpr int AT[RACK_SIZE + 1] = {0, 0, 8, 32, 72, 112, 136, 144};
+  static constexpr int WIDE[RACK_SIZE + 1] = {0, 8, 24, 40, 40, 24, 8, 8};    // places for those of k tiles
+  static constexpr int POINTS = 560;
+  static constexpr int POINTS_AT[RACK_SIZE + 1] = {0, 0, 8, 56, 176, 336, 456, 504};
+  struct RackTab {
+    alignas(16) float rest[SUBSETS];   // the leave value of what is kept, or with the bag empty what it costs
+    alignas(16) i16 points[POINTS];    // of the j-th highest tile of choice f of k tiles: [POINTS_AT[k] + j * WIDE[k] + f]
+    alignas(16) i16 front[128][8];     // the choices that no other one of as many tiles beats in every way: points of their tiles
+    float front_rest[128];
+    u64 key[SUBSETS];                  // multiset key of the tiles played, blanks aside
+    u8 blanks[SUBSETS];
+    int own_n[SUBSETS];                // words of just these tiles: how many (-1: not looked up yet) and where (AnagramMap::find)
+    u32 own_at[SUBSETS];
+    int nr = 0;
+    int n[RACK_SIZE + 1] = {};         // choices of k tiles
+    int front_at[RACK_SIZE + 2] = {};  // where the front ones of k tiles start
+    float one[NLET];                   // `rest` after playing just this tile
+    u32 letters = 0;                   // on the rack, as bits
+    bool blank = false;
+    int ntop = 0;                      // different scores of its tiles, highest first, and the letters with each
+    int top[RACK_SIZE] = {};
+    u32 top_letters[RACK_SIZE] = {};
+    float exchange = -1e30f, pass = 0;  // the best equity of an exchange, and that of passing
+    u32 asked = 0, spells = 0;         // letters asked for in `seven`, and those with which it was true
+  };
+  static constexpr int TABS = 8;
+  std::vector<RackTab> tabs_;
+  u64 tab_id_[TABS] = {};    // which rack each is for (0: none)
+  u32 tab_used_[TABS] = {};  // and when it was last asked for
+  u32 tab_clock_ = 0;
+
+  // Whether seven tiles spell a word, with one more letter (0: on their own); it may say yes wrongly.
+  bool seven(RackTab& T, int letter) const {
+    const u32 bit = 1u << letter;
+    if (!(T.asked & bit)) {
+      T.asked |= bit;
+      const u64 key = T.key[AT[RACK_SIZE]] + lex_->lkey[letter];
+      const int blanks = T.blanks[AT[RACK_SIZE]];
+      if (blanks > 1 || (blanks ? lex_->spell1.has(key) : lex_->spell0.has(key))) T.spells |= bit;
+    }
+    return (T.spells & bit) != 0;
+  }
+
+  RackTab& rack_tab(const Rack& rack) {
+    u8 tile[RACK_SIZE];
+    int nr = 0;
+    u64 id = 0x9E3779B97F4A7C15ULL * (u64)(rack.c[BLANK] + 1);
+    u64 counts[4] = {0, 0, 0, 0};
+    std::memcpy(counts, rack.c, NLET);
+    for (int i = 0; i < 4; ++i)
+      for (u64 c = counts[i]; c;) {
+        const int at = lowest_bit64(c) >> 3, L = 8 * i + at;
+        for (int j = rack.c[L]; j > 0 && nr < RACK_SIZE; --j) {
+          tile[nr++] = (u8)L;
+          id += lex_->lkey[L];
+        }
+        c &= ~(0xFFull << (8 * at));
+      }
+    const bool leaves = ctx_.use_leaves && leaves_;
+    if (ctx_.bag <= 0) id ^= mix64((u64)ctx_.opp_face + 1);
+    else if (!leaves) id = ~id;
+    int at = 0;  // where it is, or else the one asked for longest ago
+    for (int i = 0; i < TABS; ++i) {
+      if (tab_id_[i] == id) {
+        at = i;
         break;
       }
-      if (E.used < victim->used) victim = &E;
+      if (tab_used_[i] < tab_used_[at]) at = i;
     }
-    if (T) {
-      std::memcpy(nallsub_, T->nallsub, sizeof nallsub_);
-      std::memcpy(nfront_, T->nfront, sizeof nfront_);
-      std::memcpy(nfrontw_, T->nfrontw, sizeof nfrontw_);
-      for (int k = 1; k <= RACK_SIZE; ++k) {
-        std::memcpy(allsub_[k], T->allsub[k], nallsub_[k] * sizeof(ShadowSubset));
-        std::memcpy(front_[k], T->front[k], nfront_[k] * sizeof(ShadowSubset));
-        std::memcpy(frontw_[k], T->frontw[k], nfrontw_[k] * sizeof(ShadowSubset));
-      }
-      std::memcpy(rest1_, T->rest1, sizeof rest1_);
-      rack_letters_ = T->rack_letters;
-      std::memcpy(cap_mask_, T->cap_mask, sizeof cap_mask_);
-      std::memcpy(cap_val_, T->cap_val, sizeof cap_val_);
-      ncap_ = T->ncap;
-      has_blank_ = T->has_blank;
-      bingo7_ = T->bingo7;
-      bingo8_ = T->bingo8;
-    } else {
-      T = victim;
-      prepare_shadow();
-      if (++rstamp_ == 0) {  // stamps wrapped: forget every memo and table
-        for (auto& e : wmask_) e.stamp = 0;
-        for (auto& E : rcache_) E.stamp = 0;
-        rstamp_ = 1;
-      }
-      std::memcpy(T->cnt, cnt, NLET);
-      T->bagc = bagc;
-      T->opp_face = oface;
-      T->use_leaves = ctx_.use_leaves;
-      T->stamp = rstamp_;
-      T->exch_known = false;
-      std::memcpy(T->nallsub, nallsub_, sizeof nallsub_);
-      std::memcpy(T->nfront, nfront_, sizeof nfront_);
-      std::memcpy(T->nfrontw, nfrontw_, sizeof nfrontw_);
-      for (int k = 1; k <= RACK_SIZE; ++k) {
-        std::memcpy(T->allsub[k], allsub_[k], nallsub_[k] * sizeof(ShadowSubset));
-        std::memcpy(T->front[k], front_[k], nfront_[k] * sizeof(ShadowSubset));
-        std::memcpy(T->frontw[k], frontw_[k], nfrontw_[k] * sizeof(ShadowSubset));
-      }
-      std::memcpy(T->rest1, rest1_, sizeof rest1_);
-      T->rack_letters = rack_letters_;
-      std::memcpy(T->cap_mask, cap_mask_, sizeof cap_mask_);
-      std::memcpy(T->cap_val, cap_val_, sizeof cap_val_);
-      T->ncap = ncap_;
-      T->has_blank = has_blank_;
-      T->bingo7 = bingo7_;
-      T->bingo8 = bingo8_;
+    tab_used_[at] = ++tab_clock_;
+    if (tab_id_[at] != id) {
+      tab_id_[at] = id;
+      fill_tab(tabs_[at], tile, nr, leaves);
     }
-    T->used = ++rclock_;
-    wstamp_ = T->stamp;
-    if (ctx_.allow_exchange && ctx_.bag >= RACK_SIZE && nr_ > 0) {
-      if (!T->exch_known) {
-        gen_exchanges();  // from best_eq_ = -inf: depends on the rack alone
-        T->exch_known = true;
-        T->exch_eq = best_eq_;
-        T->exch = best_;
-      } else if (T->exch_eq > best_eq_) {
-        best_eq_ = T->exch_eq;
-        best_ = T->exch;
-      }
-    }
+    return tabs_[at];
   }
 
-  inline bool placeable(int k) const {
-    const u32 x = lx_[k];
-    return (x & rack_letters_) != 0 || (has_blank_ && x != 0);
-  }
-
-  void prepare_shadow() {
-    rack_letters_ = 0;
-    for (int L = 1; L < NLET; ++L)
-      if (rk_[L]) rack_letters_ |= 1u << L;
-    ncap_ = 0;
-    for (int L = 1; L < NLET; ++L) {
-      if (!((rack_letters_ >> L) & 1u)) continue;
-      const int v = TILE_SCORE[L];
-      int i = 0;
-      while (i < ncap_ && cap_val_[i] > v) ++i;
-      if (i < ncap_ && cap_val_[i] == v) {
-        cap_mask_[i] |= 1u << L;
-        continue;
+  void fill_tab(RackTab& T, const u8* tile, int nr, bool leaves) const {
+    struct Popcount {
+      u8 of[128];
+      constexpr Popcount() : of{} {
+        for (int m = 1; m < 128; ++m) of[m] = (u8)(of[m >> 1] + (m & 1));
       }
-      for (int j = ncap_; j > i; --j) {
-        cap_mask_[j] = cap_mask_[j - 1];
-        cap_val_[j] = cap_val_[j - 1];
-      }
-      cap_mask_[i] = 1u << L;
-      cap_val_[i] = v;
-      ++ncap_;
-    }
-    has_blank_ = rk_[BLANK] > 0;
-    bingo7_ = true;
-    bingo8_ = ALL_LETTERS;
-    if (nr_ == RACK_SIZE) lex_->bingo_info(rk_, bingo7_, bingo8_);
-    for (int k = 0; k <= RACK_SIZE; ++k) nfront_[k] = 0;
-    for (int L = 0; L < NLET; ++L) rest1_[L] = -1e30f;
-    auto& all_sub = allsub_;
-    int* nall = nallsub_;
-    for (int k = 0; k <= RACK_SIZE; ++k) nall[k] = 0;
-    // Enumerate canonical leaves (for each letter keep a prefix of its instances).
-    int dl[NLET], dc[NLET], nd = 0;
-    for (int L = 0; L < NLET; ++L)
-      if (rk_[L]) {
-        dl[nd] = L;
-        dc[nd] = rk_[L];
-        ++nd;
-      }
-    int keep[NLET] = {0};
-    while (true) {
-      u32 m = 0;
-      int kept = 0;
-      for (int j = 0; j < nd; ++j) {
-        m |= ((1u << keep[j]) - 1u) << rstart_[dl[j]];
-        kept += keep[j];
-      }
-      const int played = nr_ - kept;
-      if (played > 0) {
-        float rest;
-        if (ctx_.bag > 0) {
-          rest = leave_val(m);
-        } else if (m == 0) {
-          rest = (float)(2 * ctx_.opp_face);
-        } else {
-          leave_val(m);
-          rest = -STATIC_PARAMS.not_out_mult * (float)lf_[m] - STATIC_PARAMS.not_out_const;
-        }
-        ShadowSubset& ss = all_sub[played][nall[played]++];
-        ss.rest = rest;
-        int q = 0;
-        for (int j = 0; j < nd; ++j)
-          for (int t = keep[j]; t < dc[j]; ++t) ss.sc[q++] = (u8)TILE_SCORE[dl[j]];
-        std::sort(ss.sc, ss.sc + q, [](u8 x, u8 y) { return x > y; });
-        ss.key = 0;
-        ss.blanks = 0;
-        for (int j = 0; j < nd; ++j) {
-          const int np = dc[j] - keep[j];
-          if (dl[j] == BLANK) ss.blanks = (u8)np;
-          else ss.key += (u64)np * lex_->lkey[dl[j]];
-        }
-        ss.ok0 = played < 2 || ss.blanks >= 2 || (ss.blanks ? lex_->spell1.has(ss.key) : lex_->spell0.has(ss.key));
-        if (played == 1)
-          for (int j = 0; j < nd; ++j)
-            if (keep[j] < dc[j]) rest1_[dl[j]] = rest;
-      }
-      int i = 0;
-      while (i < nd) {
-        if (keep[i] < dc[i]) {
-          ++keep[i];
-          break;
-        }
-        keep[i] = 0;
-        ++i;
-      }
-      if (i == nd) break;
-    }
-    for (int k = 0; k <= RACK_SIZE; ++k) nfrontw_[k] = 0;
-    for (int k = 1; k <= nr_; ++k) {
-      for (int pass = 0; pass < 2; ++pass) {
-        // pass 0: all subsets; pass 1: only those that spell a word by themselves
-        for (int x = 0; x < nall[k]; ++x) {
-          const ShadowSubset& X = all_sub[k][x];
-          if (pass == 1 && !X.ok0) continue;
-          bool dominated = false;
-          for (int y = 0; y < nall[k] && !dominated; ++y) {
-            if (y == x) continue;
-            const ShadowSubset& Y = all_sub[k][y];
-            if (Y.rest < X.rest || (pass == 1 && !Y.ok0)) continue;
-            bool ge = true, gt = Y.rest > X.rest;
-            for (int t = 0; t < k && ge; ++t) {
-              if (Y.sc[t] < X.sc[t]) ge = false;
-              else if (Y.sc[t] > X.sc[t]) gt = true;
-            }
-            dominated = ge && (gt || y < x);  // ties: keep the first copy only
-          }
-          if (dominated) continue;
-          if (pass == 0) front_[k][nfront_[k]++] = X;
-          if (pass == 1) frontw_[k][nfrontw_[k]++] = X;
-        }
-      }
-    }
-  }
-
-  // Highest-scoring rack tile that may be placed on square k of the loaded line.
-  inline int square_cap(int k) const {
-    const u32 x = lx_[k];
-    for (int i = 0; i < ncap_; ++i)
-      if (x & cap_mask_[i]) return cap_val_[i];
-    return 0;
-  }
-
-  // Quick bound on what the rack tiles of a k-tile span add (tile scores times the
-  // span's effective multipliers `eff`, sorted descending, capped at `capped`, plus
-  // the leave kept), from the Pareto frontier of tile subsets; a == the anchor square.
-  float quick_var(int k, const int* eff, int capped, int a) const {
-    float var = -1e30f;
-    if (k == 1) {
-      // exactly one tile, on the anchor square: only rack letters that fit there
-      const u32 x = lx_[a];
-      for (u32 m = x & rack_letters_; m; m &= m - 1) {
-        const int L = lowest_bit64(m);
-        var = std::max(var, (float)(TILE_SCORE[L] * eff[0]) + rest1_[L]);
-      }
-      if (x && rest1_[BLANK] > -1e29f) var = std::max(var, rest1_[BLANK]);
-      return var;
-    }
-    for (int f = 0; f < nfront_[k]; ++f) {
-      const ShadowSubset& F = front_[k][f];
-      int dot = 0;
-      for (int j = 0; j < k; ++j) dot += F.sc[j] * eff[j];
-      var = std::max(var, (float)std::min(dot, capped) + F.rest);
-    }
-    return var;
-  }
-
-  // Max over the rack subsets of k tiles that can spell a word together with the
-  // tiles played through (multiset key kt), of min(score bound, capped) + rest.  Any
-  // value at or below `floor` may be returned for spans that cannot beat it.
-  float refined_var(int k, const int* eff, int capped, u64 kt, bool through, int a, float floor) const {
-    if (k == 1) {
-      // One tile, on the anchor square, plus the tiles played through.
-      const u32 x = lx_[a];
-      float var = -1e30f;
-      for (int L = 1; L < NLET; ++L)
-        if (rest1_[L] > -1e29f && ((x >> L) & 1u) && lex_->spell0.has(kt + lex_->lkey[L]))
-          var = std::max(var, (float)(TILE_SCORE[L] * eff[0]) + rest1_[L]);
-      if (x && rest1_[BLANK] > -1e29f && lex_->spell1.has(kt)) var = std::max(var, rest1_[BLANK]);
-      return var;
-    }
-    if (!through) {
-      // Exact: the best subset that spells a word by itself (Pareto frontier).
-      float var = -1e30f;
-      for (int f = 0; f < nfrontw_[k]; ++f) {
-        const ShadowSubset& F = frontw_[k][f];
-        int dot = 0;
-        for (int j = 0; j < k; ++j) dot += F.sc[j] * eff[j];
-        var = std::max(var, (float)std::min(dot, capped) + F.rest);
-      }
-      return var;
-    }
-    const int n = nallsub_[k];
-    float val[130];
-    for (int f = 0; f < n; ++f) {
-      const ShadowSubset& F = allsub_[k][f];
-      int dot = 0;
-      for (int j = 0; j < k; ++j) dot += F.sc[j] * eff[j];
-      val[f] = (float)std::min(dot, capped) + F.rest;
-    }
-    while (true) {
-      int bi = -1;
-      float bv = -1e30f;
-      for (int f = 0; f < n; ++f)
-        if (val[f] > bv) {
-          bv = val[f];
-          bi = f;
-        }
-      // At or below the floor (or nothing left): bv still bounds every subset not yet
-      // ruled out, which is all that matters.
-      if (bi < 0 || bv <= floor) return bv;
-      const ShadowSubset& F = allsub_[k][bi];
-      if (F.blanks >= 2 || (F.blanks ? lex_->spell1.has(F.key + kt) : lex_->spell0.has(F.key + kt))) return bv;
-      val[bi] = -1e30f;
-    }
-  }
-
-  // Upper bound for anchor a of the loaded line (last_anchor_ must be set).  With
-  // `refine`, spans whose quick bound exceeds `threshold` are bounded again using
-  // only tile subsets that spell a word with the tiles played through.  With `vtab`
-  // (and no refinement), every span's quick bound is recorded in vtab[lo * N + hi].
-  float shadow_bound(int a, bool refine = false, float threshold = 0.f, float* vtab = nullptr) const {
-    float best = -1e30f;
-    if (!placeable(a)) return best;
-    int plm[N], pwm[N], pxs[N], pcap[N];  // placed squares: left part (from anchor leftwards), then right part
-    int lk = 1;
-    plm[0] = llm_[a];
-    pwm[0] = lwm_[a];
-    pxs[0] = lxs_[a];
-    pcap[0] = square_cap(a);
-    int l_through = 0, l_tc = 0, l_tl = 0;  // through-tile face sum, count, last letter
-    u64 l_key = 0;                          // multiset key of the through tiles
-    struct SpanRec {
-      float coarse;
-      int fixed, k, capped;
-      u64 kt;
-      bool through;
-      int eff[RACK_SIZE];
     };
-    const bool fill = vtab != nullptr;  // record every span's bound (for pruning inside the anchor)
-    refine = refine && !fill;           // a refined span would be missing from vtab
-    constexpr int MAX_SPANS = 96;
-    SpanRec spans[MAX_SPANS];
-    int nspan = 0;
-    int L = a;
-    while (true) {
-      if (L == 0 || lt_[L - 1] == 0) {
-        int k = lk;
-        int r_through = 0, r_tc = 0, r_tl = 0;
-        u64 r_key = 0;
-        int R = a;
-        while (true) {
-          bool feasible = true;
-          if (k == RACK_SIZE) {
-            // A 7-tile play spells exactly this span: rule out impossible bingos.
-            const int tc = l_tc + r_tc;
-            if (tc == 0) feasible = bingo7_;
-            else if (tc == 1) feasible = (bingo8_ >> (l_tc ? l_tl : r_tl)) & 1u;
-          }
-          if (feasible && (R == N - 1 || lt_[R + 1] == 0)) {
-            // evaluate span
-            int wmt = 1, cross = 0;
-            for (int j = 0; j < k; ++j) {
-              wmt *= pwm[j];
-              if (pxs[j] >= 0) cross += pxs[j] * pwm[j];
-            }
-            int eff[N];
-            int capped = 0;
-            for (int j = 0; j < k; ++j) {
-              eff[j] = plm[j] * wmt + (pxs[j] >= 0 ? plm[j] * pwm[j] : 0);
-              capped += pcap[j] * eff[j];
-            }
-            // insertion sort descending
-            for (int x = 1; x < k; ++x) {
-              const int v = eff[x];
-              int y = x - 1;
-              while (y >= 0 && eff[y] < v) {
-                eff[y + 1] = eff[y];
-                --y;
-              }
-              eff[y + 1] = v;
-            }
-            const int fixed = (l_through + r_through) * wmt + cross + (k == RACK_SIZE ? BINGO_BONUS : 0);
-            const float var = quick_var(k, eff, capped, a);
-            const int tc = l_tc + r_tc;
-            const float v = (float)fixed + var;
-            if (refine && var > -1e29f && v > threshold && v > best && (k >= 2 || tc > 0) && nspan < MAX_SPANS) {
-              // Refined later, best first.
-              SpanRec& S = spans[nspan++];
-              S.coarse = v;
-              S.fixed = fixed;
-              S.k = k;
-              S.capped = capped;
-              S.kt = l_key + r_key;
-              S.through = tc > 0;
-              for (int j = 0; j < k; ++j) S.eff[j] = eff[j];
-            } else {
-              if (v > best) best = v;
-              if (fill && v > vtab[L * N + R]) vtab[L * N + R] = v;
-            }
-          }
-          if (R == N - 1) break;
-          const int nx = R + 1;
-          if (lt_[nx]) {
-            r_through += tile_face(lt_[nx]);
-            r_key += lex_->lkey[lt_[nx] & 31];
-            ++r_tc;
-            r_tl = lt_[nx] & 31;
-            R = nx;
-            continue;
-          }
-          if (k + 1 > nr_ || !placeable(nx)) break;
-          plm[k] = llm_[nx];
-          pwm[k] = lwm_[nx];
-          pxs[k] = lxs_[nx];
-          pcap[k] = square_cap(nx);
-          ++k;
-          R = nx;
+    static constexpr Popcount COUNT{};
+    const bool bag = ctx_.bag > 0;
+    const u32 full = (1u << nr) - 1;
+    T.nr = nr;
+    T.asked = T.spells = 0;
+    T.letters = 0;
+    T.ntop = 0;
+    u32 twins = 0;  // tiles that are the same as the one before
+    u8 by_points[RACK_SIZE];
+    u64 all = 0;
+    int nblank = 0;
+    for (int i = 0; i < nr; ++i) {
+      const int L = tile[i];
+      if (i && tile[i - 1] == L) twins |= 1u << i;
+      all += lex_->lkey[L];
+      nblank += L == BLANK;
+      if (L) T.letters |= 1u << L;
+      int j = i;
+      for (; j > 0 && TILE_SCORE[tile[by_points[j - 1]]] < TILE_SCORE[L]; --j) by_points[j] = by_points[j - 1];
+      by_points[j] = (u8)i;
+    }
+    T.blank = nblank > 0;
+    u8 place[RACK_SIZE];  // a tile's place by points
+    for (int j = 0; j < nr; ++j) {
+      const int L = tile[by_points[j]], points = TILE_SCORE[L];
+      place[by_points[j]] = (u8)j;
+      if (!L) continue;
+      if (!T.ntop || T.top[T.ntop - 1] != points) {
+        T.top[T.ntop] = points;
+        T.top_letters[T.ntop++] = 0;
+      }
+      T.top_letters[T.ntop - 1] |= 1u << L;
+    }
+    // For every set of tiles kept (bit i: tile i): its place among the leaves of as many tiles, its points, the key of the
+    // others and which these are by points; and for every set of tiles by points, their points, highest first, a byte each.
+    u32 rank[128];
+    int face[128];
+    u64 key[128], points[128];
+    u8 played[128];
+    rank[0] = 0;
+    face[0] = 0;
+    key[0] = all;
+    played[0] = (u8)full;
+    points[0] = 0;
+    for (int i = 0; i < nr; ++i) {
+      const int L = tile[i], pt = TILE_SCORE[L];
+      const u64 lk = lex_->lkey[L], by = (u64)TILE_SCORE[tile[by_points[i]]];
+      const u32 bit = 1u << i;
+      for (u32 m = 0; m < bit; ++m) {
+        rank[m | bit] = rank[m] + LEAVE_KEYS.place[L][std::min<int>(COUNT.of[m], LeaveKeys::MAX - 1)];  // (seven tiles have no rank)
+        face[m | bit] = face[m] + pt;
+        key[m | bit] = key[m] - lk;
+        played[m | bit] = (u8)(played[m] ^ (1u << place[i]));
+        points[m | bit] = points[m] | by << (8 * COUNT.of[m]);
+      }
+    }
+    const float* value = leaves ? leaves_->data() : nullptr;
+    const auto leave = [&](u32 m) {
+      const int kept = COUNT.of[m];
+      return kept && kept <= LeaveKeys::MAX && value ? value[LEAVE_KEYS.first[kept] + rank[m]] : 0.f;
+    };
+    const auto cost = [&](u32 m) { return -STATIC_PARAMS.not_out_mult * (float)face[m] - STATIC_PARAMS.not_out_const; };
+    T.pass = bag ? leave(full) - STATIC_PARAMS.pass_penalty : cost(full);
+    T.exchange = -1e30f;
+    for (int k = 0; k <= RACK_SIZE; ++k) T.n[k] = 0;
+    for (float& v : T.one) v = -1e30f;
+    u64 packed[SUBSETS];
+    for (u32 m = 0; m < full; ++m) {
+      if (m & twins & ~(m << 1)) continue;  // of twins, the first ones are kept
+      const int k = nr - COUNT.of[m], f = T.n[k]++, at = AT[k] + f;
+      const float rest = bag ? leave(m) : m ? cost(m) : (float)(2 * ctx_.opp_face);
+      const u64 p = points[played[m]];
+      T.rest[at] = rest;
+      T.key[at] = key[m];
+      T.blanks[at] = (u8)(nblank - COUNT.of[m & ((1u << nblank) - 1)]);
+      packed[at] = p;
+      i16* to = T.points + POINTS_AT[k] + f;
+      for (int j = 0; j < k; ++j) to[j * WIDE[k]] = (i16)((p >> (8 * j)) & 0xFF);
+      if (rest > T.exchange) T.exchange = rest;
+      if (k == 1) T.one[tile[highest_bit(full ^ m)]] = rest;
+    }
+    std::memset(T.own_n, 0xFF, sizeof T.own_n);
+    // The front: again and again the choice with the highest rest, less all that it beats in every tile's points as well.
+    constexpr u64 HIGH = 0x8080808080808080ULL;
+    int front = 0;
+    for (int k = 1; k <= RACK_SIZE; ++k) {
+      int n = T.n[k];
+      for (int f = n; f & 7; ++f) {  // the search takes them eight at a time
+        T.rest[AT[k] + f] = -1e30f;
+        for (int j = 0; j < k; ++j) T.points[POINTS_AT[k] + j * WIDE[k] + f] = 0;
+      }
+      T.front_at[k] = front;
+      if (k == 1) continue;  // the bound of a single tile looks at the letters that fit instead
+      float rest[40];
+      u64 left[40];
+      std::memcpy(rest, T.rest + AT[k], n * sizeof rest[0]);
+      std::memcpy(left, packed + AT[k], n * sizeof left[0]);
+      while (n > 0) {
+        int best = 0;
+        for (int f = 1; f < n; ++f)
+          if (rest[f] > rest[best]) best = f;
+        const u64 p = left[best];
+        T.front_rest[front] = rest[best];
+        for (int j = 0; j < 8; ++j) T.front[front][j] = (i16)((p >> (8 * j)) & 0xFF);
+        ++front;
+        int kept = 0;
+        for (int f = 0; f < n; ++f) {
+          const u64 q = left[f];
+          rest[kept] = rest[f];
+          left[kept] = q;
+          kept += (((p | HIGH) - q) & HIGH) != HIGH;
         }
+        n = kept;
       }
-      if (L == 0) break;
-      const int nx = L - 1;
-      if (lt_[nx]) {
-        l_through += tile_face(lt_[nx]);
-        l_key += lex_->lkey[lt_[nx] & 31];
-        ++l_tc;
-        l_tl = lt_[nx] & 31;
-        L = nx;
-        continue;
-      }
-      if (nx == last_anchor_ || lk + 1 > nr_ || !placeable(nx)) break;
-      // shift right-part slots: left part occupies [0, lk)
-      plm[lk] = llm_[nx];
-      pwm[lk] = lwm_[nx];
-      pxs[lk] = lxs_[nx];
-      pcap[lk] = square_cap(nx);
-      ++lk;
-      L = nx;
     }
-    // Refine the promising spans best first: stop once no remaining quick bound
-    // can beat what the refined spans already reach.
-    while (nspan > 0) {
-      int bi = 0;
-      for (int i = 1; i < nspan; ++i)
-        if (spans[i].coarse > spans[bi].coarse) bi = i;
-      const SpanRec S = spans[bi];
-      spans[bi] = spans[--nspan];
-      if (S.coarse <= best) break;
-      const float floor = std::max(threshold, best);
-      best = std::max(best, (float)S.fixed + refined_var(S.k, S.eff, S.capped, S.kt, S.through, a, floor - (float)S.fixed));
-    }
-    return best;
+    T.front_at[RACK_SIZE + 1] = front;
   }
 
-  void run_best_shadow() {
-    const Board& b = *B_;
-    const bool wmp_on = use_wmp_ && !lex_->amap0.empty();
-    if (wmp_on) {
-      // Every span of every anchor with its bound, then all of them best first.
-      // Anchors (empty squares next to a tile) of each row and column as bitmasks.
-      u32 occ[2][N] = {};  // occ[0][row] bit col, occ[1][col] bit row
-      for (int r = 0; r < N; ++r)
-        for (int c = 0; c < N; ++c)
-          if (b.sq[r * N + c]) {
-            occ[0][r] |= 1u << c;
-            occ[1][c] |= 1u << r;
-          }
-      spans_.clear();
-      for (int d = 0; d < 2; ++d)
-        for (int line = 0; line < N; ++line) {
-          const u32 o = occ[d][line];
-          u32 anchors = ~o & ((o << 1) | (o >> 1) | (line > 0 ? occ[d][line - 1] : 0) | (line < N - 1 ? occ[d][line + 1] : 0)) &
-                        ((1u << N) - 1);
-          if (!anchors) continue;
-          load_line(d, line);
-          save_line();
-          last_anchor_ = -1;
-          for (; anchors; anchors &= anchors - 1) {
-            const int k = lowest_bit64(anchors);
-            collect_spans(k);
-            last_anchor_ = k;
-          }
-        }
-      search_spans();
-      return;
-    }
-    for (int s = 0; s < NSQ; ++s) is_anchor_[s] = !b.sq[s] && b.has_neighbor(s);
-    int na = 0;
-    for (int d = 0; d < 2; ++d)
-      for (int line = 0; line < N; ++line) {
-        bool any = false;
-        for (int k = 0; k < N && !any; ++k) any = is_anchor_[d == 0 ? line * N + k : k * N + line];
-        if (!any) continue;
-        load_line(d, line);
-        last_anchor_ = -1;
-        for (int k = 0; k < N; ++k) {
-          if (!is_anchor_[d == 0 ? line * N + k : k * N + line]) continue;
-          const float bound = shadow_bound(k);
-          if (bound > best_eq_) anchors_[na++] = {bound, (u8)d, (u8)line, (u8)k, (int8_t)last_anchor_, false};
-          last_anchor_ = k;
-        }
-      }
-    // Best bound first; an anchor's quick bound is refined (word-spelling check on its
-    // promising spans) when it reaches the top of the queue.
-    std::make_heap(anchors_, anchors_ + na);
-    anchors_total += na;
-    int cur_d = -1, cur_line = -1;
-    while (na > 0) {
-      AnchorInfo A = anchors_[0];
-      if (A.bound <= best_eq_) break;
-      std::pop_heap(anchors_, anchors_ + na);
-      --na;
-      if (A.dir != cur_d || A.line != cur_line) {
-        load_line(A.dir, A.line);
-        cur_d = A.dir;
-        cur_line = A.line;
-      }
-      last_anchor_ = A.last;
-      if (!A.refined && use_refine_) {
-        A.bound = shadow_bound(A.col, true, best_eq_);
-        A.refined = true;
-        if (A.bound > best_eq_) {
-          anchors_[na++] = A;
-          std::push_heap(anchors_, anchors_ + na);
-        }
-        continue;
-      }
-      anchor_ = A.col;
-      no_right_ = (A.col == N - 1) || lt_[A.col + 1] == 0;
-      ++anchors_searched;
-      if (use_refine_) prepare_span_tables(A.col);
-      rec(A.col, lex_->gaddag_root, 0, 1, 0, A.col);
-      span_prune_ = false;
-    }
-  }
-
-  // --- Anagram ("word map") generation of the best play -------------------------------
-  // Every span (contiguous squares containing an anchor, with its tiles played
-  // through) of every anchor is bounded; spans are taken best first over the whole
-  // board, and in each span the subsets of rack tiles that spell a word there are
-  // tried.  The words spelled by a subset plus the tiles played through come straight
-  // from the anagram maps; each is checked against the positions of the through tiles
-  // and the cross-checks and scored exactly.  With two blanks, every letter is tried
-  // for one of them.
-  struct WSpan {
+  // The spans to search, in lists by whole points of their bounds: list b holds bounds from BUCKET_LO + b up to the next.
+  struct Item {
     float bound;
-    u8 dir, line, lo, hi, k;
-    bool through;
-    u8 pos[RACK_SIZE];  // squares played: the anchor, then leftwards, then rightwards
-    int fixed, capped, wmt, through_sum;
-    u64 kt;
-    int eff_sorted[RACK_SIZE];
+    int span, next;  // its number in spans_, and the next one in its list (-1: none)
+    u16 line;
+    i16 cap;         // what the tiles played can score at most, given the letters that fit
   };
-  std::vector<WSpan> spans_;
-  // Spans are taken best first from buckets one point of bound wide (linked lists).
   static constexpr int NBUCKET = 512;
-  static constexpr float BUCKET_LO = -128.f;  // bucket b holds bounds in [BUCKET_LO + b, BUCKET_LO + b + 1)
-  std::vector<int> bucket_head_;              // allocated on first use; -1 = empty
-  std::vector<int> span_next_;
-  static int bucket_of(float bound) {
-    const float x = bound - BUCKET_LO;
-    return x < 0.f ? 0 : (x >= (float)(NBUCKET - 1) ? NBUCKET - 1 : (int)x);
-  }
-  // The loaded line of each (direction, line), saved when its spans are collected.
-  struct LineData {
-    u8 lt[N];
-    u32 lx[N];
-    i16 lxs[N];
-    u8 llm[N], lwm[N];
-  };
-  LineData lsave_[2][N];
+  static constexpr float BUCKET_LO = -128.f;
+  std::vector<Item> items_;
+  std::vector<int> buckets_;  // the first in each list
+  struct Found {              // the best play found
+    int line = 0, span = -1;  // -1: none
+    u32 word = 0;             // its letters, in lex_->wl_letters
+    int blank = -1, blank2 = -1;  // squares of the line that blanks fill
+    int score = 0;
+    float rest = 0;
+  } found_;
 
-  void save_line() {
-    LineData& D = lsave_[dir_][line_];
-    std::memcpy(D.lt, lt_, sizeof lt_);
-    std::memcpy(D.lx, lx_, sizeof lx_);
-    std::memcpy(D.lxs, lxs_, sizeof lxs_);
-    std::memcpy(D.llm, llm_, sizeof llm_);
-    std::memcpy(D.lwm, lwm_, sizeof lwm_);
+  // Sum of the products of eight points and eight multipliers.
+#if defined(TILEFISH_SSE2)
+  static int dot8(const i16* points, __m128i eff) {
+    __m128i s = _mm_madd_epi16(_mm_load_si128((const __m128i*)points), eff);
+    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
+    return _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1)));
   }
-  void restore_line(int d, int line) {
-    const LineData& D = lsave_[d][line];
-    dir_ = d;
-    line_ = line;
-    std::memcpy(lt_, D.lt, sizeof lt_);
-    std::memcpy(lx_, D.lx, sizeof lx_);
-    std::memcpy(lxs_, D.lxs, sizeof lxs_);
-    std::memcpy(llm_, D.llm, sizeof llm_);
-    std::memcpy(lwm_, D.lwm, sizeof lwm_);
+#else
+  static int dot8(const i16* points, const u8* eff) {
+    int s = 0;
+    for (int j = 0; j < 8; ++j) s += points[j] * eff[j];
+    return s;
   }
+#endif
 
-  // Appends the spans of anchor a of the loaded line (last_anchor_ set) whose quick
-  // bound beats the best play so far.  The walk is shadow_bound's; the word multiplier,
-  // cross-word sums, score cap and sorted effective multipliers are kept up to date as
-  // a span grows (a square without a word multiplier inserts one value; one with a
-  // word multiplier rescales them all).
-  void collect_spans(int a) {
-    if (!placeable(a)) return;
-    // Placed squares in slot order: the anchor, then leftwards, then rightwards.
-    int plm[N], pwm[N], pcc[N], pxw[N], pcap[N];  // pcc/pxw: letter-multiplier and fixed part of a cross word
-    u8 ppos[N];
-    auto set_slot = [&](int j, int sq) {
-      plm[j] = llm_[sq];
-      pwm[j] = lwm_[sq];
-      const bool cross = lxs_[sq] >= 0;
-      pcc[j] = cross ? llm_[sq] * lwm_[sq] : 0;
-      pxw[j] = cross ? lxs_[sq] * lwm_[sq] : 0;
-      pcap[j] = square_cap(sq);
-      ppos[j] = (u8)sq;
-    };
-    auto insert_desc = [](int* E, int n, int v) {  // E[0, n) sorted descending
-      int y = n - 1;
-      while (y >= 0 && E[y] < v) {
-        E[y + 1] = E[y];
-        --y;
-      }
-      E[y + 1] = v;
-    };
-    auto rebuild = [&](int* E, int n, int w) {
-      for (int j = 0; j < n; ++j) insert_desc(E, j, plm[j] * w + pcc[j]);
-    };
-    // Left part: slots [0, lk).
-    int lk = 1;
-    set_slot(0, a);
-    int wL = pwm[0], crossL = pxw[0], capAL = pcap[0] * plm[0], capBL = pcap[0] * pcc[0];
-    int EL[RACK_SIZE];
-    EL[0] = plm[0] * wL + pcc[0];
-    int l_through = 0, l_tc = 0, l_tl = 0;
-    u64 l_key = 0;
-    int L = a;
-    while (true) {
-      if (L == 0 || lt_[L - 1] == 0) {
-        int k = lk;
-        int w = wL, cross = crossL, capA = capAL, capB = capBL;
-        int E[RACK_SIZE];
-        std::memcpy(E, EL, sizeof E);
-        int r_through = 0, r_tc = 0, r_tl = 0;
-        u64 r_key = 0;
-        int R = a;
-        while (true) {
-          if (R == N - 1 || lt_[R + 1] == 0) {
-            const int tc = l_tc + r_tc;
-            // A lone tile needs a main word here; in the down pass it must not also
-            // form an across word (that play belongs to the across pass).
-            bool feasible = (k >= 2 || tc > 0) && !(k == 1 && dir_ == 1 && lxs_[a] >= 0);
-            if (feasible && k == RACK_SIZE) {
-              // A 7-tile play spells exactly this span: rule out impossible bingos.
-              if (tc == 0) feasible = bingo7_;
-              else if (tc == 1) feasible = (bingo8_ >> (l_tc ? l_tl : r_tl)) & 1u;
-            }
-            if (feasible) {
-              const int capped = w * capA + capB;  // sum of cap * effective multiplier
-              const int fixed = (l_through + r_through) * w + cross + (k == RACK_SIZE ? BINGO_BONUS : 0);
-              const float bound = (float)fixed + quick_var(k, E, capped, a);
-              if (bound > best_eq_) {
-                spans_.emplace_back();
-                WSpan& S = spans_.back();
-                S.bound = bound;
-                S.dir = (u8)dir_;
-                S.line = (u8)line_;
-                S.lo = (u8)L;
-                S.hi = (u8)R;
-                S.k = (u8)k;
-                S.through = tc > 0;
-                std::memcpy(S.pos, ppos, sizeof S.pos);  // fixed size: entries past k are unused
-                std::memcpy(S.eff_sorted, E, sizeof S.eff_sorted);
-                S.fixed = fixed;
-                S.capped = capped;
-                S.wmt = w;
-                S.through_sum = l_through + r_through;
-                S.kt = l_key + r_key;
-              }
-            }
-          }
-          if (R == N - 1) break;
-          const int nx = R + 1;
-          if (lt_[nx]) {
-            r_through += tile_face(lt_[nx]);
-            r_key += lex_->lkey[lt_[nx] & 31];
-            ++r_tc;
-            r_tl = lt_[nx] & 31;
-            R = nx;
-            continue;
-          }
-          if (k + 1 > nr_ || !placeable(nx)) break;
-          set_slot(k, nx);
-          cross += pxw[k];
-          capA += pcap[k] * plm[k];
-          capB += pcap[k] * pcc[k];
-          if (pwm[k] == 1) {
-            insert_desc(E, k, plm[k] * w + pcc[k]);
-          } else {
-            w *= pwm[k];
-            rebuild(E, k + 1, w);
-          }
-          ++k;
-          R = nx;
-        }
-      }
-      if (L == 0) break;
-      const int nx = L - 1;
-      if (lt_[nx]) {
-        l_through += tile_face(lt_[nx]);
-        l_key += lex_->lkey[lt_[nx] & 31];
-        ++l_tc;
-        l_tl = lt_[nx] & 31;
-        L = nx;
+  // Puts the spans of line q whose bounds beat the best play so far into the lists, which hold n already.
+  int list_spans(RackTab& T, int q, int n, int& top, int& bottom) {
+    const Line& Q = lines_[q];
+    if (items_.size() < (size_t)(n + Q.n)) items_.resize((size_t)(n + Q.n) * 2);
+    // Squares where no tile of the rack fits, and those where its best tile does not: how much less another one makes.
+    u32 bad = 0, low = 0;
+    int less[N], lessw[N];
+    const int most = T.ntop ? T.top[0] : 0;
+    const u32 best_letters = T.ntop ? T.top_letters[0] : 0;
+    for (u32 s = Q.tight; s; s &= s - 1) {
+      const int p = lowest_bit64(s);
+      const u32 x = Q.x[p];
+      if (x & best_letters) continue;
+      if (!(x & T.letters) && !T.blank) {
+        bad |= 1u << p;
         continue;
       }
-      if (nx == last_anchor_ || lk + 1 > nr_ || !placeable(nx)) break;
-      set_slot(lk, nx);  // right-part slots start after the left part
-      crossL += pxw[lk];
-      capAL += pcap[lk] * plm[lk];
-      capBL += pcap[lk] * pcc[lk];
-      if (pwm[lk] == 1) {
-        insert_desc(EL, lk, plm[lk] * wL + pcc[lk]);
-      } else {
-        wL *= pwm[lk];
-        rebuild(EL, lk + 1, wL);
-      }
-      ++lk;
-      L = nx;
+      int i = 1;
+      while (i < T.ntop && !(x & T.top_letters[i])) ++i;
+      const int d = most - (i < T.ntop ? T.top[i] : 0);  // (0 points: only a blank fits)
+      low |= 1u << p;
+      less[p] = d * Q.lm[p];
+      lessw[p] = d * Q.lw[p];
     }
-  }
-
-  // Searches the collected spans best bound first (to within a point), until no bound
-  // beats the best play.
-  void search_spans() {
-    const int n = (int)spans_.size();
-    if (bucket_head_.empty()) bucket_head_.assign(NBUCKET, -1);
-    span_next_.resize(n);
-    int top = -1, bottom = NBUCKET;
-    for (int i = 0; i < n; ++i) {
-      const int b = bucket_of(spans_[i].bound);
-      span_next_[i] = bucket_head_[b];
-      bucket_head_[b] = i;
+    const float best = best_eq_;
+    const int nr = T.nr;
+    Item* const items = items_.data();
+    int* const buckets = buckets_.data();
+    for (int i = Q.first, end = Q.first + Q.n; i < end; ++i) {
+      const Span& S = spans_[i];
+      const int k = S.k;
+      if (k > nr || (S.tight & bad)) continue;
+      if (k == RACK_SIZE && S.through < 32 && !seven(T, S.through)) continue;  // seven tiles are played in a line whole or not at all
+      int cap = most * S.sum;
+      for (u32 s = S.tight & low; s; s &= s - 1) {
+        const int p = lowest_bit64(s);
+        cap -= less[p] * S.wmul + lessw[p];
+      }
+      float var = -1e30f;
+      if (k == 1) {
+        const u32 x = Q.x[S.pos[0]];
+        for (u32 m = x & T.letters; m; m &= m - 1) {
+          const int L = lowest_bit64(m);
+          var = std::max(var, (float)(TILE_SCORE[L] * S.eff[0]) + T.one[L]);
+        }
+        if (T.blank) var = std::max(var, T.one[BLANK]);
+      } else {
+#if defined(TILEFISH_SSE2)
+        const __m128i eff = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i*)S.eff), _mm_setzero_si128());
+#else
+        const u8* eff = S.eff;
+#endif
+        for (int f = T.front_at[k], stop = T.front_at[k + 1]; f < stop; ++f)
+          var = std::max(var, (float)std::min(dot8(T.front[f], eff), cap) + T.front_rest[f]);
+      }
+      const float bound = (float)S.fixed + var;
+      if (!(bound > best)) continue;
+      const float x = bound - BUCKET_LO;
+      const int b = x < 0.f ? 0 : (x >= (float)(NBUCKET - 1) ? NBUCKET - 1 : (int)x);
+      items[n] = Item{bound, i, buckets[b], (u16)q, (i16)cap};
+      buckets[b] = n++;
       top = std::max(top, b);
       bottom = std::min(bottom, b);
     }
-    anchors_total += n;
-    int cur_d = -1, cur_line = -1;
-    for (int b = top; b >= bottom; --b) {
-      // every bound left is below this bucket's upper edge (the top bucket has none)
-      if (b < NBUCKET - 1 && BUCKET_LO + (float)(b + 1) <= best_eq_) break;
-      for (int i = bucket_head_[b]; i >= 0; i = span_next_[i]) {
-        const WSpan& S = spans_[i];
-        if (S.bound <= best_eq_) continue;
-        if (S.dir != cur_d || S.line != cur_line) {
-          restore_line(S.dir, S.line);
-          cur_d = S.dir;
-          cur_line = S.line;
-        }
-        ++anchors_searched;
-        wmp_search_span(S);
-      }
-    }
-    for (int b = bottom; b <= top; ++b) bucket_head_[b] = -1;
+    return n;
   }
 
-  u64 word_mask(int k, u64 kt, bool through) {
-    auto compute = [&]() {
-      u64 m = 0;
-      const u32* list;
-      for (int f = 0; f < nallsub_[k]; ++f) {
-        const ShadowSubset& F = allsub_[k][f];
-        if (!through && !F.ok0) continue;  // must spell a word on its own
-        // two blanks: not resolved here (the search tries every letter for one of them)
-        if (F.blanks >= 2 || (F.blanks ? lex_->amap1.find(F.key + kt, list) : lex_->amap0.find(F.key + kt, list)) > 0)
-          m |= 1ull << f;
-      }
-      return m;
-    };
-    const u32 hmask = (u32)wmask_.size() - 1;
-    u32 h = (u32)((kt ^ (u64)(2 * k + through) * 0x9E3779B97F4A7C15ULL) >> 40) & hmask;
-    for (int probe = 0; probe < 16; ++probe, h = (h + 1) & hmask) {
-      WordMask& e = wmask_[h];
-      if (e.stamp != wstamp_) {  // free, or another rack's: take it
-        const u64 m = compute();
-        e.kt = kt;
-        e.mask = m;
-        e.stamp = wstamp_;
-        e.k = (u8)k;
-        e.through = through;
-        return m;
-      }
-      if (e.kt == kt && e.k == k && e.through == through) return e.mask;
+  // Of the n choices of K tiles, those (as bits) whose bounds beat `best` in a span with these multipliers; and the bounds.
+  template <int K>
+  static u64 promising(const RackTab& T, const Span& S, int cap, float best, float* bound) {
+    const i16* points = T.points + POINTS_AT[K];
+    const float* rest = T.rest + AT[K];
+    const int n = T.n[K];
+    u64 out = 0;
+#if defined(TILEFISH_SSE2)
+    __m128i eff[K];
+    for (int j = 0; j < K; ++j) eff[j] = _mm_set1_epi16(S.eff[j]);
+    const __m128i caps = _mm_set1_epi16((i16)cap), fixed = _mm_set1_epi16(S.fixed), zero = _mm_setzero_si128();
+    const __m128 bar = _mm_set1_ps(best);
+    for (int f = 0; f < n; f += 8) {
+      __m128i d = _mm_mullo_epi16(_mm_load_si128((const __m128i*)(points + f)), eff[0]);
+      for (int j = 1; j < K; ++j)
+        d = _mm_add_epi16(d, _mm_mullo_epi16(_mm_load_si128((const __m128i*)(points + j * WIDE[K] + f)), eff[j]));
+      d = _mm_add_epi16(_mm_min_epi16(d, caps), fixed);
+      const __m128 lo = _mm_add_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(d, zero)), _mm_load_ps(rest + f));
+      const __m128 hi = _mm_add_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(d, zero)), _mm_load_ps(rest + f + 4));
+      _mm_store_ps(bound + f, lo);
+      _mm_store_ps(bound + f + 4, hi);
+      const int beat = _mm_movemask_ps(_mm_cmpgt_ps(lo, bar)) | _mm_movemask_ps(_mm_cmpgt_ps(hi, bar)) << 4;
+      out |= (u64)beat << f;
     }
-    return compute();
+#else
+    for (int f = 0; f < n; ++f) {
+      int d = 0;
+      for (int j = 0; j < K; ++j) d += points[j * WIDE[K] + f] * S.eff[j];
+      bound[f] = (float)(S.fixed + std::min(d, cap)) + rest[f];
+      out |= (u64)(bound[f] > best) << f;
+    }
+#endif
+    return out;
   }
 
-  void wmp_search_span(const WSpan& S) {
-    const int k = S.k;
-    // Only subsets that spell a word here, each as soon as its bound beats the best play.
-    for (u64 m = word_mask(k, S.kt, S.through); m; m &= m - 1) {
-      const ShadowSubset& F = allsub_[k][lowest_bit64(m)];
-      int dot = 0;
-      for (int j = 0; j < k; ++j) dot += F.sc[j] * S.eff_sorted[j];
-      if ((float)S.fixed + (float)std::min(dot, S.capped) + F.rest <= best_eq_) continue;
-      const u32* list;
-      if (F.blanks < 2) {
-        const int cnt = F.blanks ? lex_->amap1.find(F.key + S.kt, list) : lex_->amap0.find(F.key + S.kt, list);
-        for (int e = 0; e < cnt; ++e) wmp_try_word(S, F, list[e], 0);
-      } else {
-        // Two blanks: try every letter x for one of them, the one-blank map gives the
-        // other's letter y; each pair of letters is tried once (y >= x).
-        for (int x = 1; x < NLET; ++x) {
-          const int cnt = lex_->amap1.find(F.key + S.kt + lex_->lkey[x], list);
-          for (int e = 0; e < cnt; ++e)
-            if ((int)(list[e] >> 24) >= x) wmp_try_word(S, F, list[e], x);
-        }
-      }
-    }
-  }
-
-  void wmp_try_word(const WSpan& S, const ShadowSubset& F, u32 entry, int y2) {
-    const u32 id = entry & 0xFFFFFFu;
-    const int y = (int)(entry >> 24);  // letter played by a blank (0: no blank); y2: the second blank
-    const u8* w = lex_->wl_letters.data() + lex_->wl_off[id];
+  // A span as the words tried there see it.
+  struct Shape {
+    int line, span;
+    const Line* Q;
+    const Span* S;
+    u64 through[2], where[2];  // the letters played through and their places, a byte a square from the span's first on
+    int eff[RACK_SIZE];        // what a tile's points are multiplied by on the squares to fill (Span::pos)
+  };
+  void shape(Shape& H, int line, int span) const {
+    const Line& Q = lines_[line];
+    const Span& S = spans_[span];
+    H.line = line;
+    H.span = span;
+    H.Q = &Q;
+    H.S = &S;
+    std::memcpy(H.through, Q.t + S.lo, sizeof H.through);
     const int len = S.hi - S.lo + 1;
-    if ((int)(lex_->wl_off[id + 1] - lex_->wl_off[id]) != len) return;
-    // Through tiles must sit where the word has them.
-    for (int c = S.lo; c <= S.hi; ++c)
-      if (lt_[c] && (lt_[c] & 31) != w[c - S.lo]) return;
-    // Cross-checks, and where the blanks go: each on a placed square holding its letter,
-    // the one with the smallest multiplier.
-    for (int i = 0; i < S.k; ++i) {
-      const int p = S.pos[i];
-      if (!((lx_[p] >> w[p - S.lo]) & 1u)) return;
+    if (len <= 8) {
+      H.through[1] = 0;
+      if (len < 8) H.through[0] &= (1ull << (8 * len)) - 1;
+    } else if (len < 16) {
+      H.through[1] &= (1ull << (8 * (len - 8))) - 1;
     }
-    int blank_at = -1, blank2_at = -1;
-    auto place_blank = [&](int letter, int taken) {
-      int at = -1, best_e = 1 << 30;
-      for (int i = 0; i < S.k; ++i) {
-        const int p = S.pos[i];
-        if (p == taken || w[p - S.lo] != letter) continue;
-        const int e = llm_[p] * S.wmt + (lxs_[p] >= 0 ? llm_[p] * lwm_[p] : 0);
-        if (e < best_e) {
-          best_e = e;
-          at = p;
-        }
-      }
-      return at;
-    };
-    if (y) blank_at = place_blank(y, -1);
-    if (y2) blank2_at = place_blank(y2, blank_at);
-    int lsum = S.through_sum, xsum = 0;
-    for (int i = 0; i < S.k; ++i) {
-      const int p = S.pos[i];
-      const int ls = (p == blank_at || p == blank2_at) ? 0 : TILE_SCORE[w[p - S.lo]] * llm_[p];
-      lsum += ls;
-      if (lxs_[p] >= 0) xsum += (lxs_[p] + ls) * lwm_[p];
-    }
-    const int score = lsum * S.wmt + xsum + (S.k == RACK_SIZE ? BINGO_BONUS : 0);
-    const float eq = (float)score + F.rest;
-    if (eq <= best_eq_) return;
-    best_eq_ = eq;
-    for (int c = S.lo; c <= S.hi; ++c)
-      strip_[c] = lt_[c] ? 0 : (u8)(w[c - S.lo] | ((c == blank_at || c == blank2_at) ? BLANK_BIT : 0));
-    tiles_played_ = S.k;
-    fill(best_, S.lo, S.hi, score, eq);
-    tiles_played_ = 0;
+    for (int i = 0; i < 2; ++i)  // letters are at most 26: a byte is not zero if adding 127 sets its highest bit
+      H.where[i] = (((H.through[i] + 0x7F7F7F7F7F7F7F7FULL) & 0x8080808080808080ULL) >> 7) * 0xFF;
+    for (int i = 0; i < S.k; ++i) H.eff[i] = Q.lm[S.pos[i]] * S.wmul + Q.lw[S.pos[i]];
   }
 
-  // Bounds of every span of anchor a, turned into the two tables rec() consults:
-  // span_lmax_[c]  (still growing leftwards, leftmost square c): best span with left end <= c
-  // span_rmax_[l][c] (growing rightwards from left end l, next square c): best span l..r, r >= c
-  void prepare_span_tables(int a) {
-    float vtab[NSQ];
-    for (int i = 0; i < NSQ; ++i) vtab[i] = -1e30f;
-    shadow_bound(a, false, 0.f, vtab);
-    float run = -1e30f;
-    for (int l = 0; l <= a; ++l) {
-      float row = -1e30f;
-      float suffix = -1e30f;
-      for (int c = N - 1; c >= a; --c) {
-        suffix = std::max(suffix, vtab[l * N + c]);
-        span_rmax_[l][c] = suffix;
-        row = std::max(row, vtab[l * N + c]);
-      }
-      run = std::max(run, row);
-      span_lmax_[l] = run;
+  // A word that the tiles spell, one letter (or two) of it played by a blank (0: none): the best play so far?
+  void try_word(const Shape& H, u32 word, int letter, int letter2, float rest) {
+    const Span& S = *H.S;
+    const u8* w = lex_->wl_letters.data() + word;
+    if (S.through) {
+      u64 a[2];
+      std::memcpy(a, w, sizeof a);
+      if (((a[0] ^ H.through[0]) & H.where[0]) | ((a[1] ^ H.through[1]) & H.where[1])) return;
     }
-    span_prune_ = true;
+    for (u32 s = S.tight; s; s &= s - 1) {
+      const int p = lowest_bit64(s);
+      if (!((H.Q->x[p] >> w[p - S.lo]) & 1u)) return;
+    }
+    // A blank goes where its letter counts least.
+    int at = -1, at2 = -1;
+    const auto lowest = [&](int L, int taken) {
+      int best = -1;
+      for (int i = 0; i < S.k; ++i)
+        if (w[S.pos[i] - S.lo] == L && i != taken && (best < 0 || H.eff[i] < H.eff[best])) best = i;
+      return best;
+    };
+    if (letter) at = lowest(letter, -1);
+    if (letter2) at2 = lowest(letter2, at);
+    int score = S.fixed;
+    for (int i = 0; i < S.k; ++i)
+      if (i != at && i != at2) score += TILE_SCORE[w[S.pos[i] - S.lo]] * H.eff[i];
+    const float eq = (float)score + rest;
+    if (!(eq > best_eq_)) return;
+    best_eq_ = eq;
+    found_ = Found{H.line, H.span, word, at < 0 ? -1 : S.pos[at], at2 < 0 ? -1 : S.pos[at2], score, rest};
+  }
+
+  // The words with these letters (and with blanks = 1 a blank): how many, and where (AnagramMap::find).
+  int words(u64 key, int blanks, u32& at) const {
+    if (blanks) return lex_->spell1.has(key) ? lex_->amap1.find(key, at) : 0;
+    return lex_->spell0.has(key) ? lex_->amap0.find(key, at) : 0;
+  }
+
+  void search_span(RackTab& T, const Item& I) {
+    const Span& S = spans_[I.span];
+    const int k = S.k, len = S.hi - S.lo + 1;
+    alignas(16) float bound[40];
+    u64 in = 0;
+    switch (k) {
+      case 1: in = promising<1>(T, S, I.cap, best_eq_, bound); break;
+      case 2: in = promising<2>(T, S, I.cap, best_eq_, bound); break;
+      case 3: in = promising<3>(T, S, I.cap, best_eq_, bound); break;
+      case 4: in = promising<4>(T, S, I.cap, best_eq_, bound); break;
+      case 5: in = promising<5>(T, S, I.cap, best_eq_, bound); break;
+      case 6: in = promising<6>(T, S, I.cap, best_eq_, bound); break;
+      default: in = promising<7>(T, S, I.cap, best_eq_, bound); break;
+    }
+    Shape H;
+    bool shaped = false;
+    for (; in; in &= in - 1) {
+      const int f = lowest_bit64(in), at = AT[k] + f, blanks = T.blanks[at];
+      if (!(bound[f] > best_eq_)) continue;  // a better play has been found since
+      const u64 key = T.key[at] + S.key;
+      const float rest = T.rest[at];
+      if (blanks < 2) {
+        u32 w = 0;
+        int n;
+        if (S.through) {
+          n = words(key, blanks, w);
+        } else {
+          if (T.own_n[at] < 0) T.own_n[at] = words(key, blanks, T.own_at[at]);
+          n = T.own_n[at];
+          w = T.own_at[at];
+        }
+        if (!n) continue;
+        if (!shaped) shape(H, I.line, I.span);
+        shaped = true;
+        for (; n > 0; --n) {
+          if (blanks) {
+            const u32 e = lex_->wl_blank[w++];
+            try_word(H, e & 0xFFFFFFu, (int)(e >> 24), 0, rest);
+          } else {
+            try_word(H, w, 0, 0, rest);
+            w += (u32)len;
+          }
+        }
+      } else {
+        // Two blanks: every letter for one of them, the map gives the other's; each pair of letters once.
+        if (!shaped) shape(H, I.line, I.span);
+        shaped = true;
+        for (int L = 1; L < NLET; ++L) {
+          u32 w = 0;
+          for (int n = words(key + lex_->lkey[L], 1, w); n > 0; --n) {
+            const u32 e = lex_->wl_blank[w++];
+            if ((int)(e >> 24) >= L) try_word(H, e & 0xFFFFFFu, (int)(e >> 24), L, rest);
+          }
+        }
+      }
+    }
+  }
+
+  Move best_by_words(const Board& b, const Rack& rack, const EvalCtx& ctx) {
+    B_ = &b;
+    ctx_ = ctx;
+    if (tabs_.empty()) {
+      tabs_.resize(TABS);
+      std::memset(tab_id_, 0, sizeof tab_id_);
+      buckets_.assign(NBUCKET, -1);
+    }
+    if (slots_.empty() || lines_.size() > MAX_LINES || spans_.size() > MAX_SPANS) {
+      slots_.assign((size_t)1 << SLOT_BITS, Slot());
+      lines_.clear();
+      spans_.clear();
+    }
+    RackTab& T = rack_tab(rack);
+    const bool exchange = ctx.allow_exchange && ctx.bag >= RACK_SIZE;
+    best_eq_ = exchange ? T.exchange : -1e30f;
+    found_.span = -1;
+    int n = 0, top = -1, bottom = NBUCKET;
+    if (b.empty()) {
+      n = list_spans(T, line_at(0, 7, true), n, top, bottom);
+    } else {
+      for (int d = 0; d < 2; ++d)
+        for (int at = 0; at < N; ++at) n = list_spans(T, line_at(d, at, false), n, top, bottom);
+    }
+    spans_listed += n;
+    for (int k = top; k >= bottom; --k) {
+      // every bound left is below this list's upper edge (the top list has none)
+      if (k < NBUCKET - 1 && BUCKET_LO + (float)(k + 1) <= best_eq_) break;
+      for (int i = buckets_[k]; i >= 0; i = items_[i].next) {
+        if (items_[i].bound <= best_eq_) continue;
+        ++spans_searched;
+        search_span(T, items_[i]);
+      }
+    }
+    for (int k = bottom; k <= top; ++k) buckets_[k] = -1;
+    Move m;
+    if ((ctx.add_pass && T.pass > best_eq_) || best_eq_ <= -1e29f) {
+      m.equity = T.pass;
+      rest_ = 0.f;
+      return m;
+    }
+    if (found_.span < 0) {  // an exchange: this one is the best of
+      setup(b, rack, ctx);
+      mode_ = GEN_BEST;
+      gen_exchanges();
+      rest_ = best_eq_;
+      return best_;
+    }
+    const Line& Q = lines_[found_.line];
+    const Span& S = spans_[found_.span];
+    const u8* w = lex_->wl_letters.data() + found_.word;
+    m.type = MT_PLACE;
+    m.dir = Q.dir;
+    m.row = Q.dir == 0 ? Q.at : S.lo;
+    m.col = Q.dir == 0 ? S.lo : Q.at;
+    m.len = (u8)(S.hi - S.lo + 1);
+    m.ntiles = S.k;
+    for (int i = 0; i < S.k; ++i) {
+      const int p = S.pos[i];
+      m.tiles[p - S.lo] = (u8)(w[p - S.lo] | (p == found_.blank || p == found_.blank2 ? BLANK_BIT : 0));
+    }
+    m.score = (i16)found_.score;
+    m.equity = best_eq_;
+    rest_ = ctx.bag > 0 ? found_.rest : 0.f;
+    return m;
   }
 
   float pass_equity() {
@@ -3865,9 +3629,6 @@ class MoveGen {
   }
 
   void rec(int col, u32 list, int lsum, int wmul, int xsum, int leftmost) {
-    // Inside an anchor: stop when no span this partial play can still grow into
-    // has a bound above the best play found so far.
-    if (span_prune_ && (col <= anchor_ ? span_lmax_[col] : span_rmax_[leftmost][col]) <= best_eq_) return;
     const u8 cur = lt_[col];
     if (cur) {
       const u32 a = lex_->find(list, cur & 31);
@@ -4777,17 +4538,19 @@ class Simulator {
     float last_leave[2] = {0.f, 0.f};
     int zeros = P.zeros;
     bool over = false;
-    Rng rng(salt ^ cand.hash());
+    Rng rng(0);  // where exchanged tiles go in the bag: seeded when it is first asked
+    bool seeded = false;
 
-    // place_on_board: false when the board already has the play, or is never read again
-    auto play = [&](int side, const Move& m, bool place_on_board) {
+    // place_on_board: false when the board already has the play, or is never read again; kept: the leave value of
+    // the tiles it keeps
+    auto play = [&](int side, const Move& m, bool place_on_board, float kept) {
       Rack& r = rk[side];
-      const int bag_before = bn - bp;
       if (m.type == MT_PLACE) {
         if (place_on_board) b.place(*lex_, m);
-        r.sub_all(m.used());
+        for (int i = 0; i < m.len; ++i)
+          if (m.tiles[i]) r.sub(tile_rack_code(m.tiles[i]));
         if (leaf) leaf->kept = r;
-        last_leave[side] = bag_before > 0 ? lt_->value(r) : 0.f;
+        last_leave[side] = bp < bn ? kept : 0.f;
         sc[side] += m.score;
         for (int k = 0; k < m.ntiles && bp < bn; ++k) r.add(bag[bp++]);
         if (r.n == 0 && bp >= bn) {
@@ -4800,7 +4563,9 @@ class Simulator {
         const Rack out = m.used();
         r.sub_all(out);
         if (leaf) leaf->kept = r;
-        last_leave[side] = lt_->value(r);
+        last_leave[side] = kept;
+        if (!seeded) rng.seed_with(salt ^ cand.hash());
+        seeded = true;
         for (int k = 0; k < m.len && bp < bn; ++k) r.add(bag[bp++]);
         // return the exchanged tiles to random places in the remaining bag
         for (int L = 0; L < NLET; ++L)
@@ -4822,17 +4587,19 @@ class Simulator {
       }
     };
 
-    play(0, cand, false);
+    Rack kept = P.rack;
+    kept.sub_all(cand.used());
+    play(0, cand, false, lt_->value(kept));
     int side = 1;
     int played = 1;
     for (int ply = 0; ply < plies && !over; ++ply, ++played) {
       EvalCtx ctx;
       ctx.bag = bn - bp;
-      ctx.opp_face = rk[1 - side].face();
+      ctx.opp_face = ctx.bag > 0 ? 0 : rk[1 - side].face();
       ctx.allow_exchange = ctx.bag >= RACK_SIZE;
       const Move m = egk > 0 && ctx.bag == 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
-      play(side, m, ply + 1 < plies || leaf);
+      play(side, m, ply + 1 < plies || leaf, gen.rest());
       side = 1 - side;
     }
     const int spread = sc[0] - sc[1];
@@ -9570,6 +9337,7 @@ inline void App::cmd_selftest(bool quick) {
     for (int d = 0; d < 2; ++d)
       for (int s = 0; s < NSQ; ++s)
         if (!g.board.sq[s] && (full.xchk[d][s] != g.board.xchk[d][s] || full.xsc[d][s] != g.board.xsc[d][s])) ++xbad;
+    xbad += std::memcmp(full.look, g.board.look, sizeof full.look) != 0;
     Rack test;
     {
       Rack pool = g.bag;
@@ -9614,7 +9382,7 @@ inline void App::cmd_selftest(bool quick) {
     std::cout << fmt("\r  ...position %d/%d", p + 1, npos) << std::flush;
   }
   std::cout << "\r";
-  check(xbad == 0, "incremental cross-checks match full recomputation");
+  check(xbad == 0, "incremental cross-checks and line numbers match full recomputation");
   check(gbad == 0, fmt("move generator == brute force on %d positions (%ld plays, blanks included)", npos, total));
   check(sbad == 0, "move scores match independent scoring");
   check(shbad == 0, "shadow-pruned best move == best of full generation");
@@ -10355,7 +10123,10 @@ inline int App::cmd_verifybest(int npos, bool quiet) {
       float want_eq = -1e30f;
       for (const auto& m : all) want_eq = std::max(want_eq, m.equity);
       const Move b = fast.generate_best(g.board, rack, ctx);
-      const bool legal = b.type != MT_PLACE || score_move(g.board, b) == b.score;
+      Rack kept = rack;
+      kept.sub_all(b.used());
+      const bool legal = (b.type != MT_PLACE || score_move(g.board, b) == b.score) &&
+                         fast.rest() == (b.is_pass() || (b.is_place() && ctx.bag == 0) ? 0.f : fast.leave_value(kept));
       if (std::fabs(b.equity - want_eq) > 1e-3 || !legal) {
         ++bad;
         if (!quiet && bad <= 10)
@@ -10373,13 +10144,11 @@ inline int App::cmd_verifybest(int npos, bool quiet) {
 inline void App::cmd_benchgen(int games, int reps, const std::string& mode) {
   if (!need_lex() || games <= 0 || reps <= 0) return;
   MoveGen gen(&lex, &leaves);
-  gen.set_refine(mode != "norefine" && mode != "wmponly");
-  gen.set_wmp(mode != "norefine" && mode != "nowmp");
+  gen.set_shadow(mode != "plain");
   // The positions come from games played by the plain generator, so every variant
   // is timed on exactly the same positions.
   MoveGen ref(&lex, &leaves);
-  ref.set_refine(false);
-  ref.set_wmp(false);
+  ref.set_shadow(false);
   std::vector<std::pair<Board, Rack>> pos;
   std::vector<int> bags;
   Rng r(4242);
@@ -10403,10 +10172,9 @@ inline void App::cmd_benchgen(int games, int reps, const std::string& mode) {
       checksum += gen.generate_best(pos[i].first, pos[i].second, ctx).equity;
     }
   const double t = now_s() - t0;
-  const bool wmp = mode != "norefine" && mode != "nowmp";  // word maps search spans, not anchors
-  std::cout << fmt("best move: %.1f us/position over %zu positions x %d (checksum %.3f); %s searched %.1f of %.1f\n",
-                   1e6 * t / (pos.size() * reps), pos.size(), reps, checksum / reps, wmp ? "spans" : "anchors",
-                   (double)gen.anchors_searched / (pos.size() * reps), (double)gen.anchors_total / (pos.size() * reps));
+  std::cout << fmt("best move: %.1f us/position over %zu positions x %d (checksum %.3f); spans searched %.1f of %.1f\n",
+                   1e6 * t / (pos.size() * reps), pos.size(), reps, checksum / reps, (double)gen.spans_searched / (pos.size() * reps),
+                   (double)gen.spans_listed / (pos.size() * reps));
 }
 
 // Endgame solver: n endgames from static self-play (bag empty, both racks full-ish),
@@ -10416,8 +10184,7 @@ inline void App::cmd_benchgen(int games, int reps, const std::string& mode) {
 inline void App::cmd_benchendgame(int n, double secs) {
   if (!need_lex() || n <= 0) return;
   MoveGen gen(&lex, &leaves);
-  gen.set_refine(false);
-  gen.set_wmp(false);
+  gen.set_shadow(false);
   Rng r(31337);
   int solved = 0, done = 0;
   double tsum = 0, tmax = 0;

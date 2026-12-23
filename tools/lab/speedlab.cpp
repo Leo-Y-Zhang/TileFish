@@ -1,6 +1,10 @@
 // Lab: simulation speed on a fixed set of positions, by tiles in the bag.  ./speedlab LEXICON GAMES ITERATIONS [CANDIDATES] [PLIES]
+// Another version of the engine: -DENGINE='"/path/to/tilefish.cpp"'
+#ifndef ENGINE
+#define ENGINE "../../tilefish.cpp"
+#endif
 #define main tilefish_main
-#include "../../tilefish.cpp"
+#include ENGINE
 #undef main
 #include <cstdio>
 using namespace tf;
@@ -10,8 +14,7 @@ int main(int argc, char** argv) {
   if (argc < 4 || !app.load_lexicon(argv[1], true)) return 1;
   const int games = std::atoi(argv[2]), iters = std::atoi(argv[3]), ncand = argc > 4 ? std::atoi(argv[4]) : 4, plies = argc > 5 ? std::atoi(argv[5]) : 2;
   MoveGen ref(&app.lex, &app.leaves);
-  ref.set_refine(false);
-  ref.set_wmp(false);  // the plain generator, so that every build is timed on the same positions
+  ref.set_shadow(false);  // the plain generator, so that every version is timed on the same positions
   const Simulator sim(&app.lex, &app.leaves, &app.wm);
   const int edge[] = {1, 8, 20, 40, 60, 87};
   double secs[5] = {0}, check[5] = {0};
