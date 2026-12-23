@@ -2,7 +2,7 @@
 # Fuzz every reader of outside data in tilefish.cpp (tools/fuzz/fuzz.cpp) with clang's
 # libFuzzer, AddressSanitizer and UndefinedBehaviorSanitizer.  Linux.
 #
-#   tools/fuzz/run.sh [SECONDS=600] [TARGETS="proto cgp gcg kwg words klv leaves win"]
+#   tools/fuzz/run.sh [SECONDS=600] [TARGETS="proto cgp gcg kwg words klv leaves win net"]
 #   SRC=other/tilefish.cpp   fuzz that file instead
 #   CORPUS=dir               keep the inputs found there, and start from them
 #   tools/fuzz/run.sh replay TARGET FILE...   run single inputs and show what they do
@@ -25,7 +25,7 @@ build() {
   test "$(grep -c '::tf_fuzz_now()' "$B/src/tilefish.cpp")" = 1 || { echo "the clock of $SRC was not found"; exit 1; }
   $CXX -std=c++17 -O2 -g1 -pthread -fno-omit-frame-pointer -fsanitize=fuzzer,address,undefined,float-cast-overflow \
     -fno-sanitize-recover=all -I "$B/src" tools/fuzz/fuzz.cpp -o "$B/fuzz"
-  for t in proto cgp gcg kwg words klv leaves win; do ln -sf fuzz "$B/fuzz_$t"; done
+  for t in proto cgp gcg kwg words klv leaves win net; do ln -sf fuzz "$B/fuzz_$t"; done
   $CXX -std=c++17 -O2 -pthread "$SRC" -o "$B/tilefish"
   python3 tools/fuzz/seeds.py "$B/tilefish" ENABLE.txt "$B"
 }
@@ -42,7 +42,7 @@ if [ "${1:-}" = replay ]; then
 fi
 
 SECS=${1:-600}
-TARGETS=${2:-proto cgp gcg kwg words klv leaves win}
+TARGETS=${2:-proto cgp gcg kwg words klv leaves win net}
 build
 
 # What has been repaired stays repaired.
@@ -58,7 +58,7 @@ done
 
 one() {
   t=$1
-  case $t in proto) len=1500 ;; cgp) len=400 ;; gcg) len=3000 ;; win | leaves) len=2500 ;; *) len=6000 ;; esac
+  case $t in proto) len=1500 ;; cgp) len=400 ;; gcg) len=3000 ;; win | leaves) len=2500 ;; net) len=500 ;; *) len=6000 ;; esac
   mkdir -p "$CORPUS/$t" "out/broken/$t"
   # Fork mode goes on after a failure, so one bug does not hide the next.
   "$B/fuzz_$t" -fork=1 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1 $LIMITS -max_len=$len -dict="$B/dict.txt" \

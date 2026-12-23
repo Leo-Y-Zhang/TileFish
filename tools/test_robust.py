@@ -151,6 +151,16 @@ def test_leave_values_and_win_models_that_are_not_sensible_numbers(small, tmp_pa
     assert "1 entries" in out and "bestmove " in out and "inf" not in out.split("gen")[-1].replace("info", "").replace('"inf"', "")
 
 
+def test_net_whose_weights_are_far_too_large(small, tmp_path):
+    # Each is a finite number, as the file must hold, but what the net makes of a position was not.
+    head = b"tilefish-nn v1 tokens=lines view=after layers=1 width=16 heads=1 ff=1 lexicon=small sha256=0\n"
+    f = write(tmp_path / "x.net", head)
+    n = int(re.search(r"not the (\d+) of its shape", ask(small, "nn load " + f)).group(1)) // 4
+    write(tmp_path / "x.net", head + struct.pack("<%df" % n, *[1] * 9, *[(i * 7919 % 2001 / 1000 - 1) * 3e38 for i in range(9, n)]))
+    out = ask(small, "nn load " + f, "cgp %s AEINRS?/ 0/0 0" % EMPTY, "nn moves 3", "player champion:nnprior=1", "go movetime 50")
+    assert "neural net: " in out and "bestmove 8" in out and '"p_win":0' in out and "null" not in out
+
+
 # --- options and numbers --------------------------------------------------------------------
 
 def test_threads_beyond_any_machine(small):

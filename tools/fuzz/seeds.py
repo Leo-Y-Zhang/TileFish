@@ -16,7 +16,7 @@ import sys
 
 ENGINE, LEX, OUT = sys.argv[1:4]
 HERE = os.path.dirname(os.path.abspath(__file__))
-TARGETS = ("proto", "cgp", "gcg", "kwg", "words", "klv", "leaves", "win")
+TARGETS = ("proto", "cgp", "gcg", "kwg", "words", "klv", "leaves", "win", "net")
 
 
 def small_words(path):
@@ -117,6 +117,11 @@ def main():
     put("leaves", "odd", "# c\n?S,31.5\nAE;1e1\nQQ 3\nABCDEFG 1\nAB\t-2.25\n")
     with open(os.path.join(root, "ENABLE.win")) as f:
         put("win", "enable", f.read())
+
+    for i in range(12):
+        put("net", "shape%d" % i, bytes([i, i, 7 * i]) + b"".join(struct.pack("<I", 9000 * k + i)[:3] + struct.pack("<f", k - 2) for k in range(4)))
+    put("net", "huge", bytes([3, 0, 0]) + struct.pack("<I", 40)[:3] + struct.pack("<f", 1e38))
+    put("net", "text", "tilefish-nn v1 tokens=lines view=after base=static layers=1 width=16 heads=1 ff=1 lexicon=small sha256=0\n")
 
     # Inputs that once broke something: they are replayed with the seeds.
     for path in glob.glob(os.path.join(HERE, "regress", "*", "*")):

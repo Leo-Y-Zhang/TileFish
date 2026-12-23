@@ -10,6 +10,7 @@
 //   fuzz_klv     leave values as .klv2
 //   fuzz_leaves  leave values as text
 //   fuzz_win     a win model
+//   fuzz_net     a neural net: its shape, and weights of any size among ordinary ones
 //
 // It is compiled with a copy of tilefish.cpp whose clock is tf_fuzz_now() below: the clock
 // moves on at every look at it, by more each time, so any finite time limit runs out after
@@ -260,6 +261,57 @@ void fuzz_win(const uint8_t* data, size_t size) {
     }
 }
 
+// Byte 0 to 2 choose the shape of a small net with ordinary weights; the rest changes some of them, seven bytes
+// each (which one, its new value).  An input that starts as a net's file does is read as one.
+void fuzz_net(const uint8_t* data, size_t size) {
+  if (size < 3) return;
+  App& a = app();
+  fresh(a);
+  NeuralNet n;
+  std::string bytes((const char*)data, size), err;
+  const bool after = data[0] & 2;
+  if (data[0] != 't') {
+    const int width = 16 * (1 + data[1] % 3), heads = 1 + data[2] / 4 % width;
+    bytes = std::string("tilefish-nn v1 tokens=") + (data[0] & 1 ? "lines" : "squares") + " view=" + (after ? "after" : "move") +
+            (after && (data[0] & 4) ? " base=static" : "") + " layers=" + std::to_string(1 + data[1] / 3 % 2) + " width=" +
+            std::to_string(width) + " heads=" + std::to_string(width % heads ? 1 : heads) + " ff=" + std::to_string(1 + data[2] % 4) +
+            " lexicon=small sha256=0\n";
+    n.parse(bytes, err);
+    const size_t at = err.find("not the "), need = at == std::string::npos ? 0 : (size_t)std::atol(err.c_str() + at + 8) / 4;
+    if (!need) fail("a small net's shape is refused: " + err);
+    std::vector<float> w(need);
+    u32 x = 1;
+    for (size_t i = 0; i < need; ++i) w[i] = i < 9 ? 1.f : (float)((x = x * 1664525u + 1013904223u) >> 16) / 327680.f - 0.1f;
+    for (size_t i = 3; i + 7 <= size; i += 7)
+      std::memcpy(&w[((size_t)data[i] | (size_t)data[i + 1] << 8 | (size_t)data[i + 2] << 16) % need], data + i + 3, 4);
+    bytes.append((const char*)w.data(), 4 * need);
+  }
+  if (!n.parse(bytes, err)) return;
+  a.nn = std::move(n);
+  a.nn.lexicon = a.lex.name;
+  static const char* const boards[] = {
+      "15/15/15/15/15/15/15/15/15/15/15/15/15/15/15 AEINRS?/ 0/0 0",
+      "15/15/15/15/15/15/15/7CAT5/7A7/7T7/15/15/15/15/15 ABDEOST/ 10/12 0"};
+  for (const char* cgp : boards) {
+    run(a, std::string("cgp ") + cgp);
+    const Position P = Position::from_game(a.game);
+    NeuralNet::Workspace ws;
+    const NetEval e = a.nn.eval(P.board, P.rack, P.unseen, P.my_score, P.opp_score, P.bag_n, P.opp_n, P.zeros, ws);
+    for (float p : {e.win, e.draw, e.loss})
+      if (!(p >= 0.f && p <= 1.f)) fail("a net's chance that is not between 0 and 1");
+    if (!std::isfinite(e.spread)) fail("a net's margin that is not a number");
+    run(a, a.nn.after ? "nn moves 3" : "nn eval");
+    run(a, "player champion:nnblend=0.5");
+    run(a, "go movetime 10");
+    if (a.nn.after) {
+      run(a, "player champion:nnprior=1");
+      run(a, "go movetime 10");
+    }
+  }
+  a.engine.reset();
+  a.nn = NeuralNet();
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv) {
@@ -282,6 +334,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   else if (g_target == "klv") fuzz_leaves(".klv2", data, size);
   else if (g_target == "leaves") fuzz_leaves(".leaves", data, size);
   else if (g_target == "win") fuzz_win(data, size);
+  else if (g_target == "net") fuzz_net(data, size);
   else fail("unknown target " + g_target);
   return 0;
 }
