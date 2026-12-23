@@ -3098,7 +3098,7 @@ class MoveGen {
   // On two spans of three that hold several tiles no word fits, whatever the rack.  A line that keeps coming back loses
   // those (a new one does not: finding them takes as long as a move).
 #ifndef HOT_USES
-#define HOT_USES 128
+#define HOT_USES 16
 #endif
   static constexpr int HOT = HOT_USES;
   void prune_line(int q) {
@@ -3626,7 +3626,7 @@ class MoveGen {
   }
 
 #ifndef SLACK_POINTS
-#define SLACK_POINTS 1e9f
+#define SLACK_POINTS 20.f
 #endif
   static constexpr float SLACK = SLACK_POINTS;
   // Tries the choices of span number i of list b whose bounds belong there, and puts the span into the list of the next.
