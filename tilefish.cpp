@@ -497,57 +497,40 @@ class WordFilter {
   }
 };
 
-// Anagram map: letter-multiset key -> the words spelled by exactly those letters.
-// The one-blank variant maps key(word - x) -> (word, x) for every distinct letter x
-// of the word, i.e. "these tiles plus a blank as x spell this word".
+// Anagram map: letter-multiset key -> a run of n words, or of entries, from `at` on.  Keys go
+// in in ascending order, so every slot a probe passes before reaching its key holds a
+// smaller key: the first slot holding a key >= the one looked for decides.
 class AnagramMap {
  public:
-  // Values are word ids (optionally | letter << 24).  Builds from (key, value) pairs.
-  void build(std::vector<std::pair<u64, u32>>& kv) {
-    radix_sort(kv);
-    size_t distinct = 0;
-    for (size_t i = 0; i < kv.size(); ++i) distinct += (i == 0 || kv[i].first != kv[i - 1].first);
+  void clear(size_t keys) {
     int bits = 10;
-    while ((1ull << bits) < distinct + distinct / 2) ++bits;
+    while ((1ull << bits) < keys + keys / 2) ++bits;
     shift_ = 64 - bits;
     mask_ = (1u << bits) - 1;
     slots_.assign((size_t)1 << bits, Slot());  // empty slots hold the largest key
-    vals_.resize(kv.size());
-    for (size_t i = 0; i < kv.size();) {
-      size_t j = i;
-      while (j < kv.size() && kv[j].first == kv[i].first) {
-        vals_[j] = kv[j].second;
-        ++j;
-      }
-      u32 h = (u32)(kv[i].first >> shift_);
-      while (slots_[h].n) h = (h + 1) & mask_;
-      slots_[h] = Slot{kv[i].first, (u32)i, (u32)(j - i)};
-      i = j;
-    }
   }
-  // Returns the number of values for `key` and sets `out` to them.  Keys went in in
-  // ascending order, so every slot a probe passes before reaching its key holds a
-  // smaller key: the first slot holding a key >= `key` decides.
-  inline int find(u64 key, const u32*& out) const {
+  void add(u64 key, u32 at, u32 n) {
+    u32 h = (u32)(key >> shift_);
+    while (slots_[h].n) h = (h + 1) & mask_;
+    slots_[h] = Slot{key, at, n};
+  }
+  // How many there are for `key`, and where they start.
+  inline int find(u64 key, u32& at) const {
     for (u32 h = (u32)(key >> shift_);; h = (h + 1) & mask_) {
       const Slot& sl = slots_[h];
-      if (sl.key >= key) {
-        if (sl.key != key || !sl.n) return 0;
-        out = vals_.data() + sl.off;
-        return (int)sl.n;
-      }
+      if (sl.key < key) continue;
+      at = sl.at;
+      return sl.key == key ? (int)sl.n : 0;
     }
   }
   bool empty() const { return slots_.empty(); }
-  size_t bytes() const { return slots_.size() * sizeof(Slot) + vals_.size() * 4; }
 
  private:
   struct Slot {
     u64 key = ~0ull;
-    u32 off = 0, n = 0;
+    u32 at = 0, n = 0;
   };
   std::vector<Slot> slots_;
-  std::vector<u32> vals_;
   int shift_ = 64;
   u32 mask_ = 0;
 };
@@ -570,53 +553,17 @@ class Lexicon {
 
   bool loaded() const { return !nodes.empty(); }
 
-  // Anagram index used to rule out impossible bingos quickly (move-gen pruning):
-  //   bingo7 : sorted letters of every 7-letter word
-  //   bingo8 : for every 8-letter word and every letter X in it, sorted(word - X) -> bit X
-  std::unordered_set<u64> bingo7;
-  std::unordered_map<u64, u32> bingo8;
   // Multiset filters: words (spell0) and words with one letter removed (spell1,
   // i.e. "plus one blank spells a word").  lkey[L] is letter L's random key.
   u64 lkey[NLET] = {0};
   WordFilter spell0, spell1;
-  // Word maps for anagram-based move generation (words of 2..15 letters).
+  // Word maps for anagram-based move generation (words of 2..15 letters).  Words of the same
+  // letters lie side by side in wl_letters.  amap0: key -> the first of them there.  amap1, for
+  // letters that spell a word together with a blank: key -> entries of wl_blank, each
+  // a word's place in wl_letters | the blank's letter << 24.
   AnagramMap amap0, amap1;
-  std::vector<u8> wl_letters;  // all words' letters, concatenated
-  std::vector<u32> wl_off;     // word id -> offset into wl_letters (size = words + 1)
-  static u64 sorted_key(const int* cnt /* 27 counts, letters 1..26 only */) {
-    u64 k = 0;
-    for (int L = 1; L < 27; ++L)
-      for (int i = 0; i < cnt[L]; ++i) k = (k << 5) | (u64)L;
-    return k;
-  }
-  // For a 7-tile rack (blanks allowed): can it form a 7-letter word, and which
-  // board letters X would let it form an 8-letter word?
-  void bingo_info(const int* rack_cnt, bool& b7, u32& b8) const {
-    b7 = false;
-    b8 = 0;
-    int cnt[27];
-    for (int i = 0; i < 27; ++i) cnt[i] = rack_cnt[i];
-    const int blanks = cnt[0];
-    cnt[0] = 0;
-    auto probe = [&]() {
-      const u64 k = sorted_key(cnt);
-      if (!b7 && bingo7.count(k)) b7 = true;
-      auto it = bingo8.find(k);
-      if (it != bingo8.end()) b8 |= it->second;
-    };
-    if (blanks == 0) {
-      probe();
-    } else if (blanks == 1) {
-      for (int X = 1; X < 27; ++X) {
-        ++cnt[X];
-        probe();
-        --cnt[X];
-      }
-    } else {
-      b7 = true;  // two or more blanks: assume anything is possible
-      b8 = ALL_LETTERS;
-    }
-  }
+  std::vector<u8> wl_letters;
+  std::vector<u32> wl_blank;
 
   // Index of the arc labelled L in the list starting at `list`, or 0.
   inline u32 find(u32 list, int L) const {
@@ -729,7 +676,7 @@ class Lexicon {
       if (w.size() <= (size_t)N) words.push_back(w);  // KWGs may hold longer, unplayable words
     });
     nwords = words.size();
-    build_bingo_index(words);
+    build_word_maps(words);
     name = base_name(path);
     return true;
   }
@@ -764,68 +711,57 @@ class Lexicon {
     return base;
   }
 
-  void build_bingo_index(const std::vector<std::string>& words) {
-    {
-      Rng r(0x5EED5EED1234ULL);
-      for (int L = 0; L < NLET; ++L) lkey[L] = L ? r.next() : 0;
-      std::vector<u64> k0, k1;
-      k0.reserve(words.size());
-      k1.reserve(words.size() * 7);
-      for (const auto& w : words) {
-        if (w.size() > (size_t)N) continue;
-        u64 k = 0;
-        u32 seen = 0;
-        for (char ch : w) k += lkey[(u8)ch];
-        k0.push_back(k);
-        for (char ch : w) {
-          if ((seen >> (u8)ch) & 1u) continue;
-          seen |= 1u << (u8)ch;
-          k1.push_back(k - lkey[(u8)ch]);
-        }
-      }
-      spell0.build(k0);
-      spell1.build(k1);
-      std::vector<std::pair<u64, u32>> kv0, kv1;
-      wl_letters.clear();
-      wl_off.assign(1, 0);
-      kv0.reserve(words.size());
-      kv1.reserve(words.size() * 7);
-      for (const auto& w : words) {
-        if (w.size() > (size_t)N || w.size() < 2) continue;
-        const u32 id = (u32)wl_off.size() - 1;
-        u64 k = 0;
-        for (char ch : w) {
-          k += lkey[(u8)ch];
-          wl_letters.push_back((u8)ch);
-        }
-        wl_off.push_back((u32)wl_letters.size());
-        kv0.push_back({k, id});
-        u32 seen = 0;
-        for (char ch : w) {
-          if ((seen >> (u8)ch) & 1u) continue;
-          seen |= 1u << (u8)ch;
-          kv1.push_back({k - lkey[(u8)ch], id | ((u32)(u8)ch << 24)});
-        }
-      }
-      amap0.build(kv0);
-      amap1.build(kv1);
+  void build_word_maps(const std::vector<std::string>& words) {
+    Rng r(0x5EED5EED1234ULL);
+    for (int L = 0; L < NLET; ++L) lkey[L] = L ? r.next() : 0;
+    std::vector<std::pair<u64, u32>> by_key;  // (key, word)
+    std::vector<u64> k0;
+    by_key.reserve(words.size());
+    k0.reserve(words.size());
+    for (size_t i = 0; i < words.size(); ++i) {
+      if (words[i].size() > (size_t)N || words[i].size() < 2) continue;
+      u64 k = 0;
+      for (char ch : words[i]) k += lkey[(u8)ch];
+      by_key.push_back({k, (u32)i});
+      k0.push_back(k);
     }
-    bingo7.clear();
-    bingo8.clear();
-    for (const auto& w : words) {
-      if (w.size() != 7 && w.size() != 8) continue;
-      int cnt[27] = {0};
-      for (char ch : w) cnt[(u8)ch]++;
-      if (w.size() == 7) {
-        bingo7.insert(sorted_key(cnt));
-      } else {
-        for (int X = 1; X < 27; ++X) {
-          if (!cnt[X]) continue;
-          --cnt[X];
-          bingo8[sorted_key(cnt)] |= 1u << X;
-          ++cnt[X];
+    radix_sort(by_key);
+    spell0.build(k0);  // and the different keys, sorted
+    amap0.clear(k0.size());
+    wl_letters.clear();
+    std::vector<std::pair<u64, u32>> blank;  // (key without one letter, the word's place | the letter << 24)
+    std::vector<u64> k1;
+    blank.reserve(words.size() * 7);
+    k1.reserve(words.size() * 7);
+    for (size_t i = 0; i < by_key.size();) {
+      size_t j = i;
+      const u32 at = (u32)wl_letters.size();
+      for (; j < by_key.size() && by_key[j].first == by_key[i].first; ++j) {
+        const std::string& w = words[by_key[j].second];
+        const u32 here = (u32)wl_letters.size();
+        u32 seen = 0;
+        for (char ch : w) {
+          wl_letters.push_back((u8)ch);
+          if ((seen >> (u8)ch) & 1u) continue;
+          seen |= 1u << (u8)ch;
+          blank.push_back({by_key[i].first - lkey[(u8)ch], here | ((u32)(u8)ch << 24)});
+          if (j == i) k1.push_back(by_key[i].first - lkey[(u8)ch]);
         }
       }
+      amap0.add(by_key[i].first, at, (u32)(j - i));
+      i = j;
+    }
+    radix_sort(blank);
+    spell1.build(k1);
+    amap1.clear(k1.size());
+    wl_blank.clear();
+    wl_blank.reserve(blank.size());
+    for (size_t i = 0; i < blank.size();) {
+      size_t j = i;
+      const u32 at = (u32)wl_blank.size();
+      for (; j < blank.size() && blank[j].first == blank[i].first; ++j) wl_blank.push_back(blank[j].second);
+      amap1.add(blank[i].first, at, (u32)(j - i));
+      i = j;
     }
   }
 
@@ -1000,7 +936,7 @@ inline bool Lexicon::build(std::vector<std::string>& words, std::string& err) {
     err = "lexicon too large for the 22-bit node format";
     return false;
   }
-  build_bingo_index(words);
+  build_word_maps(words);
   return true;
 }
 
@@ -1070,14 +1006,29 @@ struct Move {
 //               perpendicular direction.
 //  xsc[d][s]  : face value of the perpendicular tiles touching s, or -1 when a tile placed
 //               at s forms no perpendicular word.
+//  look[d][k] : a number for all that a play along row k (d = 0) or column k (d = 1) depends on, the
+//               line's tiles, xchk[d] and xsc[d]: a 64-bit sum over its squares, so two lines with
+//               the same number are the same line.  It is what the best-play search knows a line by.
 
 struct Board {
   u8 sq[NSQ];
   u32 xchk[2][NSQ];
   i16 xsc[2][NSQ];
+  u64 look[2][N];
   int count = 0;
 
   Board() { clear(); }
+  // Square s's share of look[d]: different for every direction, square, tile, set of letters and score.
+  u64 share(int d, int s) const {
+    return mix64((u64)xchk[d][s] | (u64)sq[s] << 27 | (u64)(u16)(xsc[d][s] + 1) << 35 | (u64)s << 51 | (u64)d << 59);
+  }
+  void look_again() {  // all of look, from the squares
+    std::memset(look, 0, sizeof look);
+    for (int s = 0; s < NSQ; ++s) {
+      look[0][s / N] += share(0, s);
+      look[1][s % N] += share(1, s);
+    }
+  }
   void clear() {
     std::memset(sq, 0, sizeof sq);
     for (int d = 0; d < 2; ++d)
@@ -1086,6 +1037,16 @@ struct Board {
         xsc[d][s] = -1;
       }
     count = 0;
+    struct Looks {
+      u64 of[2][N];
+    };
+    static const Looks empty = [this] {
+      look_again();
+      Looks l;
+      std::memcpy(l.of, look, sizeof look);
+      return l;
+    }();
+    std::memcpy(look, empty.of, sizeof look);
   }
   bool empty() const { return count == 0; }
   u8 at(int r, int c) const { return sq[r * N + c]; }
@@ -1095,10 +1056,18 @@ struct Board {
     return (r > 0 && sq[s - N]) || (r < N - 1 && sq[s + N]) || (c > 0 && sq[s - 1]) || (c < N - 1 && sq[s + 1]);
   }
 
+  // Sets what a play in direction d finds on square s.
+  void set_xchk(int d, int s, u32 letters, int score) {
+    if (xchk[d][s] == letters && xsc[d][s] == score) return;
+    u64& line = look[d][d == 0 ? s / N : s % N];
+    line -= share(d, s);
+    xchk[d][s] = letters;
+    xsc[d][s] = (i16)score;
+    line += share(d, s);
+  }
   void compute_xchk(const Lexicon& lex, int s, int d) {
     if (sq[s]) {
-      xchk[d][s] = 0;
-      xsc[d][s] = -1;
+      set_xchk(d, s, 0, -1);
       return;
     }
     const int r = s / N, c = s % N;
@@ -1120,8 +1089,7 @@ struct Board {
     const bool has_prefix = (pr != r || pc != c);
     const bool has_suffix = (er != r + dr || ec != c + dc);
     if (!has_prefix && !has_suffix) {
-      xchk[d][s] = ALL_LETTERS;
-      xsc[d][s] = -1;
+      set_xchk(d, s, ALL_LETTERS, -1);
       return;
     }
     int score = 0;
@@ -1160,17 +1128,17 @@ struct Board {
         if (Lexicon::is_end(v)) break;
       }
     }
-    xchk[d][s] = mask & ALL_LETTERS;
-    xsc[d][s] = (i16)score;
+    set_xchk(d, s, mask & ALL_LETTERS, score);
   }
 
-  void recompute_all(const Lexicon& lex) {
+  void recompute_all(const Lexicon& lex) {  // for a board whose tiles were set by hand
     count = 0;
     for (int s = 0; s < NSQ; ++s) {
       if (sq[s]) ++count;
       compute_xchk(lex, s, 0);
       compute_xchk(lex, s, 1);
     }
+    look_again();
   }
 
   // Places a PLACE move and incrementally refreshes the affected cross-checks.
@@ -1180,10 +1148,15 @@ struct Board {
     for (int i = 0; i < m.len; ++i)
       if (m.tiles[i]) {
         const int s = m.square(i);
+        u64 &row = look[0][s / N], &col = look[1][s % N];
+        row -= share(0, s);
+        col -= share(1, s);
         sq[s] = m.tiles[i];
         ++count;
         xchk[0][s] = xchk[1][s] = 0;
         xsc[0][s] = xsc[1][s] = -1;
+        row += share(0, s);
+        col += share(1, s);
       }
     // Squares just before / after the main word: their cross-word (along d) changed.
     const int first = m.square(0), last = m.square(m.len - 1);
@@ -1579,9 +1552,27 @@ namespace tf {
 //  1..6 tiles kept after a play.  Its value is how many points (on average, over the
 //  rest of the game) holding those tiles is worth compared with an average draw.
 //  Face values are a poor guide: ? is worth ~25 points, S ~8, while Q, V, UU, IIII...
-//  cost you points.  Values are stored for every feasible leave (~900k of them) in an
-//  open-addressing hash table.  Key = the leave's tiles sorted, 5 bits each (blank =
-//  27), so a leave of <= 6 tiles fits in 30 bits.
+//  cost you points.  Values are stored for every feasible leave (~900k of them) in one
+//  plain table.  A leave's key is its place there, among all multisets of up to 6 of the
+//  27 tiles, smaller ones first: with its tiles in order (blank, A..Z), tile L in place i
+//  (from 0) adds C(L + i, i + 1), and the leaves of n tiles start at first[n].
+
+struct LeaveKeys {
+  static constexpr int MAX = 6;  // tiles in a leave, at most
+  u32 place[NLET][MAX] = {};     // [L][i]: what tile L adds in place i
+  u32 first[MAX + 2] = {};       // [n]: the key of the first leave of n tiles; [MAX + 1]: how many keys there are
+  static constexpr u32 choose(int n, int k) {
+    u64 r = k <= n;
+    for (int i = 1; i <= k && k <= n; ++i) r = r * (u64)(n - k + i) / (u64)i;
+    return (u32)r;
+  }
+  constexpr LeaveKeys() {
+    for (int L = 0; L < NLET; ++L)
+      for (int i = 0; i < MAX; ++i) place[L][i] = choose(L + i, i + 1);
+    for (int n = 0; n <= MAX; ++n) first[n + 1] = first[n] + choose(NLET - 1 + n, n);
+  }
+};
+inline constexpr LeaveKeys LEAVE_KEYS{};
 
 class LeaveTable {
  public:
@@ -1591,26 +1582,22 @@ class LeaveTable {
   struct Empty {};
   explicit LeaveTable(Empty) { clear(); }
 
-  static u32 key_of(const int8_t* cnt) {
-    u32 key = 0;
-    int sh = 0;
-    for (int L = 1; L < NLET; ++L)
-      for (int k = 0; k < cnt[L]; ++k) {
-        key |= (u32)L << sh;
-        sh += 5;
-      }
-    for (int k = 0; k < cnt[BLANK]; ++k) {
-      key |= 27u << sh;
-      sh += 5;
-    }
-    return key;
+  static u32 key_of(const int8_t* cnt) {  // at most 6 tiles
+    u32 at = 0;
+    int n = 0;
+    for (int L = 0; L < NLET; ++L)
+      for (int k = 0; k < cnt[L]; ++k) at += LEAVE_KEYS.place[L][n++];
+    return LEAVE_KEYS.first[n] + at;
   }
   static void counts_of(u32 key, int8_t* cnt) {
     std::memset(cnt, 0, NLET);
-    while (key) {
-      const int code = key & 31;
-      cnt[code == 27 ? BLANK : code]++;
-      key >>= 5;
+    int n = 0;
+    while (n < LEAVE_KEYS.MAX && key >= LEAVE_KEYS.first[n + 1]) ++n;
+    u32 at = key - LEAVE_KEYS.first[n];
+    for (int i = n - 1, L = NLET - 1; i >= 0; --i) {  // the last tile first: the highest that fits
+      while (LEAVE_KEYS.place[L][i] > at) --L;
+      at -= LEAVE_KEYS.place[L][i];
+      cnt[L]++;
     }
   }
   static std::string key_str(u32 key) {
@@ -1623,47 +1610,26 @@ class LeaveTable {
     return s;
   }
 
-  float get(u32 key) const {
-    if (!key) return 0.f;
-    size_t i = slot(key);
-    while (true) {
-      const u32 k = keys_[i];
-      if (k == key) return vals_[i];
-      if (!k) return 0.f;
-      i = (i + 1) & mask_;
-    }
-  }
-  bool has(u32 key) const {
-    if (!key) return false;
-    size_t i = slot(key);
-    while (true) {
-      const u32 k = keys_[i];
-      if (k == key) return true;
-      if (!k) return false;
-      i = (i + 1) & mask_;
-    }
-  }
+  float get(u32 key) const { return vals_[key]; }
+  bool has(u32 key) const { return key && have_[key]; }
   float value(const Rack& r) const {
-    if (r.n <= 0 || r.n > 6) return 0.f;
+    if (r.n <= 0 || r.n > LEAVE_KEYS.MAX) return 0.f;
     return get(key_of(r.c));
   }
+  // The whole table, by key (what the best-play search reads).
+  const float* data() const { return vals_.data(); }
   void set(u32 key, float v) {
     if (!key) return;
-    if ((count_ + 1) * 2 > keys_.size()) grow();
-    size_t i = slot(key);
-    while (keys_[i] && keys_[i] != key) i = (i + 1) & mask_;
-    if (!keys_[i]) {
-      keys_[i] = key;
-      ++count_;
-    }
-    vals_[i] = v;
+    count_ += !have_[key];
+    have_[key] = true;
+    vals_[key] = v;
   }
   size_t size() const { return count_; }
 
   template <class F>
   void for_each(F f) const {
-    for (size_t i = 0; i < keys_.size(); ++i)
-      if (keys_[i]) f(keys_[i], vals_[i]);
+    for (u32 key = 1; key < LEAVE_KEYS.first[LEAVE_KEYS.MAX + 1]; ++key)
+      if (have_[key]) f(key, vals_[key]);
   }
 
   // Calls f(counts, size) for every feasible leave of 1..maxsize tiles.
@@ -1676,7 +1642,7 @@ class LeaveTable {
   template <class F>
   static void enumerate_keyed(F f) {
     int8_t cnt[NLET] = {0};
-    keyed_from(cnt, 0, 0, 0u, 0, f);
+    keyed_from(cnt, 0, 0, 0u, f);
   }
   // The number of feasible leaves of 1..6 tiles (914,624 with the standard tiles).
   static size_t feasible_count() {
@@ -1874,33 +1840,26 @@ class LeaveTable {
   }
 
  private:
-  std::vector<u32> keys_;
-  std::vector<float> vals_;
-  u32 mask_ = 0;
+  std::vector<float> vals_;  // by key; 0 for the empty leave and for those without a value
+  std::vector<bool> have_;
   size_t count_ = 0;
 
   void clear() {
-    keys_.assign(1u << 21, 0u);
-    vals_.assign(1u << 21, 0.f);
-    mask_ = (u32)keys_.size() - 1;
+    vals_.assign(LEAVE_KEYS.first[LEAVE_KEYS.MAX + 1], 0.f);
+    have_.assign(vals_.size(), false);
     count_ = 0;
   }
   template <class F>
-  static void keyed_from(int8_t* cnt, int L, int size, u32 key, int sh, F& f) {
+  static void keyed_from(int8_t* cnt, int L, int size, u32 at, F& f) {
     if (L == NLET) {
-      if (size > 0) {
-        for (int k = 0; k < cnt[BLANK]; ++k, sh += 5) key |= 27u << sh;  // blanks go last
-        f((const int8_t*)cnt, key);
-      }
+      if (size > 0) f((const int8_t*)cnt, LEAVE_KEYS.first[size] + at);
       return;
     }
-    for (int k = 0; k <= TILE_COUNT[L] && size + k <= 6; ++k) {
+    for (int k = 0; k <= TILE_COUNT[L]; ++k) {
       cnt[L] = (int8_t)k;
-      keyed_from(cnt, L + 1, size + k, key, sh, f);
-      if (L != BLANK) {
-        key |= (u32)L << sh;
-        sh += 5;
-      }
+      keyed_from(cnt, L + 1, size + k, at, f);
+      if (size + k == LEAVE_KEYS.MAX) break;
+      at += LEAVE_KEYS.place[L][size + k];
     }
     cnt[L] = 0;
   }
@@ -1915,17 +1874,6 @@ class LeaveTable {
       enumerate_from(cnt, L + 1, size + k, maxsize, f);
     }
     cnt[L] = 0;
-  }
-  size_t slot(u32 key) const { return (size_t)((key * 2654435761u) ^ (key >> 15)) & mask_; }
-  void grow() {
-    std::vector<u32> ok = std::move(keys_);
-    std::vector<float> ov = std::move(vals_);
-    keys_.assign(ok.size() * 2, 0u);
-    vals_.assign(ok.size() * 2, 0.f);
-    mask_ = (u32)keys_.size() - 1;
-    count_ = 0;
-    for (size_t i = 0; i < ok.size(); ++i)
-      if (ok[i]) set(ok[i], ov[i]);
   }
 };
 
