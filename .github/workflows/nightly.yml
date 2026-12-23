@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes: { description: "minutes of work in each job (at most 45)", default: "40" }
+      systems: { description: "where to play", default: '["ubuntu-latest", "windows-latest", "macos-15"]' }
 permissions:
   contents: read
 concurrency:
@@ -43,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: ${{ fromJSON(inputs.systems || '["ubuntu-latest", "windows-latest", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
