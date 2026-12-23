@@ -126,6 +126,15 @@ static bool book_move(const OpeningBook *book, const Game *game, Move *m) {
   return rec && opening_book_move_decode(opening_book_record_get_move(rec, 0), rack, m);
 }
 
+// Writes the length of a run of empty squares, 0 to BOARD_DIM (nothing for 0), and returns how
+// many digits it took: at most two.
+static int put_run(char *s, int run) {
+  int n = 0;
+  if (run >= 10) s[n++] = (char)('0' + run / 10);
+  if (run > 0) s[n++] = (char)('0' + run % 10);
+  return n;
+}
+
 // The opponent's last play, from the history's last event: the move, and in `before` the
 // position it was made in, which is the CGP's board without its tiles.  Player 0 is the
 // mover of the CGP in both.  False where the game has no play yet.
@@ -177,11 +186,11 @@ static bool last_play(const char *history, const char *cgp, Game *before, Move *
         run++;
         continue;
       }
-      if (run) n += snprintf(out + n, sizeof out - n, "%d", run);
+      n += put_run(out + n, run);
       run = 0;
       out[n++] = board[r][c];
     }
-    if (run) n += snprintf(out + n, sizeof out - n, "%d", run);
+    n += put_run(out + n, run);
     out[n++] = r + 1 < BOARD_DIM ? '/' : ' ';
   }
   snprintf(out + n, sizeof out - n, "%s/%s %d/%d 0", racks, rack, mine, theirs - score);
