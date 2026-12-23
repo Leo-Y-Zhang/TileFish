@@ -6,17 +6,17 @@
 # fetched, pinned.  Results: race/results.tsv, one line a measurement, and the table that tools/race/table.py makes of them.
 set -euo pipefail
 MODE=${1:-all}
-ROUNDS=3; ROLLOUTS=1000; LIMITS="100 1000"; TRUTH=20000; SHARE=1
-if [ "$MODE" = quick ]; then ROUNDS=1; ROLLOUTS=200; TRUTH=2000; SHARE=8; fi # to see that everything runs
+ROUNDS=3; ROLLOUTS=1000; LIMITS="100 1000"; TRUTH=20000; GAMES=300
+if [ "$MODE" = quick ]; then ROUNDS=1; ROLLOUTS=200; TRUTH=2000; GAMES=40; fi # to see that everything runs
 MAGPIE_AT=a855897a74b7 MACONDO_AT=47c8c952c477
-ENDGAMES_AT=${ENDGAMES_AT:-7ed66e51cf80} # the commit with the study's endgames and the new endgame solver
+SOLVER_AT=${SOLVER_AT:-7ed66e51cf80} # the commit with the new endgame solver
 HERE=$PWD; R=$HERE/race; M=${MAGPIE_DIR:-$HOME/MAGPIE}; Z=${MACONDO_DIR:-$HOME/macondo}; ZD=$HOME/macondo-data
 mkdir -p "$R/eg" "$R/check" "$R/same"
 
 echo "== build"
 sh tools/research-lexicon.sh CSW24
 git checkout -q -- CSW24.klv2 # Tilefish's own leave values again, not MAGPIE's
-git show "$ENDGAMES_AT:tilefish.cpp" > "$R/tilefish-endgame.cpp"
+git show "$SOLVER_AT:tilefish.cpp" > "$R/tilefish-endgame.cpp"
 F="-O3 -march=native -std=c++17 -pthread" # as in build.sh
 g++ $F tools/race/race_tilefish.cpp -o "$R/tilefish" &
 g++ $F -DENGINE="\"$R/tilefish-endgame.cpp\"" tools/race/race_tilefish.cpp -o "$R/tilefish-endgame" &
@@ -41,10 +41,7 @@ if [ ! -f "$ZD-same/lexica/CSW24.CSW24.zrit" ]; then
 fi
 
 echo "== positions"
-if [ -f tools/lab/eg_positions.tsv.gz ]; then cat tools/lab/eg_positions.tsv.gz; else git show "$ENDGAMES_AT:tools/lab/eg_positions.tsv.gz"; fi |
-  gzip -dc > "$R/eg_positions.tsv"
-"$R/tilefish" positions CSW24.kwg "$R/eg_positions.tsv" "$R"
-if [ $SHARE -gt 1 ]; then awk "NR % $SHARE == 1" "$R/endgame.cgp" > "$R/e" && mv "$R/e" "$R/endgame.cgp"; fi
+"$R/tilefish" positions CSW24.kwg "$R" $GAMES
 for f in static-played static-shuffled sim; do sed 's/$/ -lex CSW24/' "$R/$f.cgp" > "$R/$f.macondo"; done
 CPU="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs), $(nproc) threads on $(lscpu | sed -n 's/^Core(s) per socket: *//p') cores"
 echo "machine: $CPU"

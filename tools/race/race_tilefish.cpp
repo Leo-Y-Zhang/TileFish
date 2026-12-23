@@ -1,5 +1,5 @@
 // Speed race: Tilefish's part (tools/race/run.sh builds and runs it).
-//   positions LEXICON ENDGAMES.tsv DIR        the positions of every task, as CGPs for all three engines
+//   positions LEXICON DIR GAMES               the positions of every task, as CGPs for all three engines
 //   static    LEXICON FILE ROUNDS             best static play
 //   sim       LEXICON FILE ROLLOUTS THREADS   simulation: 15 candidates, two plies, ROLLOUTS of each candidate
 //   moves     LEXICON FILE N                  not timed: tiles in the bag, the N best static values of each position
@@ -37,8 +37,9 @@ static void write(const std::string& file, const std::vector<std::string>& lines
 }
 
 // Midgame positions of 60 games of static self-play (7 to 80 tiles in the bag), in the order of
-// play and shuffled; 20 positions for the simulations, one a game; every eighth endgame.
-static void positions(App& app, const char* endgames, const std::string& dir) {
+// play and shuffled; 20 positions for the simulations, one a game; and the first position with an
+// empty bag of `games` other games.
+static void positions(App& app, const std::string& dir, int games) {
   MoveGen gen(&app.lex, &app.leaves);
   gen.set_shadow(false);  // the plain generator, so that every version makes the same games
   std::vector<std::string> mid, sims, ends;
@@ -59,13 +60,15 @@ static void positions(App& app, const char* endgames, const std::string& dir) {
   for (size_t i = mid.size(); i > 1; --i) std::swap(mid[i - 1], mid[r.below((u32)i)]);
   write(dir + "/static-shuffled.cgp", mid);
   write(dir + "/sim.cgp", sims);
-  std::ifstream in(endgames);
-  int n = 0;
-  for (std::string line; std::getline(in, line);) {
-    if (n++ % 8) continue;
-    Game g;
-    read(app, trim(line.substr(line.find('\t') + 1)), g);
-    ends.push_back(four_fields(to_cgp(g, "")));
+  for (int g = 0; g < games; ++g) {
+    Rng r2(20261223 + g);
+    Game G;
+    G.reset(r2);
+    while (!G.over && G.bag.n > 0) {
+      const Position P = Position::from_game(G);
+      G.apply(app.lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), r2);
+    }
+    if (!G.over) ends.push_back(four_fields(to_cgp(G, "")));
   }
   write(dir + "/endgame.cgp", ends);
   std::printf("positions: %zu static, %zu simulations, %zu endgames\n", mid.size(), sims.size(), ends.size());
@@ -79,7 +82,7 @@ int main(int argc, char** argv) {
   if (!app.load_lexicon(argv[2], true)) return 1;
   std::cout.rdbuf(cout_buf);
   if (task == "positions") {
-    positions(app, argv[3], argv[4]);
+    positions(app, argv[3], std::atoi(argv[4]));
     return 0;
   }
   std::vector<Position> pos;
