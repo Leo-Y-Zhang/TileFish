@@ -85,8 +85,8 @@ def test_command_line_mode_prints_nothing_before_siu():
 
 
 def test_other_piped_commands_still_work():
-    r = subprocess.run([ENGINE], input="cgp\nquit\n", capture_output=True, text=True, timeout=60)
-    assert "Tilefish 2.2" in r.stdout and EMPTY in r.stdout
+    r = subprocess.run([ENGINE], input="help\nquit\n", capture_output=True, text=True, timeout=60)
+    assert "Tilefish 2.2" in r.stdout and "Tilefish commands" in r.stdout
 
 
 def test_options(e):
@@ -131,7 +131,7 @@ def test_gen_is_an_ordered_list(e):
     assert all(x[2::2] == ["move", "score", "eq", "leave"] for x in got)
     assert [float(x[7]) for x in got[:5]] == sorted((float(x[7]) for x in got[:5]), reverse=True)
     assert got[0][9] == "-" and got[5][9] == "INRST" and got[6][9] == "AEINRST"
-    assert e.go("gen only 8D.TIN 8D.RETAINS")[-1] == "bestmove 8D.RETAINS"
+    assert e.go("gen only 8H.TIN 8D.RETAINS")[-1] == "bestmove 8D.RETAINS"
 
 
 def test_blank_exchange_and_pass(e):

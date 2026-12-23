@@ -10760,7 +10760,7 @@ class Siu {
       app_.threads = (int)n;
     } else if (name == "endgamehash" && number(value, 1, 999999999, &n)) {
       hash_bits_ = n >= 320 ? 23 : n >= 160 ? 22 : n >= 80 ? 21 : 20;
-      if (n < 40 || n > 320) say("info string EndgameHash is " + std::to_string(40 << (hash_bits_ - 20)) + " MB");
+      if (n != 40 << (hash_bits_ - 20)) say("info string EndgameHash is " + std::to_string(40 << (hash_bits_ - 20)) + " MB");
     } else if (name == "lexicon" && !value.empty()) {
       lexicon_ = value;
     } else if (name == "datapath") {
