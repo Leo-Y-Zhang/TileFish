@@ -101,6 +101,8 @@ class Output(unittest.TestCase):
         self.assertEqual(len(listed), min(5, len(sure)), text)
         losses = [sure[n] for n in listed]
         self.assertEqual(losses, sorted(sure.values(), reverse=True)[:5])
+        for n, played, better in re.findall(r"^ *(\d+)  player [12] with \S+ played (.*?) for \d+: .*\n((?:       .*\n)+)", text, re.M):
+            self.assertNotIn(f"       {played} ", better, f"move {n}")
         self.assertIn("go 30 include MOVE" if sure else "No move cost 2% or more", text)
 
 
