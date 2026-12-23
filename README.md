@@ -805,10 +805,19 @@ The last row is the whole job. The plan, in order of expected payoff:
    of working it out for every position (how: [docs/HANDOVER.md](docs/HANDOVER.md)). Where its
    time now goes: looking up words for the choices of tiles, about a third; bounding the
    spans of a line, a fifth; listing the spans of lines not seen before, a twelfth.
-4. **Endgame.** 2.0 generates each side's plays once and filters them, and plays out
-   greedily at the depth limit. Next: a lexicon pruned to the words the remaining tiles
-   can make (fast move generation in the endgame), better move ordering, and handling
-   stuck tiles.
+4. **Endgame.** Rewritten in December 2026: plays are listed once for a row or column and the tiles
+   left, and hopeless moves are ruled out by a play-out on the plays listed. On 2,290 endgames of
+   games between static players, one core, against the exact best move:
+
+   | Time | Points lost a turn, before | now | MAGPIE (22 December) | Winning chance lost a turn, before | now | MAGPIE |
+   |---|---|---|---|---|---|---|
+   | 0.1 s | 0.81 | 0.04 | 0.24 | 0.44% | 0.04% | 0.04% |
+   | 0.3 s | 0.23 | 0.02 | 0.10 | 0.22% | 0.04% | 0.04% |
+   | 1 s | 0.09 | 0.003 | 0.04 | 0.09% | 0.00% | 0.00% |
+
+   (`tools/lab/egrace.sh`; one of the 2,290 positions is 0.04% of winning chance. MAGPIE's moves were made
+   on another machine of the same kind.) Next: stuck tiles, and starting from a lexicon pruned to the words
+   the remaining tiles can make.
 5. **Train on the real lexicon.** For CSW24, MAGPIE's leave values are used as is. For
    other lexicons, `train` with at least 500,000 games. On ENABLE, learned leaves were
    worth +39 points a game over no leave knowledge.

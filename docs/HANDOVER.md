@@ -25,6 +25,15 @@ positions, and simulations on Collins 2024 end in the same sums. Timed in turn o
 The self-test checks each of these against the plain way. `set_shadow(false)` is the plain
 generator (`benchgen ... plain`).
 
+**23 December: the endgame solver rewritten.** `EndgameSolver` no longer generates moves at a position. `MoveGen::line_plays`
+lists the plays of a row or column for the tiles left to a side (`Choices`), under the line's number (`Board::look`), and a
+position's moves are thirty such lists; the words that a choice of tiles spells with those played through are remembered too
+(`Fills`). `estimate` judges a move by a play-out on the plays listed: near the horizon a move far below what the side has
+already is not searched (`MARGIN`, `ROOT_MARGIN`; such a result is not marked exact), and a reply that goes out at once is a
+proven bound. Search depths are 1, 2, 4, 6 and so on. Bench: `tools/lab/egrace.sh` (2,294 endgames, exact values kept
+in `tools/lab/eg_values.tsv.gz`), profile `tools/lab/egprofile.sh`. The daily endgame's rule has a new number
+(`DAILY_EG_VERSION`), since a budget in nodes now finds other things.
+
 **13 October, later: no risk (the owner left the decisions to the project).** Tilefish no
 longer fetches Collins or NWL from anywhere: a player loads their own copy (the start card's
 "Load my copy", kept on the device by `web/worker.js`, or `--lexicon` / `CSW24.txt` beside the
