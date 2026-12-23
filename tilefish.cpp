@@ -810,64 +810,70 @@ class Lexicon {
   // A file can hold anything, and the searches follow its arcs without looking.  True if no path of a loaded
   // graph runs in a circle or grows without end, and the GADDAG holds the words of the DAWG and no others: a
   // damaged file then gives an error, never a play that is not a word.
+  //
+  // For the comparison a letter is a 2x2 matrix of arbitrary numbers modulo a prime and a word the product of
+  // its letters' matrices, between two vectors.  The sum over all words needs one visit to each list, also in
+  // the GADDAG, where a word is spelt from each of its letters back to its first and then on from there.  Two
+  // different sets of words have the same sum once in two thousand million.
   bool graphs_agree() const {
-    constexpr u32 MOST = 1u << 23;  // paths in either graph; the largest English lists have about a million in the DAWG
+    constexpr u64 P = 2147483647;
+    constexpr u32 MOST = 1u << 24;  // letters of all words, as in build_word_maps
     constexpr int LONGEST = 40;
-    struct Below { u32 paths = 0, entries = 0; int depth = 0; };  // what a list leads to; depth -1 while it is worked out
-    std::vector<Below> below(nodes.size());
-    const auto count = [&](auto&& self, u32 list, int level) -> bool {
-      if (below[list].depth > 0) return true;
-      if (below[list].depth < 0 || level > LONGEST) return false;
-      below[list].depth = -1;
-      Below t;
+    u64 mat[27][4], u[2], v[2], x = 1;
+    const auto any = [&] { return x = x * 48271 % P; };
+    for (auto& of_letter : mat)
+      for (u64& m : of_letter) m = any();
+    for (int i = 0; i < 2; ++i) u[i] = any(), v[i] = any();
+
+    // What the strings of a list add up to.  Forwards: their products with v, and those times their lengths.
+    // Backwards, before the separator: u and the letters up to here on the left, those after it and v on the right.
+    struct Sums { u32 sum[4] = {0, 0, 0, 0}, words = 0, letters = 0; int depth = 0; };
+    std::vector<Sums> sums(2);
+    sums.reserve(2 + (size_t)std::count_if(nodes.begin(), nodes.end(), [](u32 n) { return is_end(n); }));
+    std::vector<u32> at[2] = {std::vector<u32>(nodes.size()), std::vector<u32>(nodes.size())};  // 0: not seen, 1: being worked out
+    const auto visit = [&](auto&& self, u32 list, bool back, int level) -> bool {
+      if (at[back][list] > 1) return true;
+      if (at[back][list] == 1 || level > LONGEST) return false;
+      at[back][list] = 1;
+      Sums t;
+      u64 sum[4] = {0, 0, 0, 0};
       for (u32 i = list;; ++i) {
-        const u32 next = child(nodes[i]);
-        if (next && !self(self, next, level + 1)) return false;
-        if (!next && !accepts(nodes[i])) return false;  // leads to no word
-        t.paths = std::min(MOST * 8, t.paths + 1 + below[next].paths);
-        t.entries = std::min(MOST * 8, t.entries + (accepts(nodes[i]) ? 1 : 0) + below[next].entries);
-        t.depth = std::max(t.depth, 1 + below[next].depth);
+        const u32 to = child(nodes[i]);
+        const u64 ends = accepts(nodes[i]) ? 1 : 0;
+        const bool sep = label(nodes[i]) == SEP;
+        if ((!to && !ends) || (sep && (!back || ends)) || (level == 0 && (sep || ends))) return false;
+        if (to && !self(self, to, back && !sep, level + 1)) return false;
+        const Sums below = to ? sums[at[back && !sep][to]] : Sums();
+        const u32* s = below.sum;
+        const u64* m = mat[label(nodes[i])];
+        if (sep) {
+          for (int k = 0; k < 4; ++k) sum[k] += u[k / 2] * s[k % 2] % P;
+        } else if (back) {
+          for (int k = 0; k < 2; ++k) {
+            const u64 a = (s[k] + ends * (u[0] * v[k] % P)) % P, b = (s[2 + k] + ends * (u[1] * v[k] % P)) % P;
+            sum[k] += (a * m[0] + b * m[2]) % P;
+            sum[2 + k] += (a * m[1] + b * m[3]) % P;
+          }
+        } else {
+          const u64 a = (s[0] + ends * v[0]) % P, b = (s[1] + ends * v[1]) % P, c = (s[2] + a) % P, d = (s[3] + b) % P;
+          sum[0] += (m[0] * a + m[1] * b) % P;
+          sum[1] += (m[2] * a + m[3] * b) % P;
+          sum[2] += (m[0] * c + m[1] * d) % P;
+          sum[3] += (m[2] * c + m[3] * d) % P;
+        }
+        t.words = std::min(MOST, t.words + below.words + (u32)ends);
+        t.letters = std::min(MOST, t.letters + below.letters + below.words + (u32)ends);
+        t.depth = std::max(t.depth, 1 + below.depth);
         if (is_end(nodes[i])) break;
       }
-      below[list] = t;
+      for (int k = 0; k < 4; ++k) t.sum[k] = (u32)(sum[k] % P);
+      at[back][list] = (u32)sums.size();
+      sums.push_back(t);
       return t.depth <= LONGEST;
     };
-    if (!count(count, dawg_root, 0) || !count(count, gaddag_root, 0) || below[dawg_root].paths > MOST) return false;
-
-    // Two lists that lead to the same strings.  The two graphs usually share them, so most are one and the same.
-    std::unordered_set<u64> equal;
-    const auto same = [&](auto&& self, u32 a, u32 b) -> bool {
-      if (a == b) return true;
-      if (!a || !b || below[a].entries != below[b].entries) return false;
-      if (!equal.insert((u64)a << 32 | b).second) return true;
-      for (;; ++a, ++b) {
-        if ((nodes[a] ^ nodes[b]) & ~CHILD_MASK || !self(self, child(nodes[a]), child(nodes[b]))) return false;
-        if (is_end(nodes[a])) return true;
-      }
-    };
-    // Each start of a word, backwards, must lead to what can follow it: `path` holds its letters.
-    u64 splits = 0;  // the strings a GADDAG of these words has
-    u8 path[LONGEST + 1];
-    const auto follow = [&](auto&& self, u32 list, int n) -> bool {
-      for (u32 i = list;; ++i) {
-        const u32 v = nodes[i];
-        path[n] = (u8)label(v);
-        if (!path[n] || (n == 0 && accepts(v))) return false;
-        u32 arc = 0;
-        for (int k = n; k >= 0; --k) {
-          arc = find(k == n ? gaddag_root : child(nodes[arc]), path[k]);
-          if (!arc) return false;
-        }
-        if (accepts(nodes[arc]) != accepts(v)) return false;
-        if (accepts(v)) splits += (u64)n + 1;
-        if (child(v)) {
-          const u32 sep = find(child(nodes[arc]), SEP);
-          if (!sep || accepts(nodes[sep]) || !same(same, child(v), child(nodes[sep])) || !self(self, child(v), n + 1)) return false;
-        }
-        if (is_end(v)) return true;
-      }
-    };
-    return follow(follow, dawg_root, 0) && splits == below[gaddag_root].entries;
+    if (!visit(visit, dawg_root, false, 0) || !visit(visit, gaddag_root, true, 0)) return false;
+    const Sums &d = sums[at[0][dawg_root]], &g = sums[at[1][gaddag_root]];
+    return d.letters < MOST && g.words == d.letters && (u[0] * d.sum[2] + u[1] * d.sum[3]) % P == ((u64)g.sum[0] + g.sum[3]) % P;
   }
 
   u32 find_fits(const u8* w, int np, int ns) const {
