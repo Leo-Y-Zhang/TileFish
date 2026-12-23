@@ -10964,6 +10964,10 @@ class Siu {
         if (!use) ignored.push_back(k);
       } else if (k == "firstwin") {
         ignored.push_back(k);
+      } else if (k == "id" && s.mode == "endgame") {  // Macondo's: search deeper by and by, as every endgame here does
+      } else if (k == "leafbag" || k == "bestcap" || k == "cycle" || k == "budget") {  // Macondo's, each with its value
+        if (i++ >= t.size()) return error("bad-go", k);
+        ignored.push_back(k);
       } else if (k == "useinference") {
         if (sim) c.inference = true;
         else ignored.push_back(k);
@@ -10972,7 +10976,7 @@ class Siu {
         if (k == "seed" && (sim || play)) c.sim.seed = mix64(std::strtoull(t[i].c_str(), nullptr, 10)) | 1;
         else if (s.mode != "infer") ignored.push_back(k);  // a reading of the last move has no chance in it
         ++i;
-      } else if (k == "depth" || k == "iterations" || k == "candidates" || k == "top" || k == "movetime" || k == "threads") {
+      } else if (k == "depth" || k == "iterations" || k == "cap" || k == "candidates" || k == "top" || k == "movetime" || k == "threads") {
         long n = 0;
         if (i >= t.size() || !number(t[i], 1, 999999999, &n)) return error("bad-go", k);
         ++i;
@@ -10981,7 +10985,7 @@ class Siu {
         else if (k == "top" && !play && s.mode != "endgame") s.top = (int)n;
         else if (k == "depth" && sim) c.sim.plies = (int)std::min(40L, n);
         else if (k == "candidates" && sim) c.sim.max_candidates = (int)std::min(1000L, n);
-        else if (k == "iterations" && sim) c.sim.max_iterations = (int)(iterations = std::min(1000000L, n));
+        else if ((k == "iterations" || k == "cap") && sim) c.sim.max_iterations = (int)(iterations = std::min(1000000L, n));
         else ignored.push_back(k);
       } else {
         return error("bad-go", k);

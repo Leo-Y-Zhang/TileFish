@@ -200,6 +200,16 @@ def test_seed_repeats_a_search(e):
     assert one == two and len(one) > 5
 
 
+def test_parameters_of_macondos_own(e):
+    """What its shell's sim and endgame commands send."""
+    e.ask("position cgp " + OPENING)
+    said = e.go("sim seed 5 top 2 depth 2 stopcondition 99 leafbag 2 cap 300 bestcap 0 cycle 1 only 8D.RETAINS 8D.NASTIER")
+    assert [x for x in said if "ignored" in x] == ["info string ignored " + k for k in ("stopcondition", "leafbag", "bestcap", "cycle")]
+    assert len([x for x in said if x.startswith("info sim move")]) == 2 and any("status iterations iters 300 " in x for x in said)
+    e.ask("position cgp " + ENDGAME)
+    assert "info string ignored depth" in e.go("endgame depth 4 id movetime 1000")
+
+
 def test_endgame(e):
     e.ask("position cgp " + ENDGAME)
     for mode in ("endgame movetime 5000", "auto movetime 5000"):

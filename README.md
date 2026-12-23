@@ -171,6 +171,7 @@ Building from source (below) gives one tuned to your processor, which is somewha
 | `experiments/` | Every engine change screened against the frozen 2.1: hypothesis, setup, result, decision and raw logs, failures included. |
 | `tools/make_oxendict.py` | Rebuilds `OXENDICT.txt` from a pinned version of the English Speller Database. |
 | `tools/make_cel.py` | Rebuilds `CEL.txt` from a pinned version of the Common English Lexicon. |
+| `docs/SIU.md` | Tilefish as the engine of Macondo and of other programs that speak SIU. |
 | `docs/DISTRIBUTING.md` | What may be shared freely, what needs permission, and how to obtain it. |
 | `tools/referee.py` | Neutral referee for engine-vs-engine matches (its own rules code, paired games, parallel play). |
 | `tools/analyze.py` | Statistics for the referee's raw logs: wins, draws, losses, Elo and spread with intervals over deal pairs, and match lengths. |
