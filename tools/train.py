@@ -26,6 +26,14 @@ says two plies later on the mean of K deals: a label with far less luck in it.  
 moves apart best, and a few of them are lost in a loss made for final spreads: --ahead-points W
 gives their squared error (in hundreds of points) a weight of its own.
 
+Shards of `selfplay ... candidates M deals K` hold several moves of each position, judged on the same
+deals (--deals K --ahead 1).  What tells moves apart is the differences between them, which then
+carry little luck; what they share, the luck of the deals, is most of what is left over.  So the
+loss takes the two apart: the squared errors of the differences within a position and of its mean,
+each divided by what the static evaluation gets, which makes the loss 1 before training.  Held-out
+shards of this kind also show `gain`: how much better the net's choice among a position's moves is
+than the static evaluation's.
+
 From the summary token it predicts the final result for the side to move as win, draw or loss
 (cross-entropy) and the final spread in hundreds of points (squared error, weight 0.15).  The
 labels come from static players' games, so the net learns how static players convert positions.
@@ -43,7 +51,8 @@ and faster kernels that are not exactly repeatable.
 The output folder gets `model.pt` (the weights, a plain state dict) and `train.json` (the
 settings, the data with its SHA-256, and the losses before training and after each pass), both
 rewritten after every pass and every --save-minutes in between, so a session cut short keeps what
-it finished.  --max-hours stops a run cleanly before a session's own limit would kill it.
+it finished.  --max-hours stops a run cleanly before a session's own limit would kill it.  --init
+goes on from the weights of a net of the same shape: what one lesson taught serves the next.
 
 Only ENABLE shards are accepted unless --lexicon names the word list: a net for a list
 Tilefish has no right to publish is the owner's decision (docs/NEURAL.md).
@@ -87,16 +96,35 @@ AT = {name: ft.RECORD.fields[name][1] for name in ft.RECORD.names}  # where each
 TURNED = torch.arange(SQUARES).view(SIDE, SIDE).T.flatten()
 
 
-class Net(nn.Module):
-    def __init__(self, layers=6, width=128, heads=8, ff=4, tokens="squares", base="none"):
+class LineStem(nn.Module):
+    """A line's token from its 15 squares: each square's features to `channels` numbers, two rounds of looking `reach`
+    squares along the line, the same everywhere, and then all 15 together."""
+    def __init__(self, features, width, channels=32, reach=3):
         super().__init__()
-        self.base = base == "static"
+        self.square = nn.Linear(features, channels)
+        self.along = nn.ModuleList(nn.Conv1d(channels, channels, 2 * reach + 1, padding=reach) for _ in range(2))
+        self.join = nn.Linear(SIDE * channels, width)
+
+    def forward(self, lines):  # [n, 30, 15 * features]
+        n = len(lines)
+        x = self.square(lines.reshape(n * 2 * SIDE, SIDE, -1)).transpose(1, 2)
+        for conv in self.along:
+            x = x + conv(nn.functional.gelu(x))
+        return self.join(nn.functional.gelu(x).flatten(1)).view(n, 2 * SIDE, -1)
+
+
+class Net(nn.Module):
+    def __init__(self, layers=6, width=128, heads=8, ff=4, tokens="squares", base="none", stem="flat", fit=False, see_base=False):
+        super().__init__()
+        self.base, self.fit, self.see_base = base == "static", fit, see_base
         if tokens == "squares":
             self.squares = nn.Linear(ft.SQUARE_FEATURES, width)
+        elif stem == "conv":
+            self.lines = LineStem(LINE_FEATURES + 2 * fit, width)
         else:
-            self.lines = nn.Linear(SIDE * LINE_FEATURES, width)
+            self.lines = nn.Linear(SIDE * (LINE_FEATURES + 2 * fit), width)
         self.tiles = nn.Linear(3, width)
-        self.state = nn.Linear(6, width)
+        self.state = nn.Linear(6 + 2 * see_base, width)
         self.summary = nn.Parameter(torch.zeros(1, 1, width))
         self.place = nn.Parameter(torch.zeros(1, TOKENS if tokens == "squares" else LINE_TOKENS, width))
         nn.init.normal_(self.summary, std=0.02)
@@ -116,19 +144,30 @@ class Net(nn.Module):
         self.register_buffer("state_scale", torch.tensor(STATE_SCALE))
 
     @staticmethod
-    def line_inputs(squares):
-        """[n, 30, 885]: the 15 rows with the letters that fit across, then the 15 columns with those that fit down."""
+    def line_inputs(squares, tiles=None):
+        """[n, 30, 885]: the 15 rows with the letters that fit across, then the 15 columns with those that fit down.
+        With `tiles`, [n, 30, 915]: also how likely an unseen tile fits each square that way, and how many of 7 held do."""
         grid = squares.reshape(-1, SIDE, SIDE, ft.SQUARE_FEATURES)
         turned = grid.transpose(1, 2)
         columns = torch.cat([turned[..., :33], turned[..., LINE_FEATURES:]], dim=-1)
-        return torch.cat([grid[..., :LINE_FEATURES], columns], dim=1).flatten(2)
+        lines = torch.cat([grid[..., :LINE_FEATURES], columns], dim=1)
+        if tiles is not None:
+            letters = lines[..., 33:]  # [n, 30, 15, 26]; a blank fits wherever a letter does
+            counts = tiles[:, 1:, :] * tiles.new_tensor([1 / 7, 0.0, 1.0])
+            fit = torch.einsum("nlsk,nkc->nlsc", letters, counts[..., [2, 0]])
+            blank = (tiles[:, 0, :] * tiles.new_tensor([1 / 7, 0.0, 1.0]))[:, None, None, [2, 0]]
+            lines = torch.cat([lines, fit + letters.amax(-1, keepdim=True) * blank], dim=-1)
+        return lines.flatten(2)
 
     def forward(self, squares, tiles, state, base=None):
         """Loss, draw and win logits and the final spread; `base` [n, 2]: the static evaluation's spread and log-odds."""
         n = squares.shape[0]
-        board = self.squares(squares) if hasattr(self, "squares") else self.lines(self.line_inputs(squares))
+        board = self.squares(squares) if hasattr(self, "squares") else self.lines(self.line_inputs(squares, tiles if self.fit else None))
+        state = state / self.state_scale
+        if self.see_base:
+            state = torch.cat([state, base / base.new_tensor([200.0, 4.0])], dim=1)
         x = torch.cat([board, self.tiles(tiles / self.tile_scale),
-                       self.state(state / self.state_scale)[:, None], self.summary.expand(n, -1, -1)], dim=1)
+                       self.state(state)[:, None], self.summary.expand(n, -1, -1)], dim=1)
         h = self.norm(self.encoder(x + self.place))[:, -1]
         wdl, spread = self.wdl(h), self.spread(h).squeeze(-1)
         if self.base:
@@ -140,7 +179,8 @@ class Net(nn.Module):
 def net_args(config):
     """The net's shape from a run's settings (runs before 22 December 2026 all used squares)."""
     return {**{k: config[k] for k in ("layers", "width", "heads", "ff")}, "tokens": config.get("tokens", "squares"),
-            "base": config.get("base", "none")}
+            "base": config.get("base", "none"), "stem": config.get("stem", "flat"), "fit": config.get("fit", False),
+            "see_base": config.get("see_base", False)}
 
 
 def _int16(raw, at):
@@ -211,6 +251,25 @@ def is_validation(shard, game, fraction):
     return (z % np.uint64(1_000_000)).astype(np.float64) < fraction * 1_000_000
 
 
+def judged_parts(win, points, seen, group):
+    """How far chances of winning and spreads [n] are from the look ahead's `seen` [n, 2]: the mean square of the two for
+    the differences between the moves of a position (`group` records in a row), then of the two for a position's mean."""
+    off = (torch.stack([win, points / SPREAD_SCALE], 1) - seen / seen.new_tensor([1.0, SPREAD_SCALE])).view(-1, group, 2)
+    mean = off.mean(1, keepdim=True)
+    return torch.cat([((off - mean) ** 2).mean((0, 1)), (mean ** 2).mean((0, 1))])
+
+
+def judged_weights(group, size):
+    """Weights for judged_parts by which the static evaluation, whose parts are `size`, loses 1: a position gives
+    group - 1 differences and one mean, each counted in units of the luck and of the errors in it at the start."""
+    return size.new_tensor([group - 1, group - 1, 1, 1]) / (2 * group) / size.clamp(min=1e-12)
+
+
+def static_parts(part, group):
+    base = static_base(part)
+    return judged_parts(torch.sigmoid(base[:, 1]), base[:, 0], look_ahead(part), group)
+
+
 def wdl_class(result):
     """0 loss, 1 draw, 2 win, from the features' result (0, 0.5, 1)."""
     return np.rint(np.asarray(result) * 2).astype(np.int64)
@@ -241,7 +300,7 @@ class Shard:
 
     def __init__(self, path, lexicon, selfplay=None, words=None, view="move", deals=0):
         self.path, self.tool, self.text = path, (selfplay, words), path.endswith(".tsv")
-        self.view, self.rows, self.deals, seen_as = view, None, deals, view  # rows: the lines used (None: all)
+        self.view, self.rows, seen_as = view, None, view  # rows: the lines used (None: all)
         if self.text:
             if not all(self.tool):
                 raise SystemExit(f"train: {path} is text; name the converter and its word list with --selfplay and --words")
@@ -251,38 +310,45 @@ class Shard:
             head = self.head.decode("ascii").split()
             if head[:3] != ["#", "tilefish", "selfplay"]:
                 raise SystemExit(f"train: {path} is not a self-play shard")
-            made_with = dict(field.split("=", 1) for field in head[4:])
-            if view == "after":  # in the first `random` plies the game did not go on with the static player's move
-                self.rows = np.flatnonzero(plies(path) >= int(made_with["random"])).astype(np.uint32)
+            meta = dict(field.split("=", 1) for field in head[4:])
+            # In the first `random` plies the game did not go on with the static player's move.
+            if view == "after" and "candidates" not in meta:
+                self.rows = np.flatnonzero(plies(path) >= int(meta["random"])).astype(np.uint32)
                 self.n = len(self.rows)
-            made_with = made_with["lexicon"]
         else:
             meta, self.premium, self.recs = open_shard(path)
-            made_with, self.n, seen_as = meta.get("lexicon", ""), len(self.recs), meta.get("view", "move")
-            if int(meta.get("deals", 0)) != deals:
-                raise SystemExit(f"train: {path} was made with deals={meta.get('deals', 0)}, not {deals} (--deals)")
+            self.n, seen_as = len(self.recs), meta.get("view", "move")
+        # `group` records in a row belong together, the moves judged in one position; n counts such groups.
+        self.group, found, made_with = int(meta.get("candidates", 1)), int(meta.get("deals", 0)), meta.get("lexicon", "")
+        self.deals = deals if self.text and self.group == 1 else found
+        if self.deals != deals and (deals or self.group == 1):
+            raise SystemExit(f"train: {path} was made with deals={found}, not {deals} (--deals)")
+        if not self.text:
+            self.n, rest = divmod(self.n, self.group)
+            if rest:
+                raise SystemExit(f"train: {path} ends in the middle of a position's moves (cut short?)")
         if seen_as != view:
             raise SystemExit(f"train: {path} holds positions of the view '{seen_as}', not '{view}' (--view)")
         if made_with != lexicon:
             raise SystemExit(f"train: {path} was made with lexicon '{made_with}'; only '{lexicon}' is accepted "
                              "(name another word list with --lexicon; do not mix lists)")
-        self.info = {"file": os.path.basename(path), "lexicon": made_with, "positions": self.n, "sha256": sha256(path)}
+        self.info = {"file": os.path.basename(path), "lexicon": made_with, "positions": self.n * self.group, "sha256": sha256(path)}
 
     def reader(self):
-        """A function that takes record numbers and gives (premium squares, those records as bytes, in that order)."""
+        """A function that takes group numbers and gives (premium squares, their records as bytes, in that order)."""
         size = ft.record_type({"view": self.view, "deals": self.deals}).itemsize
         if not self.text:
-            raw = self.recs.view(np.uint8).reshape(self.n, size)
+            raw = self.recs[:self.n * self.group].view(np.uint8).reshape(self.n, self.group * size)
 
             def read(idx):
                 order = np.argsort(idx)  # from the front of the file to the back
-                out = np.empty((len(idx), size), np.uint8)
+                out = np.empty((len(idx), self.group * size), np.uint8)
                 out[order] = raw[idx[order]]
-                return self.premium, out
+                return self.premium, out.reshape(-1, size)
             return read
         with open(self.path, "rb") as f:
             lines = f.read().split(b"\n")[1:-1]
-        after = ["after"] + (["deals", str(self.deals)] if self.deals else []) if self.view == "after" else []
+        after = ["after"] + (["deals", str(self.deals)] if self.deals and self.group == 1 else []) if self.view == "after" else []
 
         def read(idx):
             with tempfile.TemporaryDirectory() as d:
@@ -291,24 +357,24 @@ class Shard:
                     f.write(self.head + b"\n".join([lines[i] for i in (idx if self.rows is None else self.rows[idx])]) + b"\n")
                 subprocess.run([self.tool[0], "features", self.tool[1], src, dst, *after], check=True, capture_output=True)
                 _, premium, recs = open_shard(dst)
-                return premium, np.array(recs).view(np.uint8).reshape(len(idx), size)
+                return premium, np.array(recs).view(np.uint8).reshape(len(idx) * self.group, size)
         return read
 
 
 def pieces(shards, keep, size, rng, rank=0, world=1):
     """One pass over the shards in a random order: (premium squares, records, which to turn) a piece at a time.
 
-    `keep` holds the record numbers to use of each shard (None: all).  Of every piece a process takes
-    each world-th record from its rank on, so its batches make up the batches of a single process.
+    `keep` holds the group numbers to use of each shard (None: all), `size` counts records.  Of every piece a process
+    takes each world-th group from its rank on, so its batches make up the batches of a single process.
     """
     for s in rng.permutation(len(shards)):
         order = rng.permutation(shards[s].n) if keep[s] is None else rng.permutation(keep[s])
         turn = rng.random(len(order)) < 0.5
-        read = shards[s].reader()
-        for i in range(0, len(order), size):
-            n = len(order[i:i + size]) // world * world
+        read, group = shards[s].reader(), shards[s].group
+        for i in range(0, len(order), size // group):
+            n = len(order[i:i + size // group]) // world * world
             if n:
-                yield *read(order[i:i + n][rank::world]), turn[i:i + n][rank::world]
+                yield *read(order[i:i + n][rank::world]), np.repeat(turn[i:i + n][rank::world], group)
 
 
 def steps_in_a_pass(counts, size, batch, world):
@@ -336,13 +402,56 @@ def ahead(items):
         yield item
 
 
+def outputs(net, inputs, amp, base):
+    squares, tiles, state = inputs[:3]
+    with torch.autocast(squares.device.type, torch.float16, enabled=amp):
+        logits, pred = net(squares, tiles, state, base)
+    return logits.float(), pred.float()
+
+
+def expected_score(logits):
+    """A win counts 1, a draw a half."""
+    return logits.softmax(1) @ logits.new_tensor([0.0, 0.5, 1.0])
+
+
+def judged_loss(net, inputs, amp, base, seen, group, weights):
+    """What is minimised when the moves of a position are judged together: 1 for the static evaluation at the start."""
+    logits, pred = outputs(net, inputs, amp, base)
+    return judged_parts(expected_score(logits), pred * SPREAD_SCALE, seen, group) @ weights
+
+
+def evaluate_judged(net, raw, premium, batch, group, amp=False, world=1):
+    """On positions with `group` moves judged: the loss and its parts (`left`; 1 is as far off as the static evaluation),
+    and `gain`: by how many points (hundredths of a chance of winning) the net's choice among them beats the static
+    evaluation's.  The look ahead is the judge; the luck in it averages out, for the net has not seen these."""
+    net.eval()
+    sums = torch.zeros(11, dtype=torch.float64, device=raw.device)
+    with torch.no_grad():
+        for part in raw.split(max(1, batch // group) * group):
+            seen, n = look_ahead(part), len(part) // group
+            logits, pred = outputs(net, expand(part, premium), amp, static_base(part))
+            win = expected_score(logits)
+            label = seen[:, 0].view(n, group)
+            better = 100 * (label.gather(1, win.view(n, group).argmax(1, keepdim=True))[:, 0] - label[:, 0])
+            sums += torch.cat([judged_parts(win, pred * SPREAD_SCALE, seen, group) * n, static_parts(part, group) * n,
+                               torch.stack([better.sum(), (better ** 2).sum(), better.new_tensor(n)])]).double()
+    if world > 1:
+        dist.all_reduce(sums)
+    net.train()
+    n = sums[10].item()
+    if not n:
+        return None
+    gain, square = sums[8].item() / n, sums[9].item() / n
+    return {"loss": round((sums[:4] @ judged_weights(group, sums[4:8])).item(), 6),
+            "left": [round(v, 4) for v in (sums[:4] / sums[4:8]).tolist()],
+            "gain": round(gain, 4), "gain_error": round(math.sqrt(max(0.0, square - gain * gain) / n), 4), "judged": int(n)}
+
+
 def losses(net, inputs, amp=False, base=None, ahead=None, weight=0.0, points=SPREAD_WEIGHT):
     """(what is minimised, cross-entropy of the result, squared error of the spread, accuracy); `ahead` [n, 2] with
     `weight` > 0 adds the look ahead's labels, its spread with the weight `points`."""
-    squares, tiles, state, wdl, spread = inputs
-    with torch.autocast(squares.device.type, torch.float16, enabled=amp):
-        logits, pred = net(squares, tiles, state, base)
-    logits, pred = logits.float(), pred.float()
+    wdl, spread = inputs[3:]
+    logits, pred = outputs(net, inputs, amp, base)
     ce = nn.functional.cross_entropy(logits, wdl)
     mse = nn.functional.mse_loss(pred, spread)
     total = ce + SPREAD_WEIGHT * mse
@@ -384,7 +493,11 @@ def parse(argv):
     a.add_argument("--deals", type=int, default=0, help="deals of a look two plies ahead for each position (--view after)")
     a.add_argument("--ahead", type=float, default=0.0, help="weight of that look as a label, against 1 less it for the result")
     a.add_argument("--ahead-points", type=float, default=SPREAD_WEIGHT, help="weight of its spread's squared error")
+    a.add_argument("--init", help="weights to start from (a model.pt of the same shape) instead of random ones")
     a.add_argument("--tokens", choices=["squares", "lines"], default="squares")
+    a.add_argument("--stem", choices=["flat", "conv"], default="flat", help="conv: a line's token looks along the line first (--tokens lines)")
+    a.add_argument("--fit", action="store_true", help="tell each square how likely unseen tiles fit it, and how many held ones do")
+    a.add_argument("--see-base", action="store_true", help="the static evaluation's numbers as inputs too (--base static)")
     a.add_argument("--layers", type=int, default=6)
     a.add_argument("--width", type=int, default=128)
     a.add_argument("--heads", type=int, default=8)
@@ -395,6 +508,7 @@ def parse(argv):
     a.add_argument("--lr", type=float, default=3e-4)
     a.add_argument("--weight-decay", type=float, default=0.01)
     a.add_argument("--warmup", type=float, default=0.02, help="share of the steps spent warming up")
+    a.add_argument("--last-lr", type=float, default=0.1, help="the rate at the end, as a share of --lr")
     a.add_argument("--no-turn", action="store_true", help="never swap rows and columns")
     a.add_argument("--seed", type=int, default=1)
     a.add_argument("--threads", type=int, default=0, help="CPU threads (0: PyTorch's default)")
@@ -409,6 +523,8 @@ def main(argv=None):
     started = time.time()
     args = parse(argv)
     rank, world, local = (int(os.environ.get(k, d)) for k, d in (("RANK", 0), ("WORLD_SIZE", 1), ("LOCAL_RANK", 0)))
+    if (args.see_base and args.base == "none") or ((args.stem != "flat" or args.fit) and args.tokens != "lines"):
+        raise SystemExit("train: --see-base needs --base static, --stem conv and --fit need --tokens lines")
     if (args.base != "none" or args.deals) and args.view != "after":
         raise SystemExit("train: --base static and --deals need --view after")
     if not 0 <= args.ahead <= 1 or (args.ahead > 0) != (args.deals > 0):
@@ -429,6 +545,11 @@ def main(argv=None):
     size, share = max(1, args.piece // args.batch) * args.batch, args.batch // world
 
     shards = [Shard(p, args.lexicon, args.selfplay, args.words, args.view, args.deals) for p in args.data]
+    group = shards[0].group
+    if any(s.group != group for s in shards) or args.batch % (world * group):
+        raise SystemExit("train: every shard needs the same number of moves judged in a position, and --batch a multiple of it")
+    if group > 1 and args.ahead != 1:
+        raise SystemExit("train: moves judged in a position have only the look ahead's labels (--ahead 1)")
     keep = [None] * len(shards)
     if args.val:
         held = [Shard(p, args.lexicon, args.selfplay, args.words, args.view) for p in args.val]
@@ -437,8 +558,10 @@ def main(argv=None):
         if any(s.text for s in shards):
             raise SystemExit("train: text shards need held-out shards (--val)")
         held = shards
-        masks = [is_validation(np.full(s.n, i), s.recs["game"], args.val_fraction) for i, s in enumerate(shards)]
+        masks = [is_validation(np.full(s.n, i), s.recs["game"][::group], args.val_fraction) for i, s in enumerate(shards)]
         keep, val_rows = [np.flatnonzero(~m) for m in masks], [np.flatnonzero(m) for m in masks]
+    if any(s.group != held[0].group for s in held) or (held[0].group > 1) != (group > 1):
+        raise SystemExit("train: held-out shards must be of one kind, with moves judged in a position if --data has them")
     counts = [s.n if k is None else len(k) for s, k in zip(shards, keep)]
     if not sum(counts):
         raise SystemExit("train: no training positions")
@@ -449,23 +572,44 @@ def main(argv=None):
         return [torch.from_numpy(x).to(device) for x in arrays]
 
     first = next(i for i, n in enumerate(counts) if n)
-    sample = np.arange(min(counts[first], 1 << 16)) if keep[first] is None else keep[first][:1 << 16]
+    sample = (np.arange(counts[first]) if keep[first] is None else keep[first])[:(1 << 16) // group]
     layout, raw = shards[first].reader()(sample[rank::world])
     premium = torch.from_numpy(layout.astype(np.int64)).to(device)
     before = to_device(layout, raw)[0]
     val_raw = torch.cat([to_device(*s.reader()(rows))[0] for s, rows in zip(held, val_rows)])
+    weights = None
+    if group > 1:  # the same in every process
+        parts = static_parts(before, group)
+        if world > 1:
+            dist.all_reduce(parts)
+        weights = judged_weights(group, parts / world)
+
+    def measure(raw, group):
+        if group > 1:
+            return evaluate_judged(net, raw, premium, share, group, amp, world)
+        return evaluate(net, raw, premium, share, amp, world)
 
     config = {k: getattr(args, k) for k in ("tokens", "layers", "width", "heads", "ff", "epochs", "batch", "piece", "lr",
                                             "weight_decay", "warmup", "seed", "val_fraction", "lexicon")}
-    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead, ahead_points=args.ahead_points)
-    net = Net(**net_args(config)).to(device)
+    config.update(turn=not args.no_turn, precision="half" if amp else "full", view=args.view, base=args.base, deals=args.deals, ahead=args.ahead,
+                  ahead_points=args.ahead_points, candidates=group, stem=args.stem, fit=args.fit, see_base=args.see_base,
+                  last_lr=args.last_lr)
+    net = Net(**net_args(config))
+    if args.init:
+        try:
+            net.load_state_dict(torch.load(args.init, map_location="cpu", weights_only=True))
+        except RuntimeError as e:  # it lists every tensor that is missing, unknown or of another shape
+            raise SystemExit(f"train: {args.init} is not a net of this shape\n{e}")
+        config["init"] = sha256(args.init)
+    net = net.to(device)
     model = nn.parallel.DistributedDataParallel(net, device_ids=[local] if gpu else None) if world > 1 else net
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=gpu)
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
-    steps = args.epochs * steps_in_a_pass(counts, size, args.batch, world)
+    steps = args.epochs * steps_in_a_pass(counts, size // group, args.batch // group, world)
     warm = max(1, int(args.warmup * steps))
     sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1.0, (s + 1) / warm) * (0.1 + 0.45 * (1 + math.cos(math.pi * min(1.0, s / max(1, steps))))))
+        opt, lambda s: min(1.0, (s + 1) / warm) * (
+            args.last_lr + (1 - args.last_lr) / 2 * (1 + math.cos(math.pi * min(1.0, s / max(1, steps))))))
     rng = np.random.default_rng(args.seed)
 
     record = {
@@ -477,7 +621,7 @@ def main(argv=None):
                     "spread_weight": SPREAD_WEIGHT},
         "data": [s.info for s in shards],
         "validation": [s.info for s in held] if args.val else "split by game from the training shards",
-        "positions": {"train": sum(counts), "validation": sum(s.n for s in held) if args.val else len(val_raw)},
+        "positions": {"train": sum(counts) * group, "validation": sum(s.n * s.group for s in held) if args.val else len(val_raw)},
         "software": {"python": platform.python_version(), "torch": torch.__version__, "numpy": np.__version__,
                      "device": torch.cuda.get_device_name(device) if gpu else "cpu", "processes": world,
                      "threads": torch.get_num_threads()},
@@ -507,11 +651,11 @@ def main(argv=None):
             dist.all_reduce(total)
         seconds = time.time() - t0
         return {"epoch": epoch, "train_loss": round((total[0] / total[1]).item(), 6),
-                "validation": evaluate(net, val_raw, premium, share, amp, world), "positions": int(total[1]),
+                "validation": measure(val_raw, held[0].group), "positions": int(total[1]),
                 "seconds": round(seconds, 1), "positions_per_second": round(total[1].item() / max(seconds, 1e-9))}
 
-    start = evaluate(net, before, premium, share, amp, world)
-    record["epochs"].append({"epoch": 0, "train_loss": start["loss"], "validation": evaluate(net, val_raw, premium, share, amp, world),
+    start = measure(before, group)
+    record["epochs"].append({"epoch": 0, "train_loss": start["loss"], "validation": measure(val_raw, held[0].group),
                              "positions": 0, "seconds": 0.0})
     del before
     say(f"epoch 0  train {start['loss']:.4f}  {record['parameters']} parameters, {steps} steps")
@@ -522,8 +666,9 @@ def main(argv=None):
             raw, turn = to_device(piece_layout, raw, turn)
             for i in range(0, len(raw), share):
                 part = raw[i:i + share]
-                loss = losses(model, expand(part, premium, None if args.no_turn else turn[i:i + share]), amp, static_base(part),
-                              look_ahead(part), args.ahead, args.ahead_points)[0]
+                given = expand(part, premium, None if args.no_turn else turn[i:i + share]), amp, static_base(part), look_ahead(part)
+                loss = (judged_loss(model, *given, group, weights) if group > 1 else
+                        losses(model, *given, args.ahead, args.ahead_points)[0])
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)
@@ -536,9 +681,9 @@ def main(argv=None):
             if world > 1:
                 dist.all_reduce(late, dist.ReduceOp.MAX)
             done = int(sums[1]) * world
-            say(f"  epoch {epoch}  {done} of {sum(counts)}  loss {(sums[0] / sums[1]).item():.4f}  "
+            say(f"  epoch {epoch}  {done} of {sum(counts) * group}  loss {(sums[0] / sums[1]).item():.4f}  "
                 f"{done / (time.time() - t0):.0f} positions/s")
-            if late and done < sum(counts) // world * world:
+            if late and done < sum(counts) // world * world * group:
                 record["stopped_early"] = True
                 break
             if time.time() - saved > 60 * args.save_minutes:
@@ -548,6 +693,7 @@ def main(argv=None):
         save()
         e = record["epochs"][-1]
         say(f"epoch {epoch}  train {e['train_loss']:.4f}" + (f"  validation {e['validation']['loss']:.4f}" if e["validation"] else "")
+            + (f"  gain {e['validation']['gain']:.3f} points" if e["validation"] and "gain" in e["validation"] else "")
             + f"  {e['positions_per_second']} positions/s")
         if late:
             break

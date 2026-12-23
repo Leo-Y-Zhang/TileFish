@@ -14,6 +14,9 @@ number of fields, game numbers go backwards or leave the header's range, plies w
 are not increasing, a board is not 15 x 15, or a result does not match the sign of the final
 spread (1 for a win, 0.5 for a draw, 0 for a loss, all from the side to move).  With --games
 the shard must also hold exactly N games, each with at least one position.
+
+A shard whose header ends with candidates=M deals=D has a seventh field, M moves of the position
+and what a look ahead says after each: MOVE|WIN|SPREAD;MOVE|WIN|SPREAD;...
 """
 import argparse
 import json
@@ -21,6 +24,7 @@ import sys
 
 HEADER_PREFIX = "# tilefish selfplay v1 "
 HEADER_KEYS = ("lexicon", "leaves", "seed", "first", "games", "sample", "random", "topk")
+JUDGED_KEYS = ("candidates", "deals")  # both or neither
 
 
 class CheckError(Exception):
@@ -33,13 +37,15 @@ def parse_header(line):
     fields = {}
     for item in line[len(HEADER_PREFIX):].split():
         key, sep, value = item.partition("=")
-        if not sep or key not in HEADER_KEYS or key in fields:
+        if not sep or key not in HEADER_KEYS + JUDGED_KEYS or key in fields:
             raise CheckError("line 1: bad header field %r" % item)
         fields[key] = value
     missing = [k for k in HEADER_KEYS if k not in fields]
     if missing:
         raise CheckError("line 1: header lacks " + ", ".join(missing))
-    for key in ("seed", "first", "games", "random", "topk"):
+    if len([k for k in JUDGED_KEYS if k in fields]) == 1:
+        raise CheckError("line 1: candidates and deals go together")
+    for key in ("seed", "first", "games", "random", "topk") + tuple(k for k in JUDGED_KEYS if k in fields):
         if not fields[key].isdigit():
             raise CheckError("line 1: %s must be a whole number" % key)
     if fields["sample"] != "all" and not fields["sample"].isdigit():
@@ -71,6 +77,15 @@ def board_ok(board):
     return True
 
 
+def judged_ok(field, count):
+    """True if a seventh field names `count` moves, each with a chance of winning and a spread."""
+    moves = [m.split("|") for m in field.split(";")]
+    try:
+        return len(moves) == count and all(len(m) == 3 and m[0] and 0 <= float(m[1]) <= 1 and abs(float(m[2])) < 2000 for m in moves)
+    except ValueError:
+        return False
+
+
 def check(path, games=None):
     with open(path, encoding="utf-8", newline="") as f:
         text = f.read()
@@ -83,6 +98,8 @@ def check(path, games=None):
     first, count = int(head["first"]), int(head["games"])
     sample_all = head["sample"] == "all"
     per_game = None if sample_all else int(head["sample"])
+    judged = int(head.get("candidates", 0))
+    fields = 7 if judged else 6
     seen = {}
     last_game, last_ply = None, -1
     wins = draws = losses = 0
@@ -90,9 +107,9 @@ def check(path, games=None):
     bags = {"0": 0, "1-6": 0, "7-20": 0, "21-50": 0, "51+": 0}
     for no, line in enumerate(lines[1:], start=2):
         parts = line.split("\t")
-        if len(parts) != 6:
-            raise CheckError("line %d: %d fields, expected 6" % (no, len(parts)))
-        g_s, ply_s, bag_s, cgp, spread_s, result = parts
+        if len(parts) != fields:
+            raise CheckError("line %d: %d fields, expected %d" % (no, len(parts), fields))
+        g_s, ply_s, bag_s, cgp, spread_s, result = parts[:6]
         try:
             g, ply, bag, spread = int(g_s), int(ply_s), int(bag_s), int(spread_s)
         except ValueError:
@@ -111,6 +128,8 @@ def check(path, games=None):
         expected = "1" if spread > 0 else ("0.5" if spread == 0 else "0")
         if result != expected:
             raise CheckError("line %d: result %s does not match final spread %d" % (no, result, spread))
+        if judged and not judged_ok(parts[6], judged):
+            raise CheckError("line %d: the seventh field is not %d moves with a chance of winning and a spread" % (no, judged))
         seen[g] = seen.get(g, 0) + 1
         last_game, last_ply = g, ply
         spread_sum += spread

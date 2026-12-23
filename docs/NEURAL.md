@@ -206,6 +206,12 @@ default, and with them off the fixed-work checksum (`349.2837`) is unchanged.
 2. **Prior (`nnprior`).** The net's estimate replaces static equity as the prior the
    simulation shrinks towards. It matters most in short searches (the page's levels and
    hints); at 60 s the simulation's own samples swamp it. It needs its own registered section.
+   *Built on 22 December 2026, off by default:* `nnprior=W` asks a net of the view after a move
+   about every candidate before the first deal and takes the static evaluation there plus W times
+   the net's correction as the prior, `nnptau` points being how far off that usually is. `halve=1`
+   shares a short search out by halves (section 13 found that only very short searches gain from
+   that): candidates that the prior alone puts far behind are left out, and after each round of
+   the time the better half goes on. Settings are chosen on development positions only.
 3. **Later, each separately registered:** a net distilled small enough for the play-outs
    (microseconds a position), and net-ranked candidates late in the game (section 5's cut),
    only if a late-game net proves good enough.
@@ -271,7 +277,7 @@ does not say that a search using it plays better: that is what the matches are f
 works it out a second time with the engine's own forward pass and separate code.
 
 **The first study (22 December 2026): the first net does not choose better moves.** 480 positions
-of games between static players (`tools/nnstudy.cpp`, base seed 700001, which nothing else uses;
+of games between static players (`tools/nnstudy.cpp`, base seed 700001, kept for development;
 383 had more than one finalist within 5 points of winning chance). For each finalist of a
 4-second simulation the study holds the net's estimate less the win model's where 128 of its
 play-outs stopped, and its winning chance when static players play the position out to the end
@@ -353,7 +359,110 @@ play-outs to the end of each move; 823 of the 960 positions have such moves.)
 A game's result is a very noisy label for a difference of two points: it carries the luck of
 every draw to the end. What the static evaluation says two plies later, which is what the search
 averages, carries far less. `selfplay features ... after deals K` adds that label and `train.py
---deals K --ahead A` learns from it; small nets trained so are next.
+--deals K --ahead A` learns from it.
+
+**Learning from a look ahead (22 December 2026).** Is that label the right one? On the same
+positions the simulation's own values after 4 seconds say nearly all there is to know: the truth
+strays 1.2 points from them, against 3.0 from the best straight line through the static equities.
+Small nets again (width 64 but for the last, on a runner's processor):
+
+| net | positions | steps | corrections stray by | of which real |
+| --- | ---: | ---: | ---: | ---: |
+| results alone | 995,615 | 3,890 | 0.70 points | 0.21 (-0.21 to 0.62) |
+| look ahead, 2 deals, its points counted like a result's | 3,984,033 | 3,891 | 0.63 | 1.23 (0.88 to 1.57) |
+| look ahead, 2 deals, its points counted fully | 995,615 | 3,890 | 0.60 | 1.15 (0.62 to 1.64) |
+| the same, four passes | 995,615 | 15,560 | 0.75 | 0.98 (0.64 to 1.39) |
+| the same, width 128 | 1,991,896 | 7,781 | 0.73 | 1.29 (0.87 to 1.62) |
+
+With the results of a million games' positions a net learns nothing that holds up; with a look
+ahead at the same positions everything it learns does. (Three first trials of the label, with a
+quarter of the steps, moved the choices too little to measure.) Their first looks, -0.04 to
+-0.01 points a move, are all within 0.09 of nothing: 938 positions are too few to see such small gains.
+
+**Moves judged on the same deals (22 December 2026).** What a net has to know is which of several
+moves in one position is better, and most of a label's luck, a good rack for the opponent, is the
+same for all of them. `selfplay ... candidates M deals D` therefore judges M moves of each
+position on the same D deals: the best static move and others drawn from the 15 behind it. Their
+labels share 57% of their luck (8% if each has deals of its own, because the static evaluation's
+errors are alike). `train.py --deals D --ahead 1` learns the differences between a position's
+moves and their mean apart, each in units of the static evaluation's own squared error. Held-out
+positions with all 16 moves judged on 16 deals (base seed 900000) then show at once how much better
+a net chooses than the static evaluation, with a standard error of 0.03 points. The same trick
+says how much luck is left: the deals that a short look has not seen judge its choice
+(`tools/judged_luck.py`, 5,000 positions, 16 moves each).
+
+| chosen by | gain on the static choice | standard error |
+| --- | ---: | ---: |
+| the mean of 8 deals, and nothing else | -0.49 points | 0.05 |
+| 16 deals | -0.04 | 0.05 |
+| 32 deals | 0.26 | 0.04 |
+| a net's first look, trained on 1,008,000 judged records (width 64) | 0.12 | 0.03 |
+| the same with 2 deals a label instead of 8 | 0.07 | 0.03 |
+| the same with 8 moves a position and 4 deals | 0.09 | 0.03 |
+
+One look of a small net is worth between 16 and 32 deals of every move, and its corrections are
+real and too small (weight 1.82, 1.43 to 2.16, on the played-out positions; they stray 0.58 points).
+Yet it has learned only a little of what is there: with 16 deals a label 56% of the static
+evaluation's squared error in the differences between moves is real and not luck, and this net
+removed 3% of it.
+
+**What a large run should look like (22 December 2026).** One change to that net at a time, on the
+same positions; `left` is the share of the static evaluation's squared error in the differences
+between moves that remains on the held-out positions (luck alone leaves 0.44; two runs that differ
+only in their seed gave 0.968 and 0.970). Gains have a standard error of 0.03 to 0.04 points.
+
+| change | left | gain |
+| --- | ---: | ---: |
+| none (width 64, batch 256, rate 1e-3, 8 deals, one pass) | 0.968 | 0.12 |
+| rate 5e-4; 2e-3 | 0.974; 0.977 | 0.13; 0.08 |
+| batch 128; 512 with rate 2e-3 | 0.972; 0.969 | 0.10; 0.11 |
+| 16 deals a label | 0.969 | 0.14 |
+| four layers instead of six | 0.968 | 0.13 |
+| a rate that ends at a hundredth, not a tenth | 0.971 | 0.14 |
+| a convolution along each line first | 0.966 | 0.11 |
+| told how likely tiles fit each square | 0.969 | 0.10 |
+| told the static evaluation's numbers | 0.971 | 0.13 |
+| width 128; with rate 5e-4 | 0.981; 0.976 | 0.10; 0.08 |
+| two passes | 0.956 | 0.13 |
+| four times the positions (4,032,000 records) | 0.919 | 0.16 |
+| **width 128, on from `ENABLE-2`**, rate 3e-4; 1e-3 | **0.901**; 0.909 | **0.20**; 0.19 |
+
+No setting and no design matters much; what a net has seen does. `ENABLE-2` had learned the board
+from the results of 105 million positions. By itself it leaves 0.987 of the differences, but it needs a
+quarter of the new positions to get further than a net that starts from nothing, and it is the
+first whose first look gains on the moves played out to the end as well: +0.13 points a move (0.05
+to 0.23, 960 positions). So the large run goes on from it.
+
+**A finer yardstick, and the search in it (22 December 2026).** 9,600 more development positions
+had all their moves played out (`experiments/nnstudy-dev-960.jsonl.gz`), which brings the
+uncertainty of a gain from 0.08 to 0.04 points a move and that of a difference between two ways of
+searching to 0.03. What whole settings of the engine choose on one thread (`tools/nnstudy.cpp`,
+`tries`), with the net of width 64 trained on 4 million records (one look 0.06, 0.03 to 0.09):
+
+| time a move | default search | by halves (`halve=1`) | halves less default | halves and the net (`nnprior=1.3`) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0.05 s | 0.04 | 0.26 | **0.22** (0.18 to 0.25) | 0.24 |
+| 0.1 s | 0.18 | 0.35 | **0.17** (0.14 to 0.20) | 0.36 |
+| 0.3 s | 0.33 | 0.43 | **0.10** (0.07 to 0.12) | 0.43 |
+| 1 s | 0.44 | 0.47 | **0.03** (0.01 to 0.05) | 0.45 |
+| 3 s | 0.46 | | | |
+
+Sharing a short search out by halves is worth about three times its time, needs no net, and
+depends little on its settings (a prior that is right to within 3, 4 or 6 points; candidates left
+out at 1.6, 2.4 or 3.2 standard errors; 15 or 30 candidates: all within 0.02). Such a small
+net adds nothing measurable to it. Late in the game (4,800 positions with 2 to 7 tiles in the bag,
+`experiments/nnstudy-dev-late.jsonl.gz`) it gains more still: 0.68 points a move at 0.1 s, 0.37 at
+0.3 s, 0.08 at 1 s. `experiments/README.md`, section 15, registers its matches.
+
+**Deeper searches.** With the time shared out by halves, looking four plies ahead instead of two
+pays from 3 s a move: 0.54 against 0.46 (difference 0.08, 0.05 to 0.10), at 6 s 0.55 against 0.47, and
+six plies are no better than four (0.55). Sections 1 and 10 of `experiments/README.md` had found
+nothing in a deeper search that shared its time as the default does.
+
+**In the browser.** One look of a net of width 128 takes the page's engine 27 ms as it is built now
+and 6.4 ms with WebAssembly's vector instructions (`-msimd128`; width 64: 8.1 and 2.1 ms), measured on
+a GitHub machine where the native engine takes 1.7 ms. They change neither the fixed checksum
+nor the speed of the search.
 
 ## Risks
 

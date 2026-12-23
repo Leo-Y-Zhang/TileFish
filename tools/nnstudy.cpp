@@ -10,13 +10,16 @@
 //
 //   g++ -O3 -std=c++17 -pthread tools/nnstudy.cpp -o nnstudy
 //   ./nnstudy LEXICON NET.nn NPOS SEED [first F] [sim SECONDS] [deals D] [play N] [finalists K]
-//             [margin M] [root R] [quick T,T,...] [lo BAG] [hi BAG] [threads T] > study.jsonl
+//             [margin M] [root R] [quick T,T,...] [tries "PLAYER;PLAYER;..."] [lo BAG] [hi BAG] [threads T] > study.jsonl
+//
+// Late positions too (`lo 2 hi 7`), where the search plays out to the end of the game and no net is asked by it.
 //
 // Position number i depends only on SEED and i, so jobs with different `first` add up to one
 // study.  Each thread works on a position of its own.  One JSON object a line:
 //   i, bag, spread     the position's number, tiles in the bag, spread for the side to move
 //   m, post, n, st     the finalists, best first; the simulation's value of each, its iterations, static equity
-//   q                  with `quick`: {seconds: the finalist that a simulation of that length picks, -1: none}
+//   q                  with `quick`: {seconds: the finalist that a simulation of that length picks, -1: none},
+//                      with `tries` {PLAYER: the finalist that the whole engine with these settings picks}
 //   d                  [finalist][deal]: the net's estimate less the win model's, 0 to 1
 //   a                  the net's estimate of the chance of winning after each finalist: one look each if the
 //                      net judges positions after a move, else the mean over R racks dealt to the opponent
@@ -36,7 +39,7 @@ namespace {
 struct Args {
   std::string lexicon, net;
   int npos = 0, first = 0, deals = 128, play = 1000, finalists = 6, root = 16, lo = 8, hi = 86, threads = 4;
-  std::vector<std::string> quick;
+  std::vector<std::string> quick, tries;
   u64 seed = 0;
   double sim = 4, margin = 0.05;
 };
@@ -64,7 +67,7 @@ std::string list(const std::vector<double>& v, const char* format) {
   return s + "]";
 }
 
-std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet::Workspace& ws, const Args& a, int i) {
+std::string study(const App& app, const Simulator& sim, Engine& engine, MoveGen& gen, NeuralNet::Workspace& ws, const Args& a, int i) {
   const Position P = make_position(app, gen, a, i);
   EngineConfig cfg;
   std::string err;
@@ -87,15 +90,26 @@ std::string study(const App& app, const Simulator& sim, MoveGen& gen, NeuralNet:
     out += std::string(c ? "," : "") + "\"" + move_str(P.board, moves.back()) + "\"";
   }
   out += "],\"post\":" + list(post, "%.5f") + ",\"n\":" + list(iterations, "%.0f") + ",\"st\":" + list(equity, "%.2f");
-  for (size_t q = 0; q < a.quick.size(); ++q) {
-    SimParams brief = sp;
-    brief.time_limit = std::atof(a.quick[q].c_str());
-    brief.seed = mix64(sp.seed ^ (0x717569636BULL + q)) | 1;
-    const Move best = sim.run(P, sim.candidates(P, sp.max_candidates), brief).cands[0].move;
+  const size_t picks = a.quick.size() + a.tries.size();
+  for (size_t q = 0; q < picks; ++q) {
+    const u64 seed = mix64(sp.seed ^ (0x717569636BULL + q)) | 1;
+    const std::string& name = q < a.quick.size() ? a.quick[q] : a.tries[q - a.quick.size()];
+    Move best;
+    if (q < a.quick.size()) {
+      SimParams brief = sp;
+      brief.time_limit = std::atof(name.c_str());
+      brief.seed = seed;
+      best = sim.run(P, sim.candidates(P, sp.max_candidates), brief).cands[0].move;
+    } else {
+      EngineConfig player;
+      if (!EngineConfig::parse(name, player, err)) return "";
+      player.sim.seed = seed;
+      best = engine.choose(P, player).move;
+    }
     int at = -1;
     for (int c = 0; c < n; ++c)
       if (moves[(size_t)c].same_as(best)) at = c;
-    out += (q ? ",\"" : ",\"q\":{\"") + a.quick[q] + "\":" + std::to_string(at) + (q + 1 == a.quick.size() ? "}" : "");
+    out += (q ? ",\"" : ",\"q\":{\"") + name + "\":" + std::to_string(at) + (q + 1 == picks ? "}" : "");
   }
   if (n < 2) return out + "}";
   {
@@ -204,9 +218,9 @@ int main(int argc, char** argv) {
   for (int i = 5; ok && i + 1 < argc; i += 2) {
     const std::string k = argv[i];
     const double v = std::atof(argv[i + 1]);
-    if (k == "quick") {
+    if (k == "quick" || k == "tries") {
       std::istringstream in(argv[i + 1]);
-      for (std::string t; std::getline(in, t, ',');) a.quick.push_back(t);
+      for (std::string t; std::getline(in, t, k == "quick" ? ',' : ';');) (k == "quick" ? a.quick : a.tries).push_back(t);
       continue;
     }
     if (k == "first") a.first = (int)v;
@@ -221,9 +235,10 @@ int main(int argc, char** argv) {
     else if (k == "threads") a.threads = (int)v;
     else ok = false;
   }
-  if (!ok || a.npos < 1 || a.lo < 8 || a.hi < a.lo || a.hi > 86 || a.deals < 2 || a.play < 2 || a.root < 1 || a.threads < 1) {
+  if (!ok || a.npos < 1 || a.lo < 1 || a.hi < a.lo || a.hi > 86 || a.deals < 2 || a.play < 2 || a.root < 1 || a.threads < 1) {
     std::fprintf(stderr, "usage: nnstudy LEXICON NET.nn NPOS SEED [first F] [sim SECONDS] [deals D] [play N] [finalists K]\n"
-                         "               [margin M] [root R] [quick T,T,...] [lo BAG] [hi BAG] [threads T]\n");
+                         "               [margin M] [root R] [quick T,T,...] [tries \"PLAYER;PLAYER;...\"] [lo BAG] [hi BAG]\n"
+                         "               [threads T]\n");
     return 2;
   }
   App app;
@@ -234,6 +249,13 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "nnstudy: %s\n", err.empty() ? "the net was trained with another word list" : err.c_str());
     return 1;
   }
+  for (const std::string& player : a.tries) {
+    EngineConfig c;
+    if (!EngineConfig::parse(player, c, err) || (c.sim.nn_prior > 0 && !app.nn.after)) {
+      std::fprintf(stderr, "nnstudy: %s: %s\n", player.c_str(), err.empty() ? "this net does not judge positions after a move" : err.c_str());
+      return 2;
+    }
+  }
   const Simulator sim(&app.lex, &app.leaves, &app.wm);
   std::atomic<int> next{a.first};
   std::atomic<bool> failed{false};
@@ -243,8 +265,10 @@ int main(int argc, char** argv) {
     pool.emplace_back([&]() {
       MoveGen gen(&app.lex, &app.leaves);
       NeuralNet::Workspace ws;
+      Engine engine(&app.lex, &app.leaves, &app.wm);
+      engine.set_net(&app.nn);
       for (int i = next.fetch_add(1); i < a.first + a.npos; i = next.fetch_add(1)) {
-        const std::string line = study(app, sim, gen, ws, a, i);
+        const std::string line = study(app, sim, engine, gen, ws, a, i);
         const std::lock_guard<std::mutex> hold(print);
         if (line.empty()) failed = true;
         else std::printf("%s\n", line.c_str());

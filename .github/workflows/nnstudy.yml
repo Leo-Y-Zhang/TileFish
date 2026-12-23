@@ -9,14 +9,32 @@ on:
       - .github/workflows/nnstudy.yml
 permissions:
   contents: read
+  actions: read # the net of a trial, from its run
 env:
-  NET: nets/ENABLE-2
+  NET: nets/ENABLE-2 # or, if TRIAL is not empty, the net of a trial: RUN:ARTIFACT of nn-trial.yml
+  TRIAL: ""
   SEED: 700001 # development positions only
   FIRST: 0 # the first position's number
-  EACH: 24 # positions a job
+  EACH: 528 # positions a job
   # Of second opinions, the first net: the settings below, positions 0 to 479 (docs/NEURAL.md, Results).
   # Of quick choices: finalists 30 margin 1 sim 4 deals 2 play 500 root 1 quick 0.1,0.3,1; positions 0 to 959 are in experiments/nnstudy-quick-dev.jsonl.gz.
-  ARGS: finalists 6 margin 0.05 sim 4 deals 128 play 1000
+  # Then 9,600 more positions whose moves were played out (finalists 30 margin 1 sim 0.3 deals 2 play 500 root 1), a yardstick
+  # three times as fine for quick choices: experiments/nnstudy-dev-960.jsonl.gz.
+  # Whole settings of the engine (TRIES), scored on play-outs made before (TRUTH), all 10,560 positions: the default, halve=1 and
+  # nnprior=1.3 at 0.05 to 1 s; the settings of halve=1 (tau, z, cands, plies) at 0.1 and 0.3 s (docs/NEURAL.md, Results).
+  # Late in the game: 4,800 positions with 2 to 7 tiles in the bag, seed 700002, every plausible move played out to the end 1,000
+  # times (finalists 30 margin 1 sim 0.1 deals 2 play 1000 root 1 lo 2 hi 7): experiments/nnstudy-dev-late.jsonl.gz; halve=1 there at
+  # 0.05 to 3 s (experiments/README.md, section 15).  Then 2, 4 and 6 plies at 3 and 6 s.  Now 2, 3 and 4 plies at 1 to 3 s.
+  ARGS: finalists 30 margin 1 sim 0.05 deals 2 play 2 root 1
+  TRUTH: experiments/nnstudy-quick-dev.jsonl.gz experiments/nnstudy-dev-960.jsonl.gz
+  TRIES: >-
+    champion:time=1,halve=1;
+    champion:time=1,halve=1,plies=3;
+    champion:time=1,halve=1,plies=4;
+    champion:time=2,halve=1;
+    champion:time=2,halve=1,plies=3;
+    champion:time=2,halve=1,plies=4;
+    champion:time=3,halve=1,plies=3
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,8 +42,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the study, test its reader and write the net's engine file, side by side
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          if [ -n "$TRIAL" ]; then gh run download "${TRIAL%%:*}" -n "${TRIAL#*:}" -D trial; NET=trial/run; fi
           g++ -O3 -std=c++17 -pthread -Wall -Werror tools/nnstudy.cpp -o nnstudy & build=$!
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy pytest
           /tmp/venv/bin/python -m pytest -q tools/test_nnstudy.py
@@ -45,8 +66,9 @@ jobs:
   study:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
+      max-parallel: 16 # of the 20 machines the organisation has at once
       matrix:
         job: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     steps:
@@ -57,7 +79,9 @@ jobs:
       - name: Study
         run: |
           chmod +x nnstudy
-          ./nnstudy ENABLE.txt net.nn "$EACH" "$SEED" first $((FIRST + ${{ matrix.job }} * EACH)) threads 4 $ARGS > study-${{ matrix.job }}.jsonl
+          set -- ${ARGS}
+          if [ -n "$TRIES" ]; then set -- "$@" tries "$(echo "$TRIES" | tr -d ' ')"; fi
+          ./nnstudy ENABLE.txt net.nn "$EACH" "$SEED" first $((FIRST + ${{ matrix.job }} * EACH)) threads 4 "$@" > study-${{ matrix.job }}.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: study-${{ matrix.job }}
@@ -78,7 +102,7 @@ jobs:
         shell: bash
         run: |
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet numpy
-          { echo '```'; /tmp/venv/bin/python tools/nnstudy.py study-*.jsonl --json summary.json; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo '```'; /tmp/venv/bin/python tools/nnstudy.py study-*.jsonl ${TRUTH:+--truth $TRUTH} --json summary.json; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: summary

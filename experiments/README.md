@@ -1326,6 +1326,88 @@ way. `deep` stays an option, off by default. Of section 13's proposals, a differ
 of the finalists has now failed two screens (sections 10 and 14); the other, stopping early
 under a game clock, is not registered.
 
+## 15. Short searches shared out by halves (registered 22 December 2026, before any game)
+
+**Why.** Section 13 found that sequential halving loses less than the engine's own way of sharing
+out a middle-game search of under half a second (+0.078 win % a decision, s.e. 0.035, 60
+positions) and proposed nothing, because every search in this file is longer. The page's hints,
+reviews and levels are not so far from that, and a fast engine is worth having for itself.
+`halve=1` builds it: candidates that static equity alone puts more than 2.4 standard errors behind
+the best are left out before the first deal; the time is cut into as many rounds as it takes to
+halve the others down to two; after each, the better half goes on, by the ranking the search ends
+with (the simulated difference shrunk towards the static one). Off, it leaves the search and
+the fixed-work checksum (349.2837) as they are.
+
+**What development positions say** (`docs/NEURAL.md`, Results; `tools/nnstudy.cpp`, seeds 700001
+and 700002, no match games). Every plausible move was played out to the end by static players 500
+times (10,560 positions with 8 to 86 tiles in the bag) or 1,000 times (4,800 with 2 to 7). What
+the engine chooses on one thread, in points of winning chance a move above the best static move,
+and `halve=1` less the default on the same positions (95%):
+
+| Time a move | 8 to 86 in the bag: default | `halve=1` less default | 2 to 7 in the bag: default | `halve=1` less default |
+|---|---|---|---|---|
+| 0.05 s | 0.04 | +0.22 (0.18 to 0.25) | 2.29 | +0.63 (0.48 to 0.77) |
+| 0.1 s | 0.18 | +0.17 (0.14 to 0.20) | 3.02 | +0.68 (0.57 to 0.79) |
+| 0.3 s | 0.33 | +0.10 (0.07 to 0.12) | 3.92 | +0.37 (0.30 to 0.44) |
+| 1 s | 0.44 | +0.03 (0.01 to 0.05) | 4.46 | +0.08 (0.03 to 0.12) |
+| 3 s | 0.46 | -0.01 (-0.02 to 0.00) | 4.52 | +0.06 (0.01 to 0.10) |
+
+Its settings hardly matter there (prior 3, 4 or 6 points; 1.6, 2.4 or 3.2 standard errors; 15 or 30
+candidates), so it is tested as it was first written.
+
+**Runs.** ENABLE, one thread each, full games, no history, played to full size, no interim looks.
+A is built at the commit that adds this section, B is the default search of `main` at `ed16b49`.
+
+| Run | A | B | Time a move | Pairs | Seed |
+|---|---|---|---|---|---|
+| `halves-0.1s` | `champion:halve=1` | `champion` | 0.1 s | 8,000 | 9801 |
+| `halves-0.3s` | `champion:halve=1` | `champion` | 0.3 s | 8,000 | 9802 |
+| `halves-1s` | `champion:halve=1` | `champion` | 1 s | 8,000 | 9803 |
+| `halves-1s-for-3s` | `champion:halve=1` | `champion` | A 1 s, B 3 s | 6,000 | 9804 |
+
+With the pair-score SD of 0.311 seen before, 8,000 pairs give a 95% interval of ±0.7 points of
+score and 6,000 of ±0.8.
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of
+the pairs, `tools/analyze.py`):
+
+1. `halve=1` becomes the default for searches of up to 1 s of one thread's time if the intervals
+   of `halves-0.1s` and `halves-0.3s` both lie entirely above 50% and the lower end of `halves-1s`
+   is above 49%. If one of the three fails, the default stays.
+2. If the lower end of `halves-1s-for-3s` is above 49%, the page may think a third as long as
+   before in its timed searches, with `halve=1`. This says "no more than one point worse", not
+   "as strong".
+
+Every result is reported whatever it is. Nothing here says anything about searches longer than 3 s
+or about other engines.
+
+### Results of section 15 (22 December 2026): rule 1 is met; short searches are shared out by halves
+
+Three of the four runs are finished, each played to its full size: 48,000 games without an illegal
+move or a crash. Logs without the moves of the games: `halves-0.1s.jsonl.gz`,
+`halves-0.3s.jsonl.gz`, `halves-1s.jsonl.gz` (the moves are in the runs' own artifacts for 90 days).
+
+| Run | Pairs | Score of `halve=1` (95%) | Elo (95%) | Spread a game (95%) | Rule 1 |
+|---|---|---|---|---|---|
+| [`halves-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51138609006) | 8,000 | **52.38%** (51.69% to 53.08%) | +17 (+12 to +21) | +6.2 (+4.9 to +7.5) | met (above 50%) |
+| [`halves-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51145347615) | 8,000 | **51.28%** (50.62% to 51.96%) | +9 (+4 to +14) | +3.8 (+2.5 to +5.0) | met (above 50%) |
+| [`halves-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51160151693) | 8,000 | 49.99% (49.39% to 50.57%) | 0 (−4 to +4) | +0.4 (−0.6 to +1.5) | met (lower end above 49%) |
+
+**Decision: `halve=1` becomes the default for searches of up to 1 s of one thread's time,** as rule 1
+fixed beforehand. It applies where the engine looks for a move to play; hints and reviews, which
+show the values of several moves, search as before.
+
+The development positions had pointed the same way and to about the same size: 0.17 points of
+winning chance a move in the middle game and 0.68 late in the game at 0.1 s are about 2.9 points of
+score a game, and the match gave 2.4.
+
+Time a move at 0.1 s, from 1,500 games of the first run: `halve=1` took 101 ms (median; 95% of its
+moves within 102 ms, 99% within 104), the old default 104 ms (119, 130), because it planned its
+search in one go from the first few iterations. So the winner had the shorter time. Since then no
+batch of a timed search is planned to take more than half of the time left.
+
+The fourth run, `halves-1s-for-3s` (rule 2), is still being played; its result follows here whatever it is.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled

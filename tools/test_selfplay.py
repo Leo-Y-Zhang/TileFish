@@ -132,3 +132,26 @@ def test_checker_rejects_damaged_shards(tmp_path):
     damaged("board.tsv", [good[0], good[1].replace("/", "/1", 1)] + good[2:])  # a row of 16
     damaged("cut.tsv", ["\n".join(good)[:-5]])  # the last line cut short
     assert sc.check(str(out), games=3)["games"] == 3
+
+
+def test_judges_moves_of_every_position_with_tiles_in_the_bag(tmp_path):
+    plain, judged, again = (tmp_path / n for n in ("plain.tsv", "judged.tsv", "again.tsv"))
+    run(plain, 3, 5, "sample", "all")
+    run(judged, 3, 5, "sample", "all", "candidates", 4, "deals", 2)
+    run(again, 3, 5, "sample", "all", "candidates", 4, "deals", 2, "threads", 3)
+    assert judged.read_bytes() == again.read_bytes()
+    lines = data_lines(judged)
+    with_bag = [line for line in data_lines(plain) if int(line.split("\t")[2]) > 0]
+    assert [line.rsplit("\t", 1)[0] for line in lines] == with_bag and 20 < len(lines) < len(data_lines(plain))
+    assert sc.check(str(judged), games=3)["positions"] == len(lines)
+    for line in lines:
+        moves = [m.split("|")[0] for m in line.split("\t")[6].split(";")]
+        assert len(moves) == 4 and (int(line.split("\t")[2]) < 7 or len(set(moves)) == 4)
+    head = judged.read_text(encoding="utf-8").split("\n")[0]
+    for name, text in (("few", head + "\n" + lines[0].rsplit(";", 1)[0]), ("sure", head + "\n" + lines[0].replace("|0.", "|1.", 1)),
+                       ("six", head + "\n" + lines[0].rsplit("\t", 1)[0]), ("head", head.rsplit(" ", 1)[0] + "\n" + lines[0])):
+        (tmp_path / name).write_text(text + "\n", encoding="utf-8", newline="")
+        with pytest.raises(sc.CheckError, match="moves|fields|go together"):
+            sc.check(str(tmp_path / name))
+    for bad in (["candidates", 4], ["deals", 2], ["candidates", 1, "deals", 2], ["candidates", 17, "deals", 2]):
+        assert run(tmp_path / "bad.tsv", 1, 1, *bad, check=False).returncode == 2

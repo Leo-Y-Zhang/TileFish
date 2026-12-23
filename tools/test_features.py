@@ -8,6 +8,7 @@ SELFPLAY_BIN overrides the path of the binary.  The cross-sets are checked again
 list itself, independently of the engine's move generator.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -19,6 +20,7 @@ BIN = os.environ.get("SELFPLAY_BIN", os.path.join(ROOT, "selfplay"))
 LEX = os.path.join(ROOT, "ENABLE.txt")
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import features as ft  # noqa: E402
+import judged_luck as jl  # noqa: E402
 
 # An independent copy of the tile distribution and the board (tilefish.cpp TILE_COUNT, LAYOUT).
 TILE_COUNT = [2, 9, 2, 2, 4, 12, 2, 3, 2, 9, 1, 1, 4, 2, 6, 8, 2, 1, 6, 4, 6, 4, 2, 2, 1, 2, 1]
@@ -242,3 +244,93 @@ def test_a_file_cut_short_is_refused(shard, tmp_path):
     cut.write_bytes(data[:-1])
     with pytest.raises(ValueError):
         ft.read(cut)
+
+
+def test_moves_judged_in_a_position_become_records_that_share_their_deals(tmp_path):
+    plain, judged, one, four = (tmp_path / n for n in ("plain.tsv", "judged.tsv", "one.feat", "four.feat"))
+    run(LEX, plain, 40, 4244, "sample", "all")
+    run(LEX, judged, 40, 4244, "sample", "all", "candidates", 4, "deals", 1, "threads", 2)
+    run("features", LEX, plain, one, "after", "deals", 1)
+    run("features", LEX, judged, four, "after")
+    meta, _, recs = ft.read(four)
+    assert (meta["view"], meta["candidates"], meta["deals"]) == ("after", "4", "1")
+    with open(judged, encoding="utf-8") as f:
+        lines = [line.rstrip("\n").split("\t") for line in f if not line.startswith("#")]
+    recs = recs.reshape(len(lines), 4)
+
+    # The first move is the static player's: its record is the one made from the game itself, look ahead and all.
+    known = {(int(r["game"]), int(r["ply"])): r for r in ft.read(one)[2]}
+    compared = 0
+    for r in recs[:, 0]:
+        k = known.get((int(r["game"]), int(r["ply"])))
+        assert (k is None) == (r["ply"] < 4)  # the game did not go on with it in the random opening
+        if k is not None:
+            compared += 1
+            for n in ft.RECORD_AFTER.names:
+                assert np.array_equal(r[n], k[n]), n
+            assert abs(r["ahead_win"] - k["ahead_win"]) < 1e-5 and abs(r["ahead_spread"] - k["ahead_spread"]) < 1e-3
+    assert compared > 500
+
+    # Every record is the position after the move its line names.
+    kinds = {"exch": 0, "pass": 0, "play": 0}
+    for (game, ply, _, cgp, spread, _, moves), group in zip(lines, recs):
+        board, rack, scores = cgp.split(" ")[:3]
+        board = parse_board(board)
+        was = np.array([letter | (ft.BLANK_BIT if blank else 0) for letter, blank in board])
+        for text, r in zip(moves.split(";"), group):
+            move, win, points = text.split("|")
+            assert (int(r["game"]), int(r["ply"]), int(r["final_spread"])) == (int(game), int(ply), int(spread))
+            assert abs(r["ahead_win"] - float(win)) < 1e-6 and abs(r["ahead_spread"] - float(points)) < 1e-3
+            gone = np.array(rack_counts(rack.split("/")[0])) - r["rack"]
+            new = r["board"][np.flatnonzero(r["board"] != was)]
+            word = move.split(" ")[-1]
+            kind = move.split(" ")[0] if move.split(" ")[0] in kinds else "play"
+            kinds[kind] += 1
+            if kind == "play":
+                assert np.array_equal(gone, np.bincount([0 if t & ft.BLANK_BIT else t & 31 for t in new], minlength=27))
+                laid = re.sub(r"\(.*?\)", "", word)
+                assert sorted(laid.upper()) == sorted(chr(64 + (int(t) & 31)) for t in new) and r["my_score"] > int(scores.split("/")[0])
+            else:
+                assert len(new) == 0 and r["my_score"] == int(scores.split("/")[0])
+                assert np.array_equal(gone, rack_counts(word if kind == "exch" else ""))
+    assert kinds["play"] > 1000 and kinds["exch"] > 20
+
+    # What the static evaluation misses, luck above all, is much the same for the moves of a position.
+    off = recs["ahead_win"].astype(float) - 1 / (1 + np.exp(-recs["base_logit"].astype(float)))
+    shared = 1 - (off[:, 1:] - off[:, :1]).var() / (off[:, 1:].var() + off[:, 0].var())
+    print(f"luck shared by the moves of a position: {shared:.2f}")
+    assert shared > 0.3
+
+    for bad in ([], ["after", "deals", 2]):
+        assert run("features", LEX, judged, tmp_path / "bad.feat", *bad, check=False).returncode == 2
+    text = judged.read_text(encoding="utf-8").split("\n")
+    for wrong in ("8D ZZZZZ", "exch ZZZZZ"):
+        line = text[1].split("\t")
+        (tmp_path / "bad.tsv").write_text("\n".join([text[0], "\t".join(line[:6] + [wrong + line[6][line[6].index("|"):]]), ""]), encoding="utf-8")
+        assert run("features", LEX, tmp_path / "bad.tsv", tmp_path / "bad.feat", "after", check=False).returncode == 1
+    assert not (tmp_path / "bad.feat").exists()
+
+
+def test_the_luck_of_a_look_ahead_is_told_from_what_moves_are_worth(tmp_path, capsys):
+    # Made-up positions: 8 moves truly 2 points apart (standard deviation), 12 points of luck a deal, and a static evaluation that sees nothing.
+    rng = np.random.default_rng(1)
+    true, luck = 0.5 + 0.02 * rng.standard_normal((20000, 8)), 0.12 * rng.standard_normal((20000, 8, 64))
+    looks = [(k, true + luck[:, :, :k].mean(2)) for k in (16, 1, 64, 4)]
+    for r, deals in zip(jl.study(looks, np.full((20000, 8), 0.5)), (1, 4, 16), strict=True):
+        noise = 0.12 ** 2 / deals
+        assert r["deals"] == deals and r["left"] == pytest.approx(noise / (noise + 0.02 ** 2), abs=0.006)
+        # The best of 8 by such a look: 1.4236 standard deviations up on what it sees, of which this share is real.
+        assert abs(r["gain"] - 100 * 0.02 ** 2 / (noise + 0.02 ** 2) ** 0.5 * 1.4236) < 4 * r["error"]
+    # Real shards: the deals of a shorter look are the first ones of a longer look.
+    shards = [tmp_path / f"d{d}.tsv" for d in (1, 2, 4)]
+    for d, path in zip((1, 2, 4), shards):
+        run(LEX, path, 60, 4245, "sample", 4, "candidates", 6, "deals", d)
+    run("features", LEX, shards[2], tmp_path / "d4.feat", "after")
+    jl.main([str(p) for p in shards] + ["--base", str(tmp_path / "d4.feat")])
+    assert "240 positions, 6 moves each" in capsys.readouterr().out
+    one, two, four = (jl.read(p)[2] for p in shards)
+    for later in (2 * two - one, 2 * four - two):  # the second deal alone, and the third and the fourth
+        assert later.min() > -1e-4 and later.max() < 1 + 1e-4
+    run(LEX, tmp_path / "other.tsv", 60, 4246, "sample", 4, "candidates", 6, "deals", 8)
+    with pytest.raises(SystemExit, match="the same moves"):
+        jl.main([str(shards[0]), str(tmp_path / "other.tsv")])

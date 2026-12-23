@@ -62,9 +62,13 @@ def test_the_rule_is_the_engines():
 
 def test_quick_choices_are_set_against_the_best_static_move():
     # The static favourite is the second finalist; the third is 3 points better and the first is 1 better.
-    p = {"st": [30.0, 35.0, 20.0], "t": [0.0, -0.01, 0.02], "a": [0.50, 0.49, 0.53], "q": {"0.1": 1, "1": 2, "4": -1}}
-    rows = {r["choice"]: r["gain"] for r in nnstudy.quick([p, p], 200)}
-    assert rows["search 0.1 s"] == 0 and rows["search 1 s"] == pytest.approx(3) and "search 4 s" not in rows
+    p = {"i": 0, "post": [0.0] * 3, "st": [30.0, 35.0, 20.0], "t": [0.0, -0.01, 0.02], "a": [0.50, 0.49, 0.53],
+         "q": {"0.1": 0, "1": 2, "4": -1, "champion:time=1": 1}}
+    both = nnstudy.quick([p, dict(p, i=1, q={"0.1": 1, "1": 2, "4": -1, "champion:time=1": 1})], 200)
+    rows = {r["choice"]: r["gain"] for r in both}
+    assert rows["search 0.1 s"] == 0.5 and rows["search 1 s"] == pytest.approx(3) and "search 4 s" not in rows
+    less = {r["choice"]: r["less"]["gain"] for r in both if "less" in r}  # than the study's first choice, position by position
+    assert less == {"search 1 s": pytest.approx(2.5), "champion:time=1": pytest.approx(-0.5)}
     assert rows["the study's search"] == pytest.approx(1)
     assert rows["net, first look + 0.0 x equity"] == pytest.approx(3)
     assert rows["net, first look + 0.004 x equity"] == pytest.approx(0)  # 0.62, 0.63 and 0.61
@@ -72,11 +76,15 @@ def test_quick_choices_are_set_against_the_best_static_move():
 
 def test_first_looks_are_scored_on_positions_judged_before(tmp_path):
     truth = {"i": 4, "bag": 30, "m": ["8D CAT", "8D ACT", "exch Q"], "st": [30.0, 35.0, 20.0], "t": [0.0, -0.01, 0.02], "q": {"1": 0}}
-    looks = {"i": 4, "bag": 30, "m": ["exch Q", "8D CAT", "8D ACT"], "a": [0.53, 0.50, 0.49], "as": [7.0, 9.0, 8.0], "q": {}}  # in another order
+    looks = {"i": 4, "bag": 30, "m": ["exch Q", "8D CAT", "8D ACT"], "a": [0.53, 0.50, 0.49], "as": [7.0, 9.0, 8.0],  # in another order
+             "q": {"champion:time=1": 0, "champion:time=2": 2, "champion:time=3": -1}}
     other = dict(truth, i=5)
     got = nnstudy.judged([looks], [truth, other])
     assert len(got) == 1 and got[0]["a"] == [0.50, 0.49, 0.53] and got[0]["as"] == [9.0, 8.0, 7.0] and got[0]["t"] == truth["t"]
-    rows = {r["choice"]: r["gain"] for r in nnstudy.quick(got * 2, 200)}
+    assert got[0]["q"] == {"champion:time=1": 2, "champion:time=2": 1, "champion:time=3": -1}  # the same moves, by the old order
+    assert nnstudy.judged([dict(looks, q={})], [truth])[0]["q"] == {"1": 0}
+    rows = {r["choice"]: r["gain"] for r in nnstudy.quick(got + [dict(got[0], i=5)], 200)}
+    assert rows["champion:time=1"] == pytest.approx(3) and "the study's search" not in rows  # it did not say what its search liked
     assert rows["net, first look at the spread"] == pytest.approx(1) and rows["net, first look + 0.0 x equity"] == pytest.approx(3)
     with pytest.raises(SystemExit, match="8D ACT"):
         nnstudy.judged([dict(looks, m=["exch Q", "8D CAT", "8D TAC"])], [truth])
