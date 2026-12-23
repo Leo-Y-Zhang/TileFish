@@ -13,7 +13,7 @@ mkdir -p "$OUT/data"
 # and faster than the JavaScript-based ones) and an 8 MB stack as on Linux, for every
 # thread (the move generator keeps large tables on it).  The second also uses WebAssembly's
 # vector instructions (Chrome 91, Firefox 89, Safari 16.4), which make its simulation 1.3
-# times as fast; a browser without them cannot start it and takes the first (web/worker.js).
+# times as fast; a browser without them is given the first (web/worker.js).
 EM="-O3 -std=c++17 -fwasm-exceptions tilefish.cpp -sMODULARIZE=1 -sENVIRONMENT=worker,node -sALLOW_MEMORY_GROWTH=1
   -sSTACK_SIZE=8MB -sEXPORTED_FUNCTIONS=_tf_run -sEXPORTED_RUNTIME_METHODS=ccall,FS --no-entry"
 em++ $EM -sEXPORT_NAME=Tilefish -sMAXIMUM_MEMORY=2GB -o "$OUT/tilefish.js"
