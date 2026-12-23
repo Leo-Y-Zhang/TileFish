@@ -664,14 +664,18 @@ class Lexicon {
       err = "cannot open " + path;
       return false;
     }
-    std::vector<unsigned char> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ostringstream all;  // many times as fast as one character after another
+    all << in.rdbuf();
+    const std::string buf = all.str();
     if (buf.size() < 8 || buf.size() % 4) {
       err = "not a KWG file (size)";
       return false;
     }
     std::vector<u32> nd(buf.size() / 4);
-    for (size_t i = 0; i < nd.size(); ++i)
-      nd[i] = (u32)buf[4 * i] | ((u32)buf[4 * i + 1] << 8) | ((u32)buf[4 * i + 2] << 16) | ((u32)buf[4 * i + 3] << 24);
+    for (size_t i = 0; i < nd.size(); ++i) {
+      const unsigned char* p = reinterpret_cast<const unsigned char*>(buf.data()) + 4 * i;
+      nd[i] = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+    }
     for (size_t i = 2; i < nd.size(); ++i)
       if (child(nd[i]) >= nd.size() || child(nd[i]) == 1 || label(nd[i]) > 26 ||
           (is_end(nd[i]) ? false : i + 1 == nd.size() || label(nd[i + 1]) <= label(nd[i]))) {
