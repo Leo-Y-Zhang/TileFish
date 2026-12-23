@@ -81,6 +81,12 @@ def test_gcg_of_a_hundred_thousand_passes(small, tmp_path):
     assert "too many moves" in ask(small, "ui import " + f)
 
 
+def test_move_whose_row_does_not_fit_a_number(small):
+    # 4294967304 was read as 8.
+    out = ask(small, "cgp %s AEINRST/ 0/0 0" % EMPTY, "move 4294967304H AT", "move H4294967304 AT", "showcgp")
+    assert out.count("error") >= 2 and EMPTY + " AEINRST/" in out
+
+
 # --- compiled word lists --------------------------------------------------------------------
 
 @pytest.fixture(scope="session")

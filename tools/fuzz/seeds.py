@@ -118,7 +118,7 @@ def main():
     with open(os.path.join(root, "ENABLE.win")) as f:
         put("win", "enable", f.read())
 
-    for i in range(12):
+    for i in range(16):
         put("net", "shape%d" % i, bytes([i, i, 7 * i]) + b"".join(struct.pack("<I", 9000 * k + i)[:3] + struct.pack("<f", k - 2) for k in range(4)))
     put("net", "huge", bytes([3, 0, 0]) + struct.pack("<I", 40)[:3] + struct.pack("<f", 1e38))
     put("net", "text", "tilefish-nn v1 tokens=lines view=after base=static layers=1 width=16 heads=1 ff=1 lexicon=small sha256=0\n")

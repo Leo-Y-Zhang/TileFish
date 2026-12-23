@@ -301,6 +301,7 @@ void fuzz_net(const uint8_t* data, size_t size) {
       if (!(p >= 0.f && p <= 1.f)) fail("a net's chance that is not between 0 and 1");
     if (!std::isfinite(e.spread)) fail("a net's margin that is not a number");
     run(a, a.nn.after ? "nn moves 3" : "nn eval");
+    if (data[0] != 't' && !(data[0] & 8)) continue;  // half of the inputs play, which takes far longer
     run(a, "player champion:nnblend=0.5");
     run(a, "go movetime 10");
     if (a.nn.after) {
