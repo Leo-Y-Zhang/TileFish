@@ -65,7 +65,9 @@ The first lines must name your list, and leave values and a win model for it; Ti
 for both lists. For Collins they end in `CSW24.klv2` and `CSW24.win`. For ENABLE:
 
 ```
-@@START@@
+lexicon ENABLE: 168551 words, 796859 graph nodes, built in 0.9s
+leave values: 914624 entries from ENABLE.leaves
+win model from ENABLE.win
 ```
 
 ## Analyse a position
@@ -81,18 +83,34 @@ tilefish> go 10
 `go 10` thinks for ten seconds:
 
 ```
-@@GO@@
+simulated 257659 iterations, 4 plies, 10.0s:
+  #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters
+  1  9E N(A)H                   21  EQRST      19.5    13.4 ( 0.1)                    +7.5 ( 0.2)  257659
+  2  2L SHR(I)                  29  ENQT       19.3    12.9 ( 0.1)    -0.6 ( 0.1)    +12.3 ( 0.2)  257659
+  3  A11 (H)ETHS                36  NQR        22.9    10.4 ( 2.5)    -3.1 ( 2.5)    +18.0 ( 3.6)     584  dropped
+  4  J9 EH                      30  NQRST      23.8     7.2 ( 4.1)    -6.2 ( 4.1)     +8.8 ( 5.7)     152  dropped
+  5  N5 HER                     19  NQST       13.6    12.5 ( 6.4)    -0.9 ( 6.4)     +8.1 ( 9.4)     104  dropped
+  6  N5 HEN                     19  QRST       14.6    10.6 ( 5.9)    -2.9 ( 5.9)     +6.9 ( 8.4)     104  dropped
+  7  J8 HER                     16  NQST       10.6    12.5 ( 6.4)    -0.9 ( 6.4)    +10.1 ( 9.7)     104  dropped
+  8  14G HE(R)N                 16  QRST       11.6    10.6 ( 5.9)    -2.9 ( 5.9)     +3.1 ( 8.0)     104  dropped
+(+/-) is the 95% margin of error. dropped = looked weaker early on, so got less of the time.
+Not settled against #1, within the margin: 5, 6, 7, 8.
+best: 9E N(A)H  (21)   [simulation]
 ```
 
-Would you have played EH for 30? Ask about your own move, and it is compared with the best one alone,
-for half of the time:
+Would you have played EH for 30? Ask about your own move. Half of the time then goes to it and the best
+play alone, and after the same table comes:
 
 ```
 tilefish> go 20 include J9 EH
 ```
 
 ```
-@@INCLUDE@@
+Your move J9 EH against it, 249950 iterations each:
+  #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters
+  1  9E N(A)H                   21  EQRST      19.5    13.4 ( 0.1)                    +7.5 ( 0.2)  249950
+  2  J9 EH                      30  NQRST      23.8     5.1 ( 0.1)    -8.3 ( 0.1)     +3.3 ( 0.1)  249950
+(+/-) is the 95% margin of error.
 ```
 
 No game record? Paste a position in CGP form, as Woogles, Macondo and MAGPIE write it, and set the rack:
@@ -132,7 +150,13 @@ tilefish> go 10
 ```
 
 ```
-@@PEG@@
+each play tried with each of the 8 tiles the bag may hold (win: with how many it wins; spread: points gained, on average):
+  13G Qu(E)RIST            win  50.0%  spread  +38.8
+  L1 Qu(OD)S               win   0.0%  spread  +32.1
+  G13 Qu(A)                win   0.0%  spread  +26.8
+  13G Qu(E)RN              win   0.0%  spread  +23.0
+  13H R(E)QuIN             win   0.0%  spread  +19.8
+best: 13G Qu(E)RIST  (50)   [pre-endgame]
 ```
 
 **The end of the game.** With the bag empty, `endgame 30` solves it. `exact` means proven; otherwise it is the best
@@ -144,7 +168,23 @@ tilefish> endgame 30
 ```
 
 ```
-@@END@@
+Solving: AAAIIVZ vs NO (spread 7)
+  endgame depth  1: best 6L IZA(R)              value   -9  0.02s
+  endgame depth  2: best 6L IZA(R)              value   -9  0.02s
+  endgame depth  3: best 6L IZA(R)              value   -9  0.02s
+  endgame depth  4: best 6L IZA(R)              value   -9  0.02s
+  endgame depth  5: best 6L IZA(R)              value   -9  0.02s  (exact)
+best: 6L IZA(R)  value -9  final spread -2  (exact)
+principal variation:  6L IZA(R)  [opp] 2L NO
+root moves:
+  6L IZA(R)                  -9
+  M11 ZI(T)I                 -11
+  1M ZI(T)                   -11
+  M11 ZI(T)                  -11
+  14M AVA                    -19
+  L11 VA(S)A                 -19
+  L11 VI(S)A                 -19
+  N8 AVA                     -22
 ```
 
 ## Analyse a whole game
@@ -157,7 +197,31 @@ Three seconds a move, and three more to compare your move with its choice where 
 Quackle save games as `.gcg`; only moves whose rack is in the record are judged.
 
 ```
-@@REVIEW@@
+Reviewing example.gcg: 25 lines, 3.0s per move, 4 thread(s)
+  #  P  rack      played                     score  engine prefers              win% lost (+/-)  spread lost  P1 win%
+  1  1  AELLRSU   8B ALLURES                   66   8D LAURELS                    1.2 ( 0.1)        3.1     68.5
+  2  2  AGNNPRY   F6 PY(R)AN                   18   E7 G(U)NNY                    0.0 ( 0.1)        0.2     74.2
+  3  1  EIINTTU   C2 INTITU(L)E                70   =                             0.0               0.0     85.1
+  ...
+ 16  2  AEGIRRS   15D (C)IGAR                  24   =                             0.0               0.0     49.9
+ 17  1  EFLNORT   2F FO(A)L                    19   14B FO(I)L                    0.6 ( 0.2)        0.6     47.9
+ 18  2  BEELRS?   I9 BELtERS                   71   I9 BELiERS                    0.0 ( 0.2)        0.0     18.4
+ 19  1  EHNQRST   J9 EH                        30   9E N(A)H                      8.3 ( 0.2)        3.9     13.4  ??
+ 20  2  AAFIJUV   14A FUJ(I)                   28   G12 JAV(A)                    4.0 ( 0.2)        0.7      8.1  ?
+ 21  1  INQRST?   13G Qu(E)RIST                50   =                             0.0               0.0     50.0
+ 22  2  AAAIIVZ   6L IZA(R)                    15   =                             0.0               0.0    100.0
+ 23  1  NO        2L NO                        10   =                             0.0               0.0    100.0
+Player 1: 12 moves, engine's choice 9 times, total win% lost 10.1, spread lost 7.5 (0.6 per move)
+Player 2: 11 moves, engine's choice 7 times, total win% lost 4.6, spread lost 1.4 (0.1 per move)
+(? = cost 2-5% win probability, ?? = more than 5%, (?) = that much, but within the margin of error)
+
+The moves that cost most:
+ 19  player 1 with EHNQRST played J9 EH for 30: 5.2% to win. Stronger:
+       9E N(A)H                     21    13.4%   +7.5 points
+       2L SHR(I)                    29    12.8%   +12.3 points
+ 20  player 2 with AAFIJUV played 14A FUJ(I) for 28: 87.9% to win. Stronger:
+       G12 JAV(A)                   15    91.9%   +2.8 points
+To look at one again: gcg example.gcg N, then go 30 include MOVE.
 ```
 
 `=` means that you played Tilefish's choice. **win% lost** is what the move cost in winning chance, with its
@@ -172,7 +236,7 @@ game turned.
 | A whole game | `review FILE 3`, about two minutes a game |
 | One position | `go 10`. Most middle-game choices settle within seconds, and more time seldom changes them |
 | Your move against its choice | `go 20 include MOVE` |
-| Two plays that stay close | `go 60 include MOVE`: four times the time halves the margin |
+| Two plays that stay close | `go 60 include MOVE`: four times the time halves the margin. Plays within half a point of win% may change places from one run to the next, and it hardly matters which you choose |
 | An endgame that is not yet `exact` | `endgame 60` or more |
 
 Tilefish uses every core; `threads 4` limits it to four.

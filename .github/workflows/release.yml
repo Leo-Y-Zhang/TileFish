@@ -257,6 +257,11 @@ jobs:
           if [ -f tilefish.exe ]; then sed -i 's|"./tilefish"|"tilefish.exe"|' example.py; python=python; else python=python3; fi
           $python example.py | tr -d '\r' | tee said.txt
           grep -q "^simulation best: E5 AN" said.txt
+          for i in 1 2; do # one thread, a fixed amount of work and a seed: the same answer every time
+            printf '%s\n' "player champion:iters=2000,time=1000,seed=7" "cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0" "go json" quit |
+              ./tilefish --quiet --threads 1 | grep '^{' | sed 's/"seconds":[0-9.]*//' > "same$i.txt"
+          done
+          test -s same1.txt && cmp same1.txt same2.txt
 
   publish:
     name: Attest and publish

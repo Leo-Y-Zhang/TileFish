@@ -73,6 +73,16 @@ class Output(unittest.TestCase):
         text = run(f"gcg {GAME} 21", f"go 5 include {move}")
         self.assertRegex(text, r"\nYour move " + re.escape(move) + r": win \d+\.\d%, value [-+]\d+\.\d; its choice: ")
 
+    def test_the_same_answer_every_time(self):
+        # As docs/PROGRAMMERS.md says it: one thread, a fixed amount of work and a seed.
+        def answer(seed):
+            text = run("threads 1", f"player champion:iters=2000,time=1000,seed={seed}", f"gcg {GAME} 3", "go json")
+            analysis = json.loads(next(line for line in text.split("\n") if line.startswith("{")))
+            analysis.pop("seconds")
+            return analysis
+        self.assertEqual(answer(7), answer(7))
+        self.assertNotEqual(answer(7), answer(8))
+
     def test_the_other_rack_is_not_shown_as_known(self):
         cgp = "15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0"
         self.assertIn(cgp + " lex", run("cgp " + cgp, "showcgp"))

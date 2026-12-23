@@ -95,11 +95,16 @@ for m in result["moves"][:4]:
 It prints (yours will differ in the last digits, as a timed search is not repeatable):
 
 ```
-@@PYTHON@@
+simulation best: E5 ANTSIER
+E5 ANTSIER        84 points  win 76.7%  value +85.4
+E5 ANESTRI        84 points  win 76.7%  value +85.3
+E5 RETSINA        84 points  win 76.7%  value +85.5
+H8 (T)ERTIANS     77 points  win 75.3%  value +80.7
 ```
 
 On Windows the program is `tilefish.exe`. For the same answer every time use one thread and a fixed
-amount of work instead of a time: `player champion:iters=2000,time=1000`, `--threads 1`, then `go json`.
+amount of work, with a seed, instead of a time: `--threads 1`, `player champion:iters=2000,time=1000,seed=7`,
+then `go json`.
 
 ## Tests
 

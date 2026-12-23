@@ -6280,6 +6280,7 @@ struct EngineConfig {
         c.halve_up_to = 0;
       }
       else if (k == "threads") c.threads = (int)v;
+      else if (k == "seed") c.sim.seed = std::strtoull(kv.second.c_str(), nullptr, 10);  // the same draws every time (0: other ones)
       else if (k == "z") c.sim.prune_z = v;
       else if (k == "tau") c.sim.shrink_tau = v;
       else if (k == "keep") c.sim.keep = clampd(v, 0, 1);
@@ -7778,7 +7779,7 @@ struct App {
     quit
 Player SPECs: static (no search), static+ (static + endgame solvers), sim (fast search),
 champion (full strength).  Options: time=S iters=N plies=N cands=N threads=N win=0|1
-eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,plies=3
+eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N seed=N   e.g.  champion:time=30,plies=3
 )";
   }
 
