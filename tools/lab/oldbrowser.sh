@@ -1,7 +1,9 @@
 #!/bin/bash
-# Lab: the page of commit REF in a browser without vector instructions: the engine alone, then the whole page test.   oldbrowser.sh REF
+# Lab: the page of commit REF in a browser without vector instructions: the engine alone, then the whole page test.   oldbrowser.sh REF [on]
+#   (on: leave them on, to see what the test says of the same version in the same place)
 set -e
 git worktree add -q /tmp/page "$1"
+export MODE=${2:-off}
 git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
 (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
 . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
@@ -16,6 +18,7 @@ docker pull -q mcr.microsoft.com/playwright:v1.56.1-noble > /dev/null
 in_box node web/oldbrowser.js web/dist && echo "RESULT: engine check passes" || echo "RESULT: engine check FAILS"
 # The whole page test, with that browser and no other: no falling back to one that has them.
 python3 - <<'Y'
+import os
 s = open("web/ui-test.js").read()
 a = s.index("async function launch() {"); b = s.index("\n}\n", a)
 s = s[:a] + """async function launch() {
@@ -26,8 +29,12 @@ s = s[:a] + """async function launch() {
   console.log("LAUNCH: vector instructions " + (on ? "on" : "off"));
   if (on) throw new Error("vector instructions are on");
   return browser;""" + s[b:]
+if os.environ["MODE"] == "on":
+    s = s.replace('{ args: ["--js-flags=--no-enable-sse4-1"] }', "").replace('if (on) throw new Error("vector instructions are on");', "")
 open("web/ui-test.js", "w").write(s)
 Y
 timeout 1500 docker run --rm --ipc=host -v /tmp/page:/page -w /page mcr.microsoft.com/playwright:v1.56.1-noble node web/ui-test.js > /tmp/ui.txt 2>&1 && echo "RESULT: page test passes" || echo "RESULT: page test FAILS"
-grep "LAUNCH" /tmp/ui.txt | sort | uniq -c
-grep -E "FAIL|rror" /tmp/ui.txt | head -12 | cut -c1-220; tail -3 /tmp/ui.txt | cut -c1-220
+echo "$1 $MODE: $(grep "LAUNCH" /tmp/ui.txt | sort | uniq -c | tr '\n' ' ')"
+grep -nE "FAIL|rror|imeout" /tmp/ui.txt | cut -c1-300 | head -30
+echo "lines: $(wc -l < /tmp/ui.txt)"; tail -4 /tmp/ui.txt | cut -c1-300
+mkdir -p "$GITHUB_WORKSPACE/out"; cp /tmp/ui.txt "$GITHUB_WORKSPACE/out/ui-$1-$MODE.txt"
