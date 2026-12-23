@@ -106,6 +106,7 @@ def test_wrong_commands(e):
                 "cgp " + EMPTY.replace("15", "99999999999", 1) + " A/ 0/0 0", "cgp " + OPENING + " -var wordsmog",
                 "cgp " + EMPTY + " AE!/ 0/0 0", "cgp " + SCATTER + " AEINRST/ 0/20 0 -lm 8G.S(DOG)TER 10",
                 "cgp " + SCATTER + " AEINRST/ 0/20 0 -lm 8N.CATTER 10"):
+        assert e.ask("position cgp " + OPENING) == []
         said = e.ask("position " + bad)
         assert said and said[0].startswith("info string error bad-position"), bad
         assert e.ask("go gen") == ["info string error no-position"], bad  # nothing of the refused one is kept
