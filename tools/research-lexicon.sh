@@ -44,7 +44,7 @@ for f in "$LEX.kwg" "$LEX.klv2"; do
   fi
   echo "downloading $f"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$f.part" "$URL/$f" || true
+    curl -fsSL --retry 5 --retry-all-errors -o "$f.part" "$URL/$f" || true
   else
     wget -q -O "$f.part" "$URL/$f" || true
   fi

@@ -6288,6 +6288,9 @@ struct EngineConfig {
   // Searches for a move to play that may take up to this many seconds of one thread's time are shared out by halves
   // (SimParams::halve; experiments/README.md, section 15).  `halve=0` and `halve=1` decide it for searches of any length.
   double halve_up_to = 1.0;
+  // So are the champion's of this many seconds and more, which also look four plies ahead and play out to the end of the game
+  // from 13 tiles in the bag (section 18).  0: never; `halve`, `plies`, `playout` and `deep` turn it off.
+  double deep_from = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
   // "static", "sim", "champion", optionally followed by ":key=value,key=value".
@@ -6323,6 +6326,7 @@ struct EngineConfig {
       c.sim.max_candidates = 30;
       c.endgame_time = 12.0;
       c.peg_time = 12.0;
+      c.deep_from = 3.0;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -6334,6 +6338,7 @@ struct EngineConfig {
       const std::string& k = kv.first;
       const double v = std::atof(kv.second.c_str());
       if (k.empty()) continue;
+      if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = 0;
       if (k == "time") {
         c.sim.time_limit = v;
         c.endgame_time = v;
@@ -6576,7 +6581,13 @@ class Engine {
         SimParams sp = cfg.sim;
         sp.threads = std::max(sp.threads, cfg.threads);
         sp.time_limit = std::max(0.02, cfg.sim.time_limit - (now_s() - t_start));
-        if (cfg.halve_up_to > 0 && cfg.include.empty() && cfg.sim.time_limit * sp.threads <= cfg.halve_up_to + 1e-9) sp.halve = true;
+        const double thread_time = cfg.sim.time_limit * sp.threads;
+        if (cfg.halve_up_to > 0 && cfg.include.empty() && thread_time <= cfg.halve_up_to + 1e-9) sp.halve = true;
+        if (cfg.deep_from > 0 && cfg.include.empty() && thread_time >= cfg.deep_from - 1e-9) {
+          sp.halve = true;
+          sp.plies = 4;
+          sp.playout_bag = 13;
+        }
         const bool can_ask = net_ && net_->loaded() && net_->after;
         std::vector<double> priors;
         const double t_net0 = now_s();
@@ -8553,7 +8564,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       EngineConfig c = cfg;
       c.threads = c.sim.threads = threads;
       c.sim.time_limit = c.endgame_time = c.peg_time = secs;
-      c.halve_up_to = 0;  // a hint shows the values of several moves, not only the best one
+      c.halve_up_to = c.deep_from = 0;  // a hint shows the values of several moves, not only the best one
       c.endgame_nodes = nodes;
       const Position P = Position::from_game(game);
       Decision D = eng().choose(P, c, false);
@@ -10160,18 +10171,23 @@ inline void App::cmd_selftest(bool quick) {
           fmt("short searches by halves: %d of %d end with two moves, the better half went on in %d of %d, %.0f%% of the work, %.4f a move lost",
               halved, tested, better, rounds, 100.0 * (double)work / (double)std::max(1L, uniform), lost / std::max(1, tested)));
   }
-  // 7g. Which searches are shared out by halves: those for a move to play of up to a second of one thread's time, unless
-  //     `halve` says otherwise.  And no batch of a search is planned to take more than half of the time left to it.
+  // 7g. Which searches are shared out by halves: those for a move to play of up to a second of one thread's time, and the
+  //     champion's of 3 s and more, which look four plies ahead, unless an option says otherwise.  And no batch of a search
+  //     is planned to take more than half of the time left to it.
   {
     const struct {
       const char* player;
       int threads;
       const char* include;
       bool halved;
-    } cases[] = {{"champion:time=1,iters=8", 1, "", true},          {"champion:time=1.01,iters=8", 1, "", false},
-                 {"champion:time=0.5,iters=8", 2, "", true},        {"champion:time=0.6,iters=8", 2, "", false},
-                 {"champion:time=0.5,iters=8,halve=0", 1, "", false}, {"champion:time=3,iters=8,halve=1", 2, "", true},
-                 {"champion:time=0.5,iters=8", 1, "pass", false}};
+      int plies;
+    } cases[] = {{"champion:time=1,iters=8", 1, "", true, 2},          {"champion:time=1.01,iters=8", 1, "", false, 2},
+                 {"champion:time=0.5,iters=8", 2, "", true, 2},        {"champion:time=0.6,iters=8", 2, "", false, 2},
+                 {"champion:time=0.5,iters=8,halve=0", 1, "", false, 2}, {"champion:time=2,iters=8,halve=1", 1, "", true, 2},
+                 {"champion:time=0.5,iters=8", 1, "pass", false, 2},   {"champion:time=3,iters=8", 1, "", true, 4},
+                 {"champion:time=1.5,iters=8", 2, "", true, 4},        {"champion:time=2.99,iters=8", 1, "", false, 2},
+                 {"champion:time=9,iters=8,plies=2", 1, "", false, 2}, {"champion:time=9,iters=8,halve=0", 1, "", false, 2},
+                 {"champion:time=9,iters=8", 1, "pass", false, 2},     {"sim:time=9,iters=8", 1, "", false, 2}};
     Rng rr(47);
     Game g;
     g.reset(rr);
@@ -10186,7 +10202,7 @@ inline void App::cmd_selftest(bool quick) {
       const Decision D = eng().choose(P, ec);
       const bool halved = D.info.find("\"halve\":1") != std::string::npos;
       ++tested;
-      right += D.method == "simulation" && halved == c.halved;
+      right += D.method == "simulation" && halved == c.halved && D.info.find(fmt("\"plies\":%d,", c.plies)) != std::string::npos;
     }
     int plans = 0, long_ones = 0, idle = 0;
     for (int iters = 2; iters < 40000; iters += iters / 3 + 1)
@@ -10198,7 +10214,7 @@ inline void App::cmd_selftest(bool quick) {
             long_ones += batch > n && batch - 1 > 0.5 * std::max(0.0, left) / std::max(1e-7, per);
             idle += batch < n || (left > 1 && per < 0.001 && batch < 48);
           }
-    check(right == tested && tested == 7 && plans > 500 && !long_ones && !idle,
+    check(right == tested && tested == 14 && plans > 500 && !long_ones && !idle,
           fmt("which searches are shared out by halves: %d of %d right; %d batches planned, %d too long, %d too short%s", right, tested, plans,
               long_ones, idle, err.c_str()));
   }

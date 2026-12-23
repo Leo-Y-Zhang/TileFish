@@ -1406,7 +1406,178 @@ moves within 102 ms, 99% within 104), the old default 104 ms (119, 130), because
 search in one go from the first few iterations. So the winner had the shorter time. Since then no
 batch of a timed search is planned to take more than half of the time left.
 
-The fourth run, `halves-1s-for-3s` (rule 2), is still being played; its result follows here whatever it is.
+**Rule 2: met by the smallest step there is, and not used for now.**
+[`halves-1s-for-3s`](https://github.com/TilefishDev/TileFish/actions/runs/51192969772) (12,000 games, no illegal move or
+crash; log `halves-1s-for-3s.jsonl.gz`): with 1 s a move `halve=1` scored 49.66% against the old default with 3 s, and lost 1.5
+points a game (2.7 to 0.4). The registered interval is 49.00% to 50.33%; unrounded its lower end is 49.004%, the
+first possible value above 49%, and with other random numbers for the bootstrap it falls on either side (48.99% to 49.03% in
+twelve tries). So thinking a third as long costs about a third of a point of score, at most about one. The rule says that the page
+*may* think 1 s instead of 3; its levels stay as they are until section 18 has shown what 3 s can give.
+
+## 16. Against the current versions of four other engines at 0.1, 0.3 and 1 second a move (registered 23 December 2026, before any game)
+
+**Question.** Is Tilefish, with the short search that section 15 made its default, stronger than the
+other engines people can get, when both have a second or less for a move? The matches of October
+(sections 3 to 12) say nothing about it: they were played at 5 to 60 s a move, and since then
+MAGPIE has repaired two mistakes in searches cut short by the clock and Macondo 1.0 has a new engine
+that is more than twice as fast.
+
+**The engines**, each built from its own source at a pinned commit by `experiment.yml`, on one thread in
+every phase of the game, with the settings that the trials of 22 December found strongest at that time a move
+(or, where they could not tell, the likeliest by their trend):
+
+| Engine | Commit | 0.1 s | 0.3 s | 1 s |
+|---|---|---|---|---|
+| Macondo 1.0.8 | `47c8c952c477` | `simming 2 8 leaves=0` | `simming 2 15 leaves=0` | `simming 2 25` |
+| MAGPIE, 22 December | `a855897a74b7` | `full pegbag=2 cands=7 -patrollout false` | `sim -patrollout false` | `full` |
+| Quackle, 18 December | `1c767ee38227` | `speedy` | `speedy` | `bogowin 45` |
+| Wolges, 18 December | `d4c31eff9b3a` | `plan field=15 plies=2 iters=1` | `plan field=30 plies=2 iters=16` | `plan field=60 plies=2 iters=250` |
+
+Tilefish is `9bca82d` with `champion`, its default. How sure the rivals' settings are: MAGPIE's were compared with
+others at all three times; Macondo's at 0.1 and 0.3 s, at 1 s they follow the trend; Quackle's at 0.3 s, at 1 s
+`bogowin 45` was only ahead of `speedy` within the error; Wolges' at 0.1 s only, at 0.3 and 1 s they are guesses.
+
+**Setup.** CSW24, one thread each, no game history sent to either (so no inference from the opponent's plays). Macondo, MAGPIE
+and Quackle play with the leave values their own projects ship today, Tilefish and Wolges with those MAGPIE shipped in October,
+which every registered match of Tilefish has used. **2,000 deal pairs a match, twelve matches:** seeds 9805 to 9808
+at 0.1 s, 9809 to 9812 at 0.3 s and 9813 to 9816 at 1 s, in the order of the table. With the
+pair-score SD of about 0.3 seen before, a match gives a 95% interval of about ±1.3 points of score. No interim
+looks; every match is played to full size and reported whatever the outcome. The trials so far (seeds
+4000 to 4999, 10 pairs a setting, 100 for a few) only checked that the adapters work; they say nothing about strength.
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs,
+`tools/analyze.py`):
+
+1. Tilefish is called stronger than an engine at a time a move only if the whole interval lies above 50%, weaker
+   only if it lies below, and otherwise level within the interval.
+2. "Stronger than every engine tested" at a time a move needs all four intervals above 50%.
+3. A match counts if for both engines 95% of the moves are within 105% of the time, and illegal moves, crashes and
+   fallbacks to a static move together are fewer than one move in a hundred. One that fails is repaired, played again
+   with a fresh seed, and both are reported.
+4. Macondo and Wolges stop when their own rule calls the best move settled; in the trials they used 0.55 and 0.59 s
+   of a second, Tilefish 0.92. Macondo's rule is a setting (BestBot's own 99%): if Tilefish wins at 0.3 or 1 s, that match is
+   played again with `stopcondition=99.9` (seeds 9817 and 9818), and "stronger" stands only if it wins both.
+5. Every claim names the version, the setting and the time a move. Wins over settings marked as guesses above are wins
+   against those settings, not against the engine at its best.
+
+Nothing here says anything about longer times, several threads, other word lists, or engines not in the table. Crab,
+which was first released on 22 December, gets its own section once its adapter is proven.
+
+### Results of section 16 (23 December 2026): stronger than Quackle and Wolges, level with Macondo and MAGPIE
+
+All twelve matches were played to full size, 48,000 games, and pass rule 3. One part of `rivals-wolges-1s` could not fetch
+the word list (GitHub answered 504) before its first game and was played again with the same deals and builds. Logs without the moves
+of the games: `rivals-ENGINE-TIME.jsonl.gz` (the moves are in the runs' own artifacts for 90 days).
+
+Tilefish's score (95%, bootstrap over 2,000 deal pairs) and points a game:
+
+| Engine | 0.1 s | 0.3 s | 1 s |
+|---|---|---|---|
+| Macondo 1.0.8 | [50.99%](https://github.com/TilefishDev/TileFish/actions/runs/51213312002) (49.59 to 52.35), +3.0 | [49.68%](https://github.com/TilefishDev/TileFish/actions/runs/51213317685) (48.30 to 51.00), +2.4 | [50.76%](https://github.com/TilefishDev/TileFish/actions/runs/51213323584) (49.54 to 51.94), +4.0 |
+| MAGPIE, 22 December | [48.84%](https://github.com/TilefishDev/TileFish/actions/runs/51213329628) (47.46 to 50.21), −1.2 | [49.36%](https://github.com/TilefishDev/TileFish/actions/runs/51213335488) (48.14 to 50.64), −0.3 | [49.28%](https://github.com/TilefishDev/TileFish/actions/runs/51213342768) (48.02 to 50.54), +1.2 |
+| Quackle, 18 December | **[56.41%](https://github.com/TilefishDev/TileFish/actions/runs/51206012914)** (55.01 to 57.79), +10.0 | **[57.25%](https://github.com/TilefishDev/TileFish/actions/runs/51206020180)** (55.83 to 58.64), +12.8 | **[54.75%](https://github.com/TilefishDev/TileFish/actions/runs/51206026223)** (53.36 to 56.14), +13.9 |
+| Wolges, 18 December | **[52.12%](https://github.com/TilefishDev/TileFish/actions/runs/51206032490)** (50.72 to 53.52), +7.5 | **[52.01%](https://github.com/TilefishDev/TileFish/actions/runs/51206038538)** (50.74 to 53.29), +9.1 | **[51.26%](https://github.com/TilefishDev/TileFish/actions/runs/51206044413)** (50.01 to 52.50), +6.5 |
+
+**Verdict under the rules.** Bold: stronger than that engine with that setting at that time a move. Against **Macondo 1.0.8 and MAGPIE Tilefish is
+level within the interval at all three times**; "stronger than every engine tested" may not be said at any of them. Rule 4 did not come
+up, because no match against Macondo was won. Wolges' settings at 0.3 and 1 s were guesses, so those are wins against
+the setting; the one at 1 s is won by the smallest step there is (the lower end is one step of 0.0125 above 50%), and other random numbers for
+the bootstrap could put it on the line.
+
+**Time a move**, mean in ms, of 100, 300 and 1,000: Tilefish 94, 278 and 915; Macondo 86, 231 and 573; MAGPIE 92, 273 and 901; Quackle 8, 10
+and 848 (`speedy` hardly searches before the endgame); Wolges 79, 220 and 624. 95% of every engine's moves were within 103% of the time. Fallbacks to a static move: at most 0.32% of an engine's moves; no illegal move.
+
+**Where Tilefish stands against MAGPIE.** At 0.1 s MAGPIE plays 1.5 to 1.7 times as many simulations a second, on the same machine, and visits
+twice as many endgame positions. At 1 s it uses its slower evaluation of the board in them, plays about as many as Tilefish, and is
+as strong. Tilefish wins 6 to 8 points a game in the turns with 1 to 7 tiles in the bag and loses 6 to 9 once it is
+empty; against Macondo it is +5 and −4 to −5. So speed, the endgame and the evaluation at the end of a simulation are where to look next.
+
+## 17. Against Crab at 0.1, 0.3 and 1 second a move (registered 23 December 2026, before any game)
+
+**Question.** The same as in section 16, for a fifth engine: Crab (`52e998af7a`, version 0.1.1, first released on
+22 December), its CPU engine, driven over the open protocol SIU by `tools/siu_bot.py`.
+
+**Setup.** As in section 16, with Crab's setting `bayesian:3` at all three times: its authors' default, which weighs the racks
+the opponent may hold by what it played. It needs the game so far, so Crab is sent the history; Tilefish, as in every registered
+match, is not. In trials that setting beat Crab's other one at 0.1 s (53.9% ± 3.1 over 400 pairs); at 0.3 and 1 s
+the two were not told apart. Both engines use MAGPIE's leave values of October. **2,000 deal pairs a match, seeds 9819 (0.1 s),
+9820 (0.3 s) and 9821 (1 s)**, no interim looks, everything reported.
+
+**What is known before.** Against the Tilefish of before section 15, at 0.1 s and 100 pairs each, Crab scored
+53.2% ± 6.2 with this setting and 48.0% ± 5.9 with the other: too few games to say who is stronger.
+
+**Rules.** Rules 1, 3 and 5 of section 16. "Stronger than every engine tested" at a time a move now needs all
+five intervals above 50%.
+
+**Limits.** Crab's formulas for winning chances were fitted on NWL23 and its net for racks does not know CSW24, so it may do
+better on that list; its published results are those of its engine for NVIDIA cards, which is not tested here.
+
+### Results of section 17 (23 December 2026): stronger than Crab at all three times
+
+6,000 deal pairs, 12,000 games, none with an illegal move; rule 3 is met (Crab used 85, 254 and 868 ms a move, and fell back to a static move twice).
+
+| Time a move | Tilefish's score (95%) | Points a game (95%) |
+|---|---|---|
+| 0.1 s | **[51.70%](https://github.com/TilefishDev/TileFish/actions/runs/51228873216)** (50.32 to 53.10) | +13.8 (+10.9 to +16.6) |
+| 0.3 s | **[52.29%](https://github.com/TilefishDev/TileFish/actions/runs/51228878506)** (50.88 to 53.69) | +15.1 (+12.3 to +17.9) |
+| 1 s | **[51.95%](https://github.com/TilefishDev/TileFish/actions/runs/51228884473)** (50.55 to 53.29) | +18.3 (+15.5 to +21.2) |
+
+Tilefish `9bca82d` is stronger than Crab 0.1.1's CPU engine (`52e998af7a`, `bayesian:3`) on CSW24 at these times. The limits above stand.
+
+## 18. Longer searches: halves, four plies, and playing out from 13 tiles (registered 23 December 2026, before any game)
+
+**Why.** Section 15 changed only searches of up to a second. The page's levels think for 3 and 10 seconds. On
+development positions a search of 3 s or more gains from looking four plies ahead instead of two once its
+time is shared out by halves, which sections 1 and 10 could not find because they shared it as the default does; and late in
+the game from playing out to the end earlier than at 7 tiles in the bag.
+
+**What development positions say**, in points of winning chance a move (95%):
+
+| Comparison on the same positions | Tiles in the bag | Gain |
+|---|---|---|
+| 3 s: `halve=1,plies=4` less the default | 8 to 86 | +0.08 (0.05 to 0.10) |
+| 6 s: the same | 8 to 86 | +0.08; six plies no better than four |
+| 3 s, both by halves: played out to the end less four plies | 8 to 9 | +0.23 (0.11 to 0.34) |
+| | 10 to 11 | +0.40 (0.24 to 0.56) |
+| | 12 to 13 | +0.20 (0.05 to 0.35) |
+| | 14 to 16 | +0.05 (-0.03 to 0.14) |
+
+(The last four rows: 3,900 ENABLE positions with 8 to 24 tiles in the bag, seed 700004, run 51142171921, of which 14 of 16 parts were
+played.) Over a game that is about one point of score in a hundred.
+
+**Runs.** Tilefish `9bca82d` with `champion:halve=1,plies=4,playout=13` against the same build with `champion`,
+CSW24, one thread, no history:
+
+| Run | Time a move | Pairs | Seed |
+|---|---|---|---|
+| `long-3s` | 3 s | 8,000 | 9822 |
+| `long-10s` | 10 s | 3,000 | 9823 |
+
+With a pair-score SD of 0.30 the 95% intervals are ±0.7 and ±1.1 points of score.
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs):
+
+1. The setting becomes the default for searches of 3 s and more of one thread's time if the interval of `long-3s` lies entirely
+   above 50% and the lower end of `long-10s` is above 49%.
+2. If `long-3s` passes and `long-10s` does not, it becomes the default from 3 s to less than 10 s. If `long-3s` fails, nothing changes.
+
+No interim looks; both are played to full size and reported. Nothing here says anything about searches between one and three
+seconds, about four threads, or about other engines.
+
+### Results of section 18 (23 December 2026): rule 1 is met; from 3 s a search looks four plies ahead, by halves
+
+Both matches were played to full size, 22,000 games, without an illegal move, a crash or a fallback; no move took more than 105%
+of its time. Logs without the moves of the games: `long-3s.jsonl.gz`, `long-10s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) |
+|---|---|---|---|
+| [`long-3s`](https://github.com/TilefishDev/TileFish/actions/runs/51229186210) | 16,000 | **50.76%** (50.11 to 51.40) | +0.6 (−0.6 to +1.8) |
+| [`long-10s`](https://github.com/TilefishDev/TileFish/actions/runs/51294235238) | 6,000 | 50.92% (49.91 to 51.92) | +0.7 (−1.1 to +2.6) |
+
+The interval of `long-3s` lies above 50% and the lower end of `long-10s` above 49%, so `halve=1,plies=4,playout=13` becomes the default for
+searches of 3 s and more of one thread's time. The gain is small, about three quarters of a point of score, and comes from the last third
+of the game: with 1 to 7 tiles in the bag it makes 1.6 points a game more, with 8 to 19 it gives up 0.9 of them. At 10 s alone
+it is not proven (the interval holds 50%); there the rule asked only that it does no harm.
 
 ## Results recorded automatically
 
