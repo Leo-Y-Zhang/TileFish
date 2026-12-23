@@ -2640,11 +2640,16 @@ struct NeuralNet {
     };
     const double z[3] = {output(wdl, 0, 3) - from.logit / 2, output(wdl, 1, 3), output(wdl, 2, 3) + from.logit / 2}, top = std::max({z[0], z[1], z[2]});
     const double p[3] = {std::exp(z[0] - top), std::exp(z[1] - top), std::exp(z[2] - top)}, sum = p[0] + p[1] + p[2];
+    const double margin = 100 * output(spread, 0, 1);  // trained in hundreds of points
     NetEval e;
+    if (!std::isfinite(sum) || !(std::fabs(margin) <= 1e6)) {  // weights far too large to mean anything
+      e.draw = 1;
+      return e;
+    }
     e.loss = (float)(p[0] / sum);
     e.draw = (float)(p[1] / sum);
     e.win = (float)(p[2] / sum);
-    e.spread = (float)(100 * output(spread, 0, 1)) + from.spread;  // trained in hundreds of points
+    e.spread = (float)margin + from.spread;
     return e;
   }
 
