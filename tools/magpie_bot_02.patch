@@ -1,0 +1,38 @@
+--- a/src/impl/play_chooser.c
++++ b/src/impl/play_chooser.c
+@@ -81,7 +81,7 @@
+ // move-choosing solve — share this one table, so search done while
+ // deciding whether to challenge seeds the search for the move itself.
+ // Two choosers (one per player) stay within the 50% total cap.
+-static const double PLAY_CHOOSER_ENDGAME_TT_FRACTION = 0.2;
++static const double PLAY_CHOOSER_ENDGAME_TT_FRACTION = 0.04;
+ 
+ typedef struct PlayChooserBenchmarkAtomicStats {
+   _Atomic uint64_t static_moves;
+@@ -957,7 +957,9 @@
+                 benchmarking ? play_chooser_benchmark_peg_candidate_done : NULL,
+                 /*on_scenario_done=*/NULL,
+                 /*user_data=*/benchmarking ? &benchmark_context : NULL,
+-                /*poll=*/NULL, /*shared_endgame_tt=*/NULL, /*checkpoint=*/NULL,
++                /*poll=*/NULL, /*shared_endgame_tt=*/
++                play_chooser_get_endgame_tt(play_chooser, num_threads),
++                /*checkpoint=*/NULL,
+                 /*resume=*/false, &peg_args);
+   PegResult peg_result = {0};
+   peg_solve(&peg_args, &peg_result, error_stack);
+@@ -1641,3 +1643,15 @@
+     rack_union(known_rack, &played_letters);
+   }
+ }
++
++// For tools/magpie_bot_02.c of Tilefish, which plays with a flat time a move:
++// makes the table every solve shares before the first move, and gives each
++// move its own time.
++void play_chooser_bot_ready(PlayChooser *play_chooser) {
++  play_chooser_get_endgame_tt(
++      play_chooser, play_chooser_get_num_threads(&play_chooser->strategy));
++}
++
++void play_chooser_bot_set_seconds(PlayChooser *play_chooser, double seconds) {
++  play_chooser->strategy.fixed_seconds_per_move = seconds;
++}
