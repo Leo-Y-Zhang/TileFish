@@ -717,6 +717,64 @@ struct Banked {
   std::vector<double> ms;
 };
 
+// The final spread (clipped to a byte) of the engine's own play-outs for every legal move: all moves on the first deals, the
+// better ones and the judged ones on more.  One line of JSON for each turn, then the bytes.
+void dump(const App& app, const std::vector<Banked>& all, int threads) {
+  std::vector<std::unique_ptr<Tools>> tools;
+  for (int t = 0; t < threads; ++t) tools.emplace_back(new Tools(app));
+  std::mutex mu;
+  parallel(all.size(), threads, [&](size_t i, int t) {
+    const Banked& B = all[i];
+    const Position& P = B.P;
+    const Simulator& sim = tools[(size_t)t]->sim;
+    std::vector<Move> legal = sim.candidates(P, 1000000);
+    const int count = (int)legal.size();
+    if (legal.size() > 1500) legal.resize(1500);
+    const auto want = [&](std::vector<Move>& l, const Move& m) {
+      for (const Move& x : l)
+        if (x.same_as(m)) return;
+      l.push_back(m);
+    };
+    for (const auto& v : B.v) want(legal, v.m);
+    want(legal, Move());
+    SimParams sp = champion(P.bag_n == 2 ? 72 : 240, mix64(B.seed ^ (u64)B.id * 0x9E3779B97F4A7C15ULL ^ 0x77));
+    sp.halve = false;
+    sp.even_deals = true;
+    sp.min_iterations = 1 << 30;
+    const SimResult R = sim.run(P, legal, sp);
+    std::vector<std::pair<double, size_t>> order;
+    for (size_t c = 0; c < R.cands.size(); ++c) {
+      double v = 0;
+      for (float e : R.cands[c].eq) v -= std::erf((P.spread() + e) / 15.0) + won((int)(P.spread() + e));
+      order.push_back({v, c});
+    }
+    std::sort(order.begin(), order.end());
+    std::vector<Move> more;
+    for (size_t c = 0; c < order.size() && c < 60; ++c) more.push_back(R.cands[order[c].second].move);
+    for (const auto& v : B.v) want(more, v.m);
+    sp.max_iterations = P.bag_n == 3 ? 720 : 1200;
+    SimResult S;
+    if (P.bag_n > 2) S = sim.run(P, more, sp);
+    std::string head = fmt("{\"s\":%d,\"i\":%d,\"bag\":%d,\"w\":%.4f,\"spread\":%d,\"legal\":%d,\"t\":[%.3f,%.3f],\"best\":%d,\"base\":%d,\"base3\":%d,\"v\":[", (int)B.seed, B.id,
+                           B.bag, B.weight, P.spread(), count, R.seconds, S.seconds, B.best, B.base, B.base3);
+    for (size_t j = 0; j < B.v.size(); ++j) head += fmt("%s[\"%s\",%.5f,%.2f]", j ? "," : "", move_str(P.board, B.v[j].m).c_str(), B.v[j].win, B.v[j].points);
+    head += "],\"m\":[";
+    std::string bytes;
+    bool first = true;
+    for (const SimResult* r : {&R, (const SimResult*)&S})
+      for (const auto& c : r->cands) {
+        head += fmt("%s[\"%s\",%d,%d,%.2f,%d,%d]", first ? "" : ",", move_str(P.board, c.move).c_str(), (int)c.move.type, (int)c.move.ntiles, c.static_eq, c.move.score, c.n);
+        first = false;
+        for (float e : c.eq) bytes += (char)(signed char)std::max(-127.f, std::min(127.f, (float)P.spread() + e));
+      }
+    head += fmt("],\"bytes\":%d}\n", (int)bytes.size());
+    std::lock_guard<std::mutex> lock(mu);
+    std::fwrite(head.data(), 1, head.size(), stdout);
+    std::fwrite(bytes.data(), 1, bytes.size(), stdout);
+    std::fflush(stdout);
+  });
+}
+
 int bank(const App& app, const char* file, int piece, int pieces, int threads, const std::vector<std::string>& names,
          const std::vector<EngineConfig>& ask) {
   std::vector<Banked> all;
@@ -767,6 +825,10 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     all.push_back(B);
   }
   std::fprintf(stderr, "%d turns, %d not read\n", (int)all.size(), bad);
+  if (names.empty()) {
+    dump(app, all, threads);
+    return bad ? 1 : 0;
+  }
   std::vector<std::unique_ptr<Engine>> engine;
   std::vector<std::unique_ptr<Tools>> tools;
   for (int t = 0; t < threads; ++t) {
@@ -852,7 +914,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> names;
     std::vector<EngineConfig> ask;
     std::istringstream is(argv[7]);
-    for (std::string w; std::getline(is, w, ';');) {
+    for (std::string w; std::getline(is, w, ';') && w != "dump";) {
       EngineConfig cfg;
       std::string err;
       if (!EngineConfig::parse(w, cfg, err)) {

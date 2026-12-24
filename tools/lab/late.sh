@@ -23,7 +23,10 @@ PY
 g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
 if [ "$mode" = bank ]; then
-  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > bank.tsv
+  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > b.tsv
+  # HALF=0: the even games only, 1: the odd ones; EVERY=N: one in N of the turns on which something can be lost
+  awk -F'\t' -v h="${HALF:-}" -v e="${EVERY:-0}" '(h == "" || int($2 / 100) % 2 == h) && (!e || (index($11, "|") && ++n % e == 0))' b.tsv > bank.tsv
+  if [ "$1" = dump ]; then ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 dump | gzip -1 > out/dump-$JOB.gz; ls -l out; exit; fi
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 if [ "$mode" = phases ]; then ./late phases "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/phases-$JOB.jsonl; wc -l out/phases-$JOB.jsonl; exit; fi

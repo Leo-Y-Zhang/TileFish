@@ -4580,6 +4580,9 @@ struct SimParams {
   // For short searches: candidates that the prior alone puts far behind are left out, and the time is cut into as
   // many rounds as it takes to halve the others down to two; after each, the better half goes on.
   bool halve = false;
+  // Deals in blocks that give every unseen tile every place on the opponent's rack and in the bag once, and with 2 or 3 tiles
+  // in the bag all the deals there are, one after the other, before any comes again.
+  bool even_deals = false;
   u64 seed = 0;                   // 0 = random
   bool verbose = false;
 };
@@ -4824,7 +4827,8 @@ class Simulator {
           const int k = next.fetch_add(1);
           if (k >= it1) break;
           Deal deal;
-          make_deal(P, seed, k, opp, kp, deal);
+          if (sp.even_deals && !kp && (!opp || opp->empty())) make_even_deal(P, seed, k, deal);
+          else make_deal(P, seed, k, opp, kp, deal);
           for (auto& c : R.cands) {
             if (!c.active) continue;
             float e, w;
@@ -5093,6 +5097,52 @@ class Simulator {
     while (D.opp_n < P.opp_n && p < rn) D.opp[D.opp_n++] = rest[p++];
     D.bag_n = 0;
     while (p < rn) D.bag[D.bag_n++] = rest[p++];
+  }
+
+  // Deal k of SimParams::even_deals.  A block of as many deals as there are unseen tiles is one arrangement of them turned
+  // round place by place.  With 2 or 3 tiles in the bag the blocks differ in how far apart the bag's tiles are on the circle.
+  static void make_even_deal(const Position& P, u64 seed, int k, Deal& D) {
+    u8 t[TOTAL_TILES];
+    int n = 0;
+    for (int L = 0; L < NLET; ++L)
+      for (int j = 0; j < P.unseen.c[L]; ++j) t[n++] = (u8)L;
+    D.opp_n = D.bag_n = 0;
+    if (n == 0) return;
+    const int b = std::min(P.bag_n, RACK_SIZE);
+    const bool all = (b == 2 || b == 3) && n == RACK_SIZE + b;  // the same circle for every block
+    const int block = k / n, turn = k % n;
+    Rng rng(mix64(seed + (all ? 0 : (u64)block) * 0xD1B54A32D192ED03ULL));
+    for (int i = n - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
+    int from[RACK_SIZE];  // places of the bag's tiles
+    for (int i = 0; i < RACK_SIZE; ++i) from[i] = i;
+    if (all) {
+      int steps[(RACK_SIZE + 2) * (RACK_SIZE + 2)][2], m = 0;
+      for (int x = 1; x < n; ++x)
+        for (int y = 1; y < n; ++y)
+          if (b == 2 ? y == 1 : y != x) {
+            steps[m][0] = x;
+            steps[m++][1] = y;
+          }
+      for (int i = m - 1; i > 0; --i) {
+        const int j = (int)rng.below((u32)i + 1);
+        std::swap(steps[i][0], steps[j][0]);
+        std::swap(steps[i][1], steps[j][1]);
+      }
+      from[1] = steps[block % m][0];
+      if (b == 3) from[2] = steps[block % m][1];
+    }
+    bool in_bag[TOTAL_TILES] = {false};
+    for (int i = 0; i < b; ++i) {
+      const int at = (from[i] + turn) % n;
+      in_bag[at] = true;
+      D.bag[D.bag_n++] = t[at];
+    }
+    for (int i = 0; i < n; ++i) {
+      const int at = (i + turn) % n;
+      if (in_bag[at]) continue;
+      if (D.opp_n < P.opp_n) D.opp[D.opp_n++] = t[at];
+      else D.bag[D.bag_n++] = t[at];
+    }
   }
 
   // Returns the number of plies played (including the candidate).
