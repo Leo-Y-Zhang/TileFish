@@ -4529,6 +4529,10 @@ struct SimParams {
   // moves the one that does best when both sides then play greedily to the end, instead
   // of the static best (0: static play to the end).
   int eg_k = 0;
+  int eg_plies = 1000;  // ... at the first so many turns with an empty bag
+  // Play-outs to the end: a final spread counts as a chance of winning, as if it were off by so many points (one
+  // standard deviation), because nobody really plays the end like that (0: as won or lost).
+  double end_blur = 0;
   // A second judge of the finalists (docs/NEURAL.md, `nnblend`): the evaluation net looks at the
   // positions where their play-outs stop, beside the win model.  With more than playout_bag
   // tiles in the bag only.
@@ -4733,6 +4737,7 @@ class Simulator {
     // Near the end the game is decided by who goes out and who gets stuck: play it out.
     const int plies = P.bag_n <= sp.playout_bag ? std::max(sp.plies, 40) : sp.plies;
     const int egk = P.bag_n <= sp.playout_bag ? sp.eg_k : 0;
+    const double blur = P.bag_n <= sp.playout_bag ? sp.end_blur : 0;
     RackPrior prior;
     const RackPrior* kp = nullptr;
     if (keep_active(P, sp, opp)) {
@@ -4789,7 +4794,7 @@ class Simulator {
             if (!c.active) continue;
             float e, w;
             const int done = simulate(P, starts[&c - R.cands.data()], deal, c.move, gen, plies,
-                                      seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk);
+                                      seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk, nullptr, sp.eg_plies, blur);
             c.eq[k] = e;
             c.win[k] = w;
             positions.fetch_add(done, std::memory_order_relaxed);
@@ -5059,7 +5064,7 @@ class Simulator {
   // `start` is P.board with the candidate already placed on it.  With `leaf`, the position
   // where the play-out stopped is described there too.
   int simulate(const Position& P, const Board& start, const Deal& D, const Move& cand, MoveGen& gen, int plies, u64 salt,
-               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr) const {
+               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr, int eg_plies = 1000, double blur = 0) const {
     Board b = start;
     Rack rk[2];
     rk[0] = P.rack;
@@ -5130,7 +5135,7 @@ class Simulator {
       ctx.bag = bn - bp;
       ctx.opp_face = ctx.bag > 0 ? 0 : rk[1 - side].face();
       ctx.allow_exchange = ctx.bag >= RACK_SIZE;
-      const Move m = egk > 0 && ctx.bag == 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
+      const Move m = egk > 0 && ctx.bag == 0 && eg_plies-- > 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
       play(side, m, ply + 1 < plies || leaf, gen.rest());
       side = 1 - side;
@@ -5139,7 +5144,7 @@ class Simulator {
     if (leaf) leaf->over = over;
     if (over) {
       out_eq = (float)(spread - P.spread());
-      out_win = spread > 0 ? 1.f : (spread < 0 ? 0.f : 0.5f);
+      out_win = blur > 0 ? (float)(0.5 * std::erfc(-spread / (blur * std::sqrt(2.0)))) : spread > 0 ? 1.f : (spread < 0 ? 0.f : 0.5f);
       return played;
     }
     out_eq = (float)(spread - P.spread()) + last_leave[0] - last_leave[1];
@@ -6902,6 +6907,8 @@ struct EngineConfig {
       else if (k == "keep") c.sim.keep = clampd(v, 0, 1);
       else if (k == "keepbag") c.sim.keep_bag = (int)clampd(v, 0, 100);
       else if (k == "egk") c.sim.eg_k = (int)clampd(v, 0, 64);
+      else if (k == "egplies") c.sim.eg_plies = (int)clampd(v, 0, 1000);
+      else if (k == "blur") c.sim.end_blur = clampd(v, 0, 1000);
       else if (k == "win") c.sim.win_objective = v != 0;
       else if (k == "eg") c.endgame = v != 0;
       else if (k == "egtime") c.endgame_time = v;
