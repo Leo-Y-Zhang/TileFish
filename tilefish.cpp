@@ -241,6 +241,18 @@ inline bool starts_with(const std::string& s, const std::string& p) {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
 
+// Numbers from outside, kept in a range: what atoi gives for one that does not fit is undefined, and a
+// limit that is not a number or without end would never be reached.
+constexpr int MAX_THREADS = 256;
+inline int to_int(const std::string& s, int lo = -1000000000, int hi = 1000000000) {
+  const long long v = std::strtoll(s.c_str(), nullptr, 10);
+  return v < lo ? lo : v > hi ? hi : (int)v;
+}
+inline double to_num(const std::string& s) {
+  const double v = std::strtod(s.c_str(), nullptr);
+  return std::isnan(v) ? 0 : std::clamp(v, -1e9, 1e9);
+}
+
 inline std::string fmt(const char* f, ...) {
   char buf[1024];
   va_list ap;
@@ -652,33 +664,45 @@ class Lexicon {
       err = "cannot open " + path;
       return false;
     }
-    std::vector<unsigned char> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ostringstream all;  // many times as fast as one character after another
+    all << in.rdbuf();
+    const std::string buf = all.str();
     if (buf.size() < 8 || buf.size() % 4) {
       err = "not a KWG file (size)";
       return false;
     }
     std::vector<u32> nd(buf.size() / 4);
-    for (size_t i = 0; i < nd.size(); ++i)
-      nd[i] = (u32)buf[4 * i] | ((u32)buf[4 * i + 1] << 8) | ((u32)buf[4 * i + 2] << 16) | ((u32)buf[4 * i + 3] << 24);
+    for (size_t i = 0; i < nd.size(); ++i) {
+      const unsigned char* p = reinterpret_cast<const unsigned char*>(buf.data()) + 4 * i;
+      nd[i] = (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+    }
     for (size_t i = 2; i < nd.size(); ++i)
-      if (child(nd[i]) >= nd.size() || label(nd[i]) > 26) {
+      if (child(nd[i]) >= nd.size() || child(nd[i]) == 1 || label(nd[i]) > 26 ||
+          (is_end(nd[i]) ? false : i + 1 == nd.size() || label(nd[i + 1]) <= label(nd[i]))) {
         err = "not an English KWG file (bad arc " + std::to_string(i) + ")";
         return false;
       }
     const u32 d = child(nd[0]), g = child(nd[1]);
-    if (!d || !g || d >= nd.size() || g >= nd.size()) {
+    if (d < 2 || g < 2 || d >= nd.size() || g >= nd.size()) {
       err = "KWG without both a DAWG and a GADDAG";
       return false;
     }
     nodes = std::move(nd);
     dawg_root = d;
     gaddag_root = g;
-    std::vector<std::string> words;
-    for_each_word([&](const std::string& w) {
-      if (w.size() <= (size_t)N) words.push_back(w);  // KWGs may hold longer, unplayable words
-    });
-    nwords = words.size();
-    build_word_maps(words);
+    const auto read_words = [&] {
+      std::vector<std::string> words;
+      for_each_word([&](const std::string& w) {
+        if (w.size() <= (size_t)N) words.push_back(w);  // KWGs may hold longer, unplayable words
+      });
+      nwords = words.size();
+      build_word_maps(words);
+    };
+    if (!graphs_agree(read_words)) {
+      nodes.clear();
+      err = "damaged KWG file (its DAWG and its GADDAG do not hold the same words)";
+      return false;
+    }
     name = base_name(path);
     return true;
   }
@@ -713,7 +737,11 @@ class Lexicon {
     return base;
   }
 
-  void build_word_maps(const std::vector<std::string>& words) {
+  // False if the words have more letters than the maps can number (2^24, a hundred times the largest list).
+  bool build_word_maps(const std::vector<std::string>& words) {
+    size_t letters = 0;
+    for (const std::string& w : words) letters += w.size();
+    if (letters >= (size_t)1 << 24) return false;
     fits_.reset(new std::atomic<u64>[(size_t)1 << 14]);
     for (size_t i = 0; i < (size_t)1 << 14; ++i) fits_[i].store(0, std::memory_order_relaxed);  // no letters have the number 0
     Rng r(0x5EED5EED1234ULL);
@@ -769,6 +797,7 @@ class Lexicon {
       spell1.add(blank[i].first);
       i = j;
     }
+    return true;
   }
 
   // Enumerates every word (DAWG order).  Used by self-tests.
@@ -779,6 +808,94 @@ class Lexicon {
 
  private:
   std::unique_ptr<std::atomic<u64>[]> fits_;
+
+  // A file can hold anything, and the searches follow its arcs without looking.  True if no path of a loaded
+  // graph runs in a circle or grows without end, and the GADDAG holds the words of the DAWG and no others: a
+  // damaged file then gives an error, never a play that is not a word.
+  //
+  // For the comparison a letter is a 2x2 matrix of arbitrary numbers modulo a prime and a word the product of
+  // its letters' matrices, between two vectors.  The sum over all words needs one visit to each list, also in
+  // the GADDAG, where a word is spelt from each of its letters back to its first and then on from there.  Two
+  // different sets of words have the same sum about once in a hundred million times.
+  //
+  // The GADDAG is four fifths of the file: it is looked at on a second thread while this one does the caller's
+  // work with the DAWG, which has been found in order by then.  (The page's engine does one after the other.)
+  template <class Work>
+  bool graphs_agree(Work&& with_dawg) const {
+    constexpr u64 P = 2147483647;
+    constexpr u32 MOST = 1u << 24;  // letters of all words, as in build_word_maps
+    constexpr int LONGEST = 40;
+    u64 mat[27][4], u[2], v[2], x = 1;
+    const auto any = [&] { return x = x * 48271 % P; };
+    for (auto& of_letter : mat)
+      for (u64& m : of_letter) m = any();
+    for (int i = 0; i < 2; ++i) u[i] = any(), v[i] = any();
+
+    // What the strings of a list add up to.  Forwards: their products with v, and those times their lengths.
+    // Backwards, before the separator: u and the letters up to here on the left, those after it and v on the right.
+    struct Sums { u32 sum[4] = {0, 0, 0, 0}, words = 0, letters = 0; int depth = 0; };
+    std::vector<Sums> sums(2);
+    sums.reserve(2 + (size_t)std::count_if(nodes.begin(), nodes.end(), [](u32 n) { return is_end(n); }));
+    std::vector<u32> at[2] = {std::vector<u32>(nodes.size()), std::vector<u32>(nodes.size())};  // 0: not seen, 1: being worked out
+    const auto visit = [&](auto&& self, u32 list, bool back, int level) -> bool {
+      if (at[back][list] > 1) return true;
+      if (at[back][list] == 1 || level > LONGEST) return false;
+      at[back][list] = 1;
+      Sums t;
+      u64 sum[4] = {0, 0, 0, 0};
+      for (u32 i = list;; ++i) {
+        const u32 to = child(nodes[i]);
+        const u64 ends = accepts(nodes[i]) ? 1 : 0;
+        const bool sep = label(nodes[i]) == SEP;
+        if ((!to && !ends) || (sep && (!back || ends)) || (level == 0 && (sep || ends))) return false;
+        if (to && !self(self, to, back && !sep, level + 1)) return false;
+        const Sums below = to ? sums[at[back && !sep][to]] : Sums();
+        const u32* s = below.sum;
+        const u64* m = mat[label(nodes[i])];
+        if (sep) {
+          for (int k = 0; k < 4; ++k) sum[k] += u[k / 2] * s[k % 2] % P;
+        } else if (back) {
+          for (int k = 0; k < 2; ++k) {
+            const u64 a = (s[k] + ends * (u[0] * v[k] % P)) % P, b = (s[2 + k] + ends * (u[1] * v[k] % P)) % P;
+            sum[k] += (a * m[0] + b * m[2]) % P;
+            sum[2 + k] += (a * m[1] + b * m[3]) % P;
+          }
+        } else {
+          const u64 a = (s[0] + ends * v[0]) % P, b = (s[1] + ends * v[1]) % P, c = (s[2] + a) % P, d = (s[3] + b) % P;
+          sum[0] += (m[0] * a + m[1] * b) % P;
+          sum[1] += (m[2] * a + m[3] * b) % P;
+          sum[2] += (m[0] * c + m[1] * d) % P;
+          sum[3] += (m[2] * c + m[3] * d) % P;
+        }
+        t.words = std::min(MOST, t.words + below.words + (u32)ends);
+        t.letters = std::min(MOST, t.letters + below.letters + below.words + (u32)ends);
+        t.depth = std::max(t.depth, 1 + below.depth);
+        if (is_end(nodes[i])) break;
+      }
+      for (int k = 0; k < 4; ++k) t.sum[k] = (u32)(sum[k] % P);
+      at[back][list] = (u32)sums.size();
+      sums.push_back(t);
+      return t.depth <= LONGEST;
+    };
+    if (!visit(visit, dawg_root, false, 0)) return false;
+    const Sums d = sums[at[0][dawg_root]];
+    if (d.letters >= MOST) return false;
+    bool same = false;
+    const auto look = [&] {
+      if (!visit(visit, gaddag_root, true, 0)) return;
+      const Sums& g = sums[at[1][gaddag_root]];
+      same = g.words == d.letters && (u[0] * d.sum[2] + u[1] * d.sum[3]) % P == ((u64)g.sum[0] + g.sum[3]) % P;
+    };
+#ifdef __EMSCRIPTEN__
+    look();
+    if (same) with_dawg();
+#else
+    std::thread second(look);
+    with_dawg();
+    second.join();
+#endif
+    return same;
+  }
 
   u32 find_fits(const u8* w, int np, int ns) const {
     u32 list = dawg_root;
@@ -961,7 +1078,11 @@ inline bool Lexicon::build(std::vector<std::string>& words, std::string& err) {
     err = "lexicon too large for the 22-bit node format";
     return false;
   }
-  build_word_maps(words);
+  if (!build_word_maps(words)) {
+    nodes.clear();
+    err = "too many words";
+    return false;
+  }
   return true;
 }
 
@@ -1278,7 +1399,7 @@ inline bool parse_coord(const std::string& tok, int& row, int& col, int& dir) {
   if (std::isdigit((unsigned char)t[0])) {
     size_t i = 0;
     int r = 0;
-    while (i < t.size() && std::isdigit((unsigned char)t[i])) r = r * 10 + (t[i++] - '0');
+    while (i < t.size() && std::isdigit((unsigned char)t[i])) r = std::min(r * 10 + (t[i++] - '0'), N + 1);
     if (i + 1 != t.size() || t[i] < 'A' || t[i] > 'O') return false;
     row = r - 1;
     col = t[i] - 'A';
@@ -1288,7 +1409,7 @@ inline bool parse_coord(const std::string& tok, int& row, int& col, int& dir) {
     int r = 0;
     for (size_t i = 1; i < t.size(); ++i) {
       if (!std::isdigit((unsigned char)t[i])) return false;
-      r = r * 10 + (t[i] - '0');
+      r = std::min(r * 10 + (t[i] - '0'), N + 1);
     }
     col = t[0] - 'A';
     row = r - 1;
@@ -1717,6 +1838,7 @@ class LeaveTable {
     int8_t cnt[NLET] = {0};
     int n = 0, alien = 0;
     bool bad = false;
+    size_t looked = 0;  // a graph of leaves has at most as many arcs on its paths as its leaves have tiles
     auto walk = [&](auto&& self, u32 list, int depth) -> void {
       if (!list || bad) return;
       if (depth > 7) {
@@ -1724,7 +1846,7 @@ class LeaveTable {
         return;
       }
       for (u32 i = list;; ++i) {
-        if (i >= nn) {
+        if (i >= nn || ++looked > (size_t)nv * 8) {
           bad = true;
           return;
         }
@@ -1796,7 +1918,7 @@ class LeaveTable {
       std::istringstream is(line);
       std::string leave;
       double v;
-      if (!(is >> leave >> v)) continue;
+      if (!(is >> leave >> v) || !(std::fabs(v) <= 200)) continue;  // as in .klv files
       int8_t cnt[NLET];
       int n;
       if (!parse_leave(leave, cnt, n)) continue;
@@ -1944,7 +2066,7 @@ struct WinModel {
       int t;
       float aa, bb;
       if (!(is >> t >> aa >> bb)) continue;
-      if (t < 0 || t > MAX_UNSEEN) continue;
+      if (t < 0 || t > MAX_UNSEEN || !(std::fabs(aa) <= 1000 && std::fabs(bb) <= 1000)) continue;
       a[t] = aa;
       b[t] = bb;
       ++n;
@@ -2373,7 +2495,7 @@ struct NeuralNet {
       return false;
     }
     std::map<std::string, std::string> field = parse_kv(head, ' ');
-    auto number = [&](const char* name) { return std::atoi(field[name].c_str()); };
+    auto number = [&](const char* name) { return to_int(field[name]); };
     NeuralNet n;
     n.lines = field["tokens"] == "lines";
     const std::string view = field.count("view") ? field["view"] : "move";
@@ -2539,11 +2661,16 @@ struct NeuralNet {
     };
     const double z[3] = {output(wdl, 0, 3) - from.logit / 2, output(wdl, 1, 3), output(wdl, 2, 3) + from.logit / 2}, top = std::max({z[0], z[1], z[2]});
     const double p[3] = {std::exp(z[0] - top), std::exp(z[1] - top), std::exp(z[2] - top)}, sum = p[0] + p[1] + p[2];
+    const double margin = 100 * output(spread, 0, 1);  // trained in hundreds of points
     NetEval e;
+    if (!std::isfinite(sum) || !(std::fabs(margin) <= 1e6)) {  // weights far too large to mean anything
+      e.draw = 1;
+      return e;
+    }
     e.loss = (float)(p[0] / sum);
     e.draw = (float)(p[1] / sum);
     e.win = (float)(p[2] / sum);
-    e.spread = (float)(100 * output(spread, 0, 1)) + from.spread;  // trained in hundreds of points
+    e.spread = (float)margin + from.spread;
     return e;
   }
 
@@ -6678,18 +6805,18 @@ struct EngineConfig {
     auto clampd = [](double x, double lo, double hi) { return x >= lo ? (x <= hi ? x : hi) : lo; };
     for (const auto& kv : parse_kv(opts)) {
       const std::string& k = kv.first;
-      const double v = std::atof(kv.second.c_str());
+      const double v = to_num(kv.second);
       if (k.empty()) continue;
       if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = 0;
       if (k == "time") {
         c.sim.time_limit = v;
         c.endgame_time = v;
         c.peg_time = v;
-      } else if (k == "iters") c.sim.max_iterations = (int)v;
-      else if (k == "plies") c.sim.plies = (int)v;
-      else if (k == "playout") c.sim.playout_bag = (int)v;
-      else if (k == "cands") c.sim.max_candidates = (int)v;
-      else if (k == "latecands") c.sim.late_candidates = (int)v;
+      } else if (k == "iters") c.sim.max_iterations = (int)clampd(v, 1, 1e9);
+      else if (k == "plies") c.sim.plies = (int)clampd(v, 0, 200);
+      else if (k == "playout") c.sim.playout_bag = (int)clampd(v, 0, 100);
+      else if (k == "cands") c.sim.max_candidates = (int)clampd(v, 1, 1000);
+      else if (k == "latecands") c.sim.late_candidates = (int)clampd(v, 0, 1000);
       else if (k == "deep") c.sim.deep_k = (int)clampd(v, 0, 30);
       else if (k == "deepplies") c.sim.deep_plies = (int)clampd(v, 1, 40);
       else if (k == "deepfrac") c.sim.deep_frac = clampd(v, 0.05, 0.95);
@@ -6705,9 +6832,9 @@ struct EngineConfig {
         c.sim.halve = v != 0;
         c.halve_up_to = 0;
       }
-      else if (k == "threads") c.threads = (int)v;
+      else if (k == "threads") c.threads = (int)clampd(v, 1, MAX_THREADS);
       else if (k == "z") c.sim.prune_z = v;
-      else if (k == "tau") c.sim.shrink_tau = v;
+      else if (k == "tau") c.sim.shrink_tau = clampd(v, 0, 1e9);
       else if (k == "keep") c.sim.keep = clampd(v, 0, 1);
       else if (k == "keepbag") c.sim.keep_bag = (int)clampd(v, 0, 100);
       else if (k == "egk") c.sim.eg_k = (int)clampd(v, 0, 64);
@@ -7732,7 +7859,7 @@ inline bool from_cgp(const std::string& text, const Lexicon& lex, Game& g, Rng& 
     }
     if (std::isdigit((unsigned char)ch)) {
       int k = ch - '0';
-      while (i + 1 < bs.size() && std::isdigit((unsigned char)bs[i + 1])) k = k * 10 + (bs[++i] - '0');
+      while (i + 1 < bs.size() && std::isdigit((unsigned char)bs[i + 1])) k = std::min(k * 10 + (bs[++i] - '0'), N + 1);
       c += k;
     } else {
       const int L = char_to_rack(ch);
@@ -7773,9 +7900,9 @@ inline bool from_cgp(const std::string& text, const Lexicon& lex, Game& g, Rng& 
     err = "scores must look like 123/456";
     return false;
   }
-  ng.score[0] = std::atoi(ss.substr(0, s2).c_str());
-  ng.score[1] = std::atoi(ss.substr(s2 + 1).c_str());
-  ng.zeros = tok.size() > 3 && std::isdigit((unsigned char)tok[3][0]) ? std::atoi(tok[3].c_str()) : 0;
+  ng.score[0] = to_int(ss.substr(0, s2), -9999, 9999);
+  ng.score[1] = to_int(ss.substr(s2 + 1), -9999, 9999);
+  ng.zeros = tok.size() > 3 && std::isdigit((unsigned char)tok[3][0]) ? to_int(tok[3], 0, 100) : 0;
   // bag = everything else
   Rack bag = Rack::full_distribution();
   for (int s = 0; s < NSQ; ++s)
@@ -7857,7 +7984,7 @@ inline bool load_gcg_stream(std::istream& in, const std::string& path, const Lex
       i = 1;
     }
     if (i >= t.size()) continue;
-    e.total = std::atoi(t.back().c_str());
+    e.total = to_int(t.back(), -9999, 9999);
     const std::string a = t[i];
     e.move.type = 255;
     if (a == "--") {
@@ -7870,7 +7997,7 @@ inline bool load_gcg_stream(std::istream& in, const std::string& path, const Lex
       e.move = Move();
       e.move.type = MT_EXCHANGE;
       if (std::isdigit((unsigned char)a[1])) {
-        e.move.len = (u8)std::atoi(a.c_str() + 1);  // count only
+        e.move.len = (u8)to_int(a.substr(1), 0, RACK_SIZE);  // count only
         e.move.ntiles = e.move.len;
         e.text = "exch " + a.substr(1);
       } else {
@@ -7888,6 +8015,10 @@ inline bool load_gcg_stream(std::istream& in, const std::string& path, const Lex
       e.text = a;
     }
     events.push_back(e);
+    if (events.size() > 1000) {  // the longest possible games have some hundred turns
+      err = "too many moves for one game in " + path;
+      return false;
+    }
   }
   if (events.empty()) {
     err = "no moves found in " + path;
@@ -7930,6 +8061,11 @@ inline bool load_gcg_stream(std::istream& in, const std::string& path, const Lex
   Rack unseen = Rack::full_distribution();
   for (int s = 0; s < NSQ; ++s)
     if (g.board.sq[s]) unseen.sub(tile_rack_code(g.board.sq[s]));
+  for (int L = 0; L < NLET; ++L)
+    if (unseen.c[L] < 0) {
+      err = std::string("too many ") + rack_char(L) + " on the board";
+      return false;
+    }
   g.rack[0].clear();
   g.rack[1].clear();
   if (n < (int)events.size() && events[n].rack_known && unseen.contains(events[n].rack)) {
@@ -8224,7 +8360,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     return o + "\"";
   }
   static std::string json_num(double v, int prec = 3) {
-    if (std::isnan(v)) return "null";
+    if (!std::isfinite(v)) return "null";
     std::ostringstream o;
     o << std::fixed << std::setprecision(prec) << v;
     return o.str();
@@ -8264,7 +8400,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       return;
     }
     if (what == "moves") {  // the N best moves by static equity, and how the net expects the game to end after each
-      std::vector<Move> best = Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 10));
+      std::vector<Move> best = Simulator(&lex, &leaves, &wm).candidates(P, std::max(1, args.size() > 1 ? to_int(args[1]) : 10));
       // The static player's own choice comes first, also where another move is worth the same.
       const Move own = MoveGen(&lex, &leaves).generate_best(P.board, P.rack, Simulator::ctx_for(P));
       const auto at = std::find_if(best.begin(), best.end(), [&](const Move& m) { return m.same_as(own); });
@@ -8289,7 +8425,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
                 << "}\n";
       return;
     }
-    const int n = std::max(1, args.size() > 1 ? std::atoi(args[1].c_str()) : 100);
+    const int n = std::max(1, args.size() > 1 ? to_int(args[1]) : 100);
     double total = 0, fastest = 1e9;
     for (int i = 0; i < n; ++i) {
       const double t0 = now_s();
@@ -8654,7 +8790,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       std::cout << "]}" << std::endl;
       return;
     } else if (sub == "rewind") {
-      const size_t n = args.size() > 1 ? (size_t)std::max(0, std::atoi(args[1].c_str())) : 0;
+      const size_t n = args.size() > 1 ? (size_t)std::max(0, to_int(args[1])) : 0;
       if (n >= ui_before.size()) return fail("no such move");
       game = ui_before[n];
       rng = ui_rng[n];
@@ -8756,14 +8892,14 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
                 << "}" << std::endl;
       return;
     } else if (sub == "at") {
-      const size_t n = args.size() > 1 ? (size_t)std::max(0, std::atoi(args[1].c_str())) : game.events.size();
+      const size_t n = args.size() > 1 ? (size_t)std::max(0, to_int(args[1])) : game.events.size();
       const Board& b = n < ui_before.size() ? ui_before[n].board : game.board;
       std::cout << "{\"ok\":true,\"board\":" << board_json(b) << "}" << std::endl;
       return;
     } else if (sub == "review") {
-      const size_t n = args.size() > 1 ? (size_t)std::max(0, std::atoi(args[1].c_str())) : 0;
+      const size_t n = args.size() > 1 ? (size_t)std::max(0, to_int(args[1])) : 0;
       if (n >= ui_before.size() || n >= game.events.size()) return fail("no such move");
-      const double secs = args.size() > 2 ? std::max(0.1, std::atof(args[2].c_str())) : 1.0;
+      const double secs = args.size() > 2 ? std::max(0.1, to_num(args[2])) : 1.0;
       const Position P = Position::from_game(ui_before[n]);  // the mover's view at that moment
       Move actual = game.events[n].move;
       if (!game.events[n].judgeable || !P.rack.contains(actual.used()))
@@ -8776,7 +8912,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     } else if (sub == "judge") {
       // ui judge N MOVE [SECS]: any move for the player before move N, judged as review does;
       // SECS 0 only checks it (legal? score? the words it forms).
-      const size_t n = args.size() > 1 ? (size_t)std::max(0, std::atoi(args[1].c_str())) : 0;
+      const size_t n = args.size() > 1 ? (size_t)std::max(0, to_int(args[1])) : 0;
       if (n >= ui_before.size()) return fail("no such move");
       std::string text = trim(rest.substr(args[0].size()));
       text = trim(text.substr(args[1].size()));
@@ -8810,7 +8946,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       // ui moves [N]: the player to move's N best moves by static evaluation (weaker players
       // in the page choose among them).
       if (game.over) return fail("the game is over");
-      const int k = args.size() > 1 ? std::max(1, std::atoi(args[1].c_str())) : 50;
+      const int k = args.size() > 1 ? std::max(1, to_int(args[1])) : 50;
       const Position P = Position::from_game(game);
       const std::vector<Move> ms = eng().simulator().candidates(P, k);
       std::cout << "{\"ok\":true,\"moves\":[";
@@ -8824,7 +8960,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       // An unsuccessful challenge of the last move: its player gains N points (tournament
       // rules give 5 or 10 a word challenged).  Kept with that move, so a take-back of the
       // move takes it back too.
-      const int n = args.size() > 1 ? std::atoi(args[1].c_str()) : -1;
+      const int n = args.size() > 1 ? to_int(args[1]) : -1;
       if (args.size() != 2 || n < 1 || n > 1000 || args[1].find_first_not_of("0123456789") != std::string::npos)
         return fail("usage: ui bonus N (1 to 1000)");
       if (game.events.empty()) return fail("there is no move to have challenged");
@@ -8867,7 +9003,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       // A replayed move may carry the bonus an unsuccessful challenge of it gave (ui record).
       int bonus = 0;
       if (sub == "force" && args.size() == 5 && to_lower(args[3]) == "bonus") {
-        bonus = std::atoi(args[4].c_str());
+        bonus = to_int(args[4]);
         if (bonus < 1 || bonus > 1000 || args[4].find_first_not_of("0123456789") != std::string::npos) return fail("bad bonus");
         text = args[1] + " " + args[2];
       }
@@ -8898,7 +9034,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       ui_apply(D.move);
     } else if (sub == "hint") {
       if (game.over || game.turn != ui_human) return fail("a hint needs your turn");
-      const double secs = args.size() > 1 ? std::max(0.1, std::atof(args[1].c_str())) : 2.0;
+      const double secs = args.size() > 1 ? std::max(0.1, to_num(args[1])) : 2.0;
       // nodes=N (an endgame): the solve has a budget of N nodes instead of seconds, and the
       // exact values shown share N more, so the answer is the same on every device (the
       // daily endgame).
@@ -8931,7 +9067,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       // simulation uses (racks with which that play was a good choice are likelier): the
       // likeliest leaves and each tile's chance of being among the tiles kept.
       if (game.over || game.turn != ui_human) return fail("an estimate needs your turn");
-      const double secs = args.size() > 1 ? std::max(0.1, std::atof(args[1].c_str())) : 1.0;
+      const double secs = args.size() > 1 ? std::max(0.1, to_num(args[1])) : 1.0;
       const Position P = Position::from_game(game);
       InferenceParams ip = cfg.inf;
       ip.time_limit = secs;
@@ -9156,7 +9292,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       std::cout << "usage: autoplay N PLAYER_A PLAYER_B [threads=T] [seed=S]\n";
       return;
     }
-    const int n = std::max(1, std::atoi(a[0].c_str()));
+    const int n = std::max(1, to_int(a[0]));
     EngineConfig ca, cb;
     std::string err;
     if (!EngineConfig::parse(a[1], ca, err) || !EngineConfig::parse(a[2], cb, err)) {
@@ -9171,7 +9307,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     u64 seed = time_seed();
     for (size_t i = 3; i < a.size(); ++i) {
       auto kv = parse_kv(a[i]);
-      if (kv.count("threads")) th = std::atoi(kv["threads"].c_str());
+      if (kv.count("threads")) th = to_int(kv["threads"], 1, MAX_THREADS);
       if (kv.count("seed")) seed = std::strtoull(kv["seed"].c_str(), nullptr, 10);
     }
     // Parallel games: each engine searches single-threaded.
@@ -9190,12 +9326,12 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     for (const auto& s : a) {
       auto kv = parse_kv(s);
       for (auto& p : kv) {
-        if (p.first == "games") tp.games = std::atoi(p.second.c_str());
-        else if (p.first == "gens") tp.generations = std::atoi(p.second.c_str());
-        else if (p.first == "threads") tp.threads = std::atoi(p.second.c_str());
+        if (p.first == "games") tp.games = to_int(p.second);
+        else if (p.first == "gens") tp.generations = to_int(p.second);
+        else if (p.first == "threads") tp.threads = to_int(p.second, 1, MAX_THREADS);
         else if (p.first == "out") tp.out = p.second;
-        else if (p.first == "shrink") tp.shrink = std::atof(p.second.c_str());
-        else if (p.first == "leaves") tp.learn_leaves = std::atoi(p.second.c_str()) != 0;
+        else if (p.first == "shrink") tp.shrink = to_num(p.second);
+        else if (p.first == "leaves") tp.learn_leaves = to_int(p.second) != 0;
         else if (p.first == "seed") tp.seed = std::strtoull(p.second.c_str(), nullptr, 10);
         else if (p.first == "fresh") {
           leaves.init_default();
@@ -9459,7 +9595,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       return;
     }
     const std::string path = a[0];
-    const double secs = a.size() > 1 ? std::max(0.1, std::atof(a[1].c_str())) : 3.0;
+    const double secs = a.size() > 1 ? std::max(0.1, to_num(a[1])) : 3.0;
     std::vector<GcgEvent> ev;
     std::string err;
     Game tmp;
@@ -9537,7 +9673,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     const std::string cmd = to_lower(t[0]);
     std::vector<std::string> args(t.begin() + 1, t.end());
     const std::string rest = trim(line.substr(t[0].size()));
-    auto num = [&](size_t i, double def) { return i < args.size() ? std::atof(args[i].c_str()) : def; };
+    auto num = [&](size_t i, double def) { return i < args.size() ? to_num(args[i]) : def; };
     if (cmd == "quit" || cmd == "exit" || cmd == "q") return false;
     if (cmd == "isready") {
       std::cout << "readyok" << std::endl;
@@ -9579,7 +9715,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     } else if (cmd == "savewin") {
       std::cout << (wm.save(rest) ? "saved\n" : "error: cannot write\n");
     } else if (cmd == "threads") {
-      if (!args.empty()) threads = std::max(1, std::atoi(args[0].c_str()));
+      if (!args.empty()) threads = to_int(args[0], 1, MAX_THREADS);
       cfg.threads = threads;
       std::cout << "threads: " << threads << "\n";
     } else if (cmd == "player" || cmd == "engine") {
@@ -9619,7 +9755,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       }
       std::vector<GcgEvent> ev;
       std::string err;
-      const int n = args.size() > 1 ? std::atoi(args[1].c_str()) - 1 : -1;
+      const int n = args.size() > 1 ? to_int(args[1], 0) - 1 : -1;
       if (!load_gcg(args[0], lex, n, rng, game, ev, err)) {
         std::cout << "error: " << err << "\n";
         return true;
@@ -9675,18 +9811,18 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       for (size_t i = 0; i < args.size(); ++i) {
         if (args[i] == "json") json = true;
         else if (args[i] == "movetime" && i + 1 < args.size()) {
-          secs = std::atof(args[++i].c_str()) / 1000.0;
+          secs = to_num(args[++i]) / 1000.0;
           protocol = true;
         } else if (args[i] == "include") {  // analysis: also simulate this move
           for (size_t j = i + 1; j < args.size(); ++j) include += (j > i + 1 ? " " : "") + args[j];
           break;
-        } else secs = std::atof(args[i].c_str());
+        } else secs = to_num(args[i]);
       }
       if (protocol) cmd_go_protocol(secs, include);
       else cmd_go(secs, true, json);
     } else if (cmd == "auto") {
       if (!need_lex()) return true;
-      const int n = args.empty() ? 1 : std::max(1, std::atoi(args[0].c_str()));
+      const int n = args.empty() ? 1 : std::max(1, to_int(args[0]));
       EngineConfig c = cfg;
       c.threads = c.sim.threads = threads;
       for (int k = 0; k < n && !game.over; ++k) {
@@ -9727,16 +9863,16 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     } else if (cmd == "bench") {
       cmd_bench();
     } else if (cmd == "benchendgame") {
-      cmd_benchendgame(args.empty() ? 20 : std::atoi(args[0].c_str()), args.size() > 1 ? std::atof(args[1].c_str()) : 10.0);
+      cmd_benchendgame(args.empty() ? 20 : to_int(args[0]), args.size() > 1 ? to_num(args[1]) : 10.0);
     } else if (cmd == "benchsim") {
-      cmd_benchsim(args.empty() ? 3.0 : std::atof(args[0].c_str()), args.size() > 1 ? std::atoi(args[1].c_str()) : 1,
-                   args.size() > 2 ? std::atoi(args[2].c_str()) : 0);
+      cmd_benchsim(args.empty() ? 3.0 : to_num(args[0]), args.size() > 1 ? to_int(args[1]) : 1,
+                   args.size() > 2 ? to_int(args[2]) : 0);
     } else if (cmd == "verifyendgame") {
-      cmd_verifyendgame(args.empty() ? 30 : std::atoi(args[0].c_str()));
+      cmd_verifyendgame(args.empty() ? 30 : to_int(args[0]));
     } else if (cmd == "verifybest") {
-      cmd_verifybest(args.empty() ? 200 : std::atoi(args[0].c_str()));
+      cmd_verifybest(args.empty() ? 200 : to_int(args[0]));
     } else if (cmd == "benchgen") {
-      cmd_benchgen(args.empty() ? 30 : std::atoi(args[0].c_str()), args.size() > 1 ? std::atoi(args[1].c_str()) : 3,
+      cmd_benchgen(args.empty() ? 30 : to_int(args[0]), args.size() > 1 ? to_int(args[1]) : 3,
                    args.size() > 2 ? args[2] : "");
     } else if (cmd == "nn") {
       cmd_nn(args, rest);
@@ -11066,7 +11202,7 @@ int main(int argc, char** argv) {
     if (a == "--lexicon" || a == "-l") lexpath = next();
     else if (a == "--leaves") leavespath = next();
     else if (a == "--win") winpath = next();
-    else if (a == "--threads" || a == "-t") app.threads = std::max(1, std::atoi(next().c_str()));
+    else if (a == "--threads" || a == "-t") app.threads = to_int(next(), 1, MAX_THREADS);
     else if (a == "--color" || a == "--colour") app.color = true;
     else if (a == "--quiet" || a == "-q") quiet = true;
     else if (a == "--help" || a == "-h") {
