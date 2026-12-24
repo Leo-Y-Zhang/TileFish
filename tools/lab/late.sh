@@ -1,7 +1,7 @@
 #!/bin/bash
 # Lab: the study of the turns with 2 to 7 tiles in the bag (tools/lab/late.cpp).
 #   late.sh check | probe SEED GAMES
-#   late.sh phases SEED GAMES PIECES SECS [jfrac=3 jdeals=200 roll=10000]
+#   late.sh phases SEED GAMES PIECES SECS [jfrac=3 jdeals=200 roll=10000 only=-1]
 #   late.sh fit SEED GAMES PIECES SECS [deals=40 each=5]
 #   late.sh run SEED GAMES PIECES SECS STRONG [KEY=VALUE...]      job JOB judges piece JOB + FROM
 set -e

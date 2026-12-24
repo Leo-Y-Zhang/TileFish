@@ -24,7 +24,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -531,7 +531,7 @@ void fit(const App& app, u64 seed, int first, int games, int step, int threads, 
 }
 
 // --- Where winning chance is lost, by phase: one random turn of every phase of a game ---------------------------------
-//  0: 70 tiles or more in the bag   1: 21 to 69   2: 8 to 20   (3: 2 to 7, `run` above)   4: one   5: none
+//  0: 70 tiles or more in the bag   1: 21 to 69   2: 8 to 20   (3: 2 to 7, `run` above)   4: one   5: none      (only=2: that one alone)
 // The engine's move at 1 s and at 0.3 s, a search of `long` seconds with 100 plays, and a judge's choice.  With 8 tiles or more
 // the judge plays static moves to the end: 200 plays, the better ones on more and more deals; all four are then valued on
 // `roll` fresh deals, and in one turn of `jfrac` also on `jdeals` deals with both sides simulating (judge 1).  With one tile or
@@ -578,7 +578,7 @@ std::vector<Pick> picks_of(Tools& T, u64 seed, int k) {
   }
   std::vector<Pick> out;
   for (int f = 0; f < 6; ++f)
-    if (f != 3 && !all[f].empty()) {
+    if (f != 3 && !all[f].empty() && (opt["only"] < 0 || f == (int)opt["only"])) {
       Pick x = all[f][rng.below((u32)all[f].size())];
       x.turns = all[f].size() / 2.0;
       out.push_back(x);
