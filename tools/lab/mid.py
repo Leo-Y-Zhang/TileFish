@@ -28,7 +28,7 @@ for f in [p for a in args for p in sorted(glob.glob(a, recursive=True))]:
         if "names" in r: names = r["names"]
         else:
             got[r["s"], r["i"]] = r
-            moves.setdefault((r["s"], r["i"]), {}).update({m[0]: m[1:] for m in r["all"]})
+            moves.setdefault((r["s"], r["i"]), {}).update({m[0]: m[1:4] for m in r["all"]})
     if names is None: print("no end:", f)
     else: runs.append((names, got))
 if to:

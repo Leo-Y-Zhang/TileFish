@@ -4580,6 +4580,19 @@ struct SimParams {
   // For short searches: candidates that the prior alone puts far behind are left out, and the time is cut into as
   // many rounds as it takes to halve the others down to two; after each, the better half goes on.
   bool halve = false;
+  // With 8 to 20 tiles in the bag, more than playout_bag: times Simulator::missed_worth, added to every estimate of a move (0: off).
+  double mid_bonus = 0;
+  // With 8 to `mid` tiles in the bag the search has two stages (Simulator::stages; 0: off).
+  int mid = 0;
+  int mid_plies = 2;        // turns after the move where the first stage stops and estimates the chance of winning
+  int mid_ride = 0;         // ... but goes on to the end of the game when so few tiles are left in the bag there (-1: never)
+  int mid_fit = 1;          // the estimate: 1 fitted to play-outs with so many tiles in the bag, 0 the win model
+  double mid_share = 0.3;   // the first stage's share of the time
+  int mid_go = 8;           // moves that go on to the second
+  double mid_tau = 0.015;   // how far off the estimate usually is, for one move
+  double mid_blur = 15;     // points by which a final spread is taken to be uncertain
+  double mid_prior = 4;     // points by which static equity usually is off (0: it does not count)
+  bool mid_even = true;     // deals in blocks that give every tile every place once
   u64 seed = 0;                   // 0 = random
   bool verbose = false;
 };
@@ -4785,6 +4798,13 @@ class Simulator {
     std::vector<Board> starts(R.cands.size(), P.board);
     for (size_t i = 0; i < R.cands.size(); ++i)
       if (R.cands[i].move.type == MT_PLACE) starts[i].place(*lex_, R.cands[i].move);
+    std::vector<float> bonus(R.cands.size(), 0.f);
+    if (sp.mid_bonus != 0 && P.bag_n > sp.playout_bag && P.bag_n >= 8 && P.bag_n <= 20) {
+      float best = R.cands[0].static_eq;
+      for (const auto& c : R.cands) best = std::max(best, c.static_eq);
+      const double p = wm_->win(-(P.spread() + best), std::min(P.unseen.n, MAX_UNSEEN));  // nothing to gain in a game that is all but decided
+      for (size_t i = 0; i < R.cands.size(); ++i) bonus[i] = (float)(sp.mid_bonus * 4 * p * (1 - p) * missed_worth(P, R.cands[i].move, best));
+    }
     std::atomic<long> positions{0};
     int iters = 0;
     int last_prune_check = 0;
@@ -4831,7 +4851,7 @@ class Simulator {
             const int done = simulate(P, starts[&c - R.cands.data()], deal, c.move, gen, plies,
                                       seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk, nullptr, sp.eg_plies, blur, late);
             c.eq[k] = e;
-            c.win[k] = w;
+            c.win[k] = w + bonus[(size_t)(&c - R.cands.data())];
             positions.fetch_add(done, std::memory_order_relaxed);
           }
         }
@@ -4860,6 +4880,185 @@ class Simulator {
     R.positions = positions.load();
     return R;
   }
+
+  // The search with 8 to `mid` tiles in the bag, in two stages.  The first stops every play-out after a few turns and
+  // estimates the chance of winning there: little luck in it, but the estimate errs by about mid_tau, differently for every move.
+  // The moves that do best go on to the second, which plays to the end, on the same deals: what the end says beyond the
+  // estimate (`corr`) is counted by how sure it is.  In both the better half goes on after a round.  Best first.
+  SimResult stages(const Position& P, const std::vector<Move>& moves, const SimParams& sp, const OppModel* opp) const {
+    SimResult R;
+    const double t0 = now_s();
+    const u64 seed = sp.seed ? sp.seed : time_seed();
+    const int nthreads = std::max(1, sp.threads);
+    const bool even = sp.mid_even && (!opp || opp->empty());
+    const size_t N = moves.size();
+    R.cands.resize(N);
+    std::vector<Board> starts(N, P.board);
+    struct Notes {
+      std::vector<float> f, y;  // by deal, in units of the objective: the estimate after a few turns, and the end of the game
+      double sum = 0;           // of f
+      int nf = 0, ny = 0;
+    };
+    std::vector<Notes> note(N);
+    std::vector<size_t> in(N);
+    std::vector<double> value(N, 0.0);
+    size_t top = 0;
+    for (size_t i = 0; i < N; ++i) {
+      R.cands[i].move = moves[i];
+      R.cands[i].static_eq = moves[i].equity;
+      if (moves[i].type == MT_PLACE) starts[i].place(*lex_, moves[i]);
+      in[i] = i;
+      if (moves[i].equity > moves[top].equity) top = i;
+    }
+    if (N <= 1) return R;
+    std::vector<std::unique_ptr<MoveGen>> gens;
+    for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
+    const double point = point_worth(P, moves[top].equity, sp);
+    const double tb = sp.equity_tiebreak;
+    std::atomic<long> positions{0};
+    const auto left = [&]() { return sp.time_limit - (now_s() - t0); };
+    // Plays the moves still in on the deals from n to `to`; a deal that not all of them could be tried on is lost.
+    const auto play = [&](int n, int to, bool full) {
+      for (size_t i : in) {
+        if ((int)note[i].f.size() < to) note[i].f.resize((size_t)to);
+        if (full) {
+          note[i].y.resize((size_t)to);
+          R.cands[i].eq.resize((size_t)to);
+          R.cands[i].win.resize((size_t)to);
+        }
+      }
+      std::vector<char> whole((size_t)(to - n), 0);
+      std::atomic<int> next{n};
+      const auto worker = [&](int tid) {
+        for (int k = next.fetch_add(1); k < to; k = next.fetch_add(1)) {
+          Deal deal;
+          if (even) make_even_deal(P, seed, k, deal);
+          else make_deal(P, seed, k, opp, nullptr, deal);
+          for (size_t i : in) {
+            if (k > 1 && left() <= 0) return;
+            float e, w;
+            Mark m;
+            m.plies = sp.mid_plies;
+            m.ride = sp.mid_ride;
+            m.on = full;
+            m.fit = sp.mid_fit;
+            positions.fetch_add(simulate(P, starts[i], deal, moves[i], *gens[(size_t)tid], 1000, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, 0,
+                                         nullptr, 1000, sp.mid_blur, nullptr, &m),
+                                std::memory_order_relaxed);
+            note[i].f[(size_t)k] = (float)(m.win + tb * m.eq);
+            if (full) {
+              note[i].y[(size_t)k] = (float)(w + tb * e);
+              R.cands[i].eq[(size_t)k] = e;
+              R.cands[i].win[(size_t)k] = w;
+            }
+          }
+          whole[(size_t)(k - n)] = 1;
+        }
+      };
+      if (nthreads == 1) worker(0);
+      else {
+        std::vector<std::thread> th;
+        for (int t = 0; t < nthreads; ++t) th.emplace_back(worker, t);
+        for (auto& x : th) x.join();
+      }
+      while (n < to && whole[(size_t)(n - (to - (int)whole.size()))]) ++n;
+      return n;
+    };
+    // Values the moves still in against the best of them so far, and puts them in order.
+    const auto rank = [&]() {
+      const Notes& T = note[top];
+      const double v0 = 2 * std::pow(sp.mid_prior * point, 2), bias = 2 * sp.mid_tau * sp.mid_tau;
+      for (size_t i : in) {
+        const Notes& X = note[i];
+        value[i] = 0;
+        if (i == top) continue;
+        const int n = std::min(X.nf, T.nf), m = std::min(X.ny, T.ny);
+        double s = 0, s2 = 0, c = 0, c2 = 0;
+        for (int k = 0; k < n; ++k) {
+          const double d = (double)X.f[(size_t)k] - T.f[(size_t)k];
+          s += d;
+          s2 += d * d;
+        }
+        if (n > 0) s /= n;
+        double est = s, var = n > 1 ? std::max(1e-9, (s2 / n - s * s) / (n - 1)) : 1.0;
+        if (m > 1) {
+          for (int k = 0; k < m; ++k) {
+            const double d = ((double)X.y[(size_t)k] - X.f[(size_t)k]) - ((double)T.y[(size_t)k] - T.f[(size_t)k]);
+            c += d;
+            c2 += d * d;
+          }
+          c /= m;
+          const double se2 = std::max(1e-9, (c2 / m - c * c) / (m - 1));
+          est += bias / (bias + se2) * c;
+          var += bias * se2 / (bias + se2);
+        } else {
+          var += bias;
+        }
+        const double prior = point * (moves[i].equity - moves[top].equity);
+        value[i] = v0 > 0 ? (est / var + prior / v0) / (1 / var + 1 / v0) : est;
+      }
+      std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
+      const double best = value[in[0]];
+      for (size_t i : in) value[i] -= best;
+      top = in[0];
+    };
+    std::vector<size_t> out;  // best first
+    const auto keep = [&](size_t go) {
+      if (go >= in.size()) return;
+      out.insert(out.begin(), in.begin() + (long)go, in.end());
+      for (size_t k = go; k < in.size(); ++k) R.cands[in[k]].active = false;
+      in.resize(go);
+    };
+    int iterations = 0;
+    for (int stage = 1; stage <= 2; ++stage) {
+      const bool full = stage == 2;
+      const size_t goal = full ? 2 : (size_t)std::max(2, sp.mid_go);  // moves at the end of the stage
+      int rounds = full ? 1 : 0;
+      for (size_t n = in.size(); n > goal; n = std::max(goal, (n + 1) / 2)) ++rounds;
+      const double end = sp.time_limit * (full ? 0.0 : 1 - sp.mid_share);  // what is to be left after the stage
+      int n = 0;
+      double per_deal = 0;
+      for (int round = 1; round <= rounds && in.size() > 1; ++round) {
+        const double until = end + (left() - end) * (1 - 1.0 / (rounds - round + 1));
+        for (bool begun = false; n < sp.max_iterations && (!begun || left() > until); begun = true) {
+          const double t = now_s();
+          const int fit = per_deal > 0 ? (int)std::min(1e6, 0.5 * (left() - until) / per_deal) : 2;
+          const int was = n;
+          n = play(n, std::min(sp.max_iterations, n + std::max(nthreads, fit)), full);
+          for (size_t i : in) (full ? note[i].ny : note[i].nf) = n;
+          if (full)
+            for (size_t i : in) {
+              note[i].nf = std::max(note[i].nf, n);
+              R.cands[i].n = n;
+            }
+          if (n == was) break;
+          per_deal = (now_s() - t) / (n - was);
+        }
+        iterations = std::max(iterations, n);
+        rank();
+        const size_t before = in.size();
+        if (!full || round < rounds) keep(std::max(goal, (in.size() + 1) / 2));
+        per_deal *= (double)in.size() / (double)before;
+        if (left() <= 0) break;
+      }
+    }
+    out.insert(out.begin(), in.begin(), in.end());
+    std::vector<SimCandidate> sorted;
+    for (size_t i : out) {
+      sorted.push_back(std::move(R.cands[i]));
+      SimCandidate& c = sorted.back();
+      c.eq.resize((size_t)c.n);
+      c.win.resize((size_t)c.n);
+      c.post = c.sim_diff = value[i];
+    }
+    R.cands = std::move(sorted);
+    R.iterations = iterations;
+    R.seconds = now_s() - t0;
+    R.positions = positions.load();
+    return R;
+  }
+
+  static double missed_worth(const Position&, const Move&, float) { return 0; }
 
   // The iterations to run before the clock is looked at again.  Batches (and pruning checks) grow with the
   // iterations done, so that their overhead stays small.  None is planned to take more than half of the time left:
@@ -5096,12 +5295,88 @@ class Simulator {
     while (p < rn) D.bag[D.bag_n++] = rest[p++];
   }
 
+  // Deal k of evenly spread ones.  A block of as many deals as there are unseen tiles is one arrangement of them turned
+  // round place by place.  With 2 or 3 tiles in the bag the blocks differ in how far apart the bag's tiles are on the circle.
+  static void make_even_deal(const Position& P, u64 seed, int k, Deal& D) {
+    u8 t[TOTAL_TILES];
+    int n = 0;
+    for (int L = 0; L < NLET; ++L)
+      for (int j = 0; j < P.unseen.c[L]; ++j) t[n++] = (u8)L;
+    D.opp_n = D.bag_n = 0;
+    if (n == 0) return;
+    const int b = std::min(P.bag_n, RACK_SIZE);
+    const bool all = (b == 2 || b == 3) && n == RACK_SIZE + b;  // the same circle for every block
+    const int block = k / n, turn = k % n;
+    Rng rng(mix64(seed + (all ? 0 : (u64)block) * 0xD1B54A32D192ED03ULL));
+    for (int i = n - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
+    int from[RACK_SIZE];  // places of the bag's tiles
+    for (int i = 0; i < RACK_SIZE; ++i) from[i] = i;
+    if (all) {
+      int steps[(RACK_SIZE + 2) * (RACK_SIZE + 2)][2], m = 0;
+      for (int x = 1; x < n; ++x)
+        for (int y = 1; y < n; ++y)
+          if (b == 2 ? y == 1 : y != x) {
+            steps[m][0] = x;
+            steps[m++][1] = y;
+          }
+      for (int i = m - 1; i > 0; --i) {
+        const int j = (int)rng.below((u32)i + 1);
+        std::swap(steps[i][0], steps[j][0]);
+        std::swap(steps[i][1], steps[j][1]);
+      }
+      from[1] = steps[block % m][0];
+      if (b == 3) from[2] = steps[block % m][1];
+    }
+    bool in_bag[TOTAL_TILES] = {false};
+    for (int i = 0; i < b; ++i) {
+      const int at = (from[i] + turn) % n;
+      in_bag[at] = true;
+      D.bag[D.bag_n++] = t[at];
+    }
+    for (int i = 0; i < n; ++i) {
+      const int at = (i + turn) % n;
+      if (in_bag[at]) continue;
+      if (D.opp_n < P.opp_n) D.opp[D.opp_n++] = t[at];
+      else D.bag[D.bag_n++] = t[at];
+    }
+  }
+
+  // Where the first stage of `stages` stops: how the play-out stands then, if it had to stop there, and what is to be known of it.
+  struct Mark {
+    int plies = 2, ride = 0;  // the turns after the move; with `ride` tiles or fewer in the bag then, the game is played to the end
+    bool on = false;          // the others too, but with the estimate noted on the way
+    int fit = 1;
+    float win = 0, eq = 0;    // the estimate, for the player the search is for
+  };
+
+  // The chance of winning of the player to move after 2, 3 or 4 turns of a play-out, with bag tiles left: a logistic in the
+  // spread and in what the racks of both kept (`mine`, `theirs`), fitted for each number of tiles to 5,000 and more play-outs to
+  // the end (tools/lab/leaffit.py).  The win model has one weight for spread and leaves, and does not know that a leave is worth
+  // less, or more, with the bag nearly empty.
+  float stop_worth(int turns, int bag, float spread, float mine, float theirs, int unseen) const {
+    static constexpr float FIT[3][21][4] = {
+       {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
+       {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
+       {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
+        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}};
+    if (bag >= 1 && bag <= 20) {
+      const float* f = FIT[std::max(0, std::min(2, turns - 2))][bag];
+      if (f[1] > 0) return 1.f / (1.f + std::exp(-(f[0] + f[1] * spread + f[2] * mine + f[3] * theirs)));
+    }
+    return wm_->win(spread + mine - theirs, unseen);
+  }
+
   // Returns the number of plies played (including the candidate).
   // `start` is P.board with the candidate already placed on it.  With `leaf`, the position
   // where the play-out stopped is described there too.
   int simulate(const Position& P, const Board& start, const Deal& D, const Move& cand, MoveGen& gen, int plies, u64 salt,
                float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr, int eg_plies = 1000, double blur = 0,
-               const float* late = nullptr) const {
+               const float* late = nullptr, Mark* mark = nullptr) const {
     Board b = start;
     Rack rk[2];
     rk[0] = P.rack;
@@ -5167,7 +5442,18 @@ class Simulator {
     play(0, cand, false, lt_->value(kept));
     int side = 1;
     int played = 1;
+    bool ridden = mark != nullptr;  // the end of the game is the estimate
     for (int ply = 0; ply < plies && !over; ++ply, ++played) {
+      if (mark && ply == mark->plies && bn - bp > mark->ride) {
+        ridden = false;
+        const int spread = sc[0] - sc[1], o = 1 - side;
+        const float mine = side == 0 ? (float)spread : (float)-spread;
+        const float w = mark->fit ? stop_worth(mark->plies, bn - bp, mine, last_leave[side], last_leave[o], bn - bp + rk[o].n)
+                                  : wm_->win(mine + last_leave[side] - last_leave[o], bn - bp + rk[o].n);
+        mark->win = side == 0 ? w : 1.f - w;
+        mark->eq = (float)(spread - P.spread()) + last_leave[0] - last_leave[1];
+        if (!mark->on) return played;
+      }
       EvalCtx ctx;
       ctx.bag = bn - bp;
       ctx.opp_face = ctx.bag > 0 ? 0 : rk[1 - side].face();
@@ -5175,7 +5461,8 @@ class Simulator {
       ctx.late = late;
       const Move m = egk > 0 && ctx.bag == 0 && eg_plies-- > 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
-      play(side, m, ply + 1 < plies || leaf, gen.rest());
+      const bool last = ply + 1 >= plies || (mark && !mark->on && ply + 1 == mark->plies && bn - bp - (m.type == MT_PLACE ? m.ntiles : 0) > mark->ride);
+      play(side, m, !last || leaf, gen.rest());
       side = 1 - side;
     }
     const int spread = sc[0] - sc[1];
@@ -5183,6 +5470,10 @@ class Simulator {
     if (over) {
       out_eq = (float)(spread - P.spread());
       out_win = blur > 0 ? (float)(0.5 * std::erfc(-spread / (blur * std::sqrt(2.0)))) : spread > 0 ? 1.f : (spread < 0 ? 0.f : 0.5f);
+      if (ridden) {
+        mark->win = out_win;
+        mark->eq = out_eq;
+      }
       return played;
     }
     out_eq = (float)(spread - P.spread()) + last_leave[0] - last_leave[1];
@@ -6949,6 +7240,17 @@ struct EngineConfig {
       else if (k == "egk") c.sim.eg_k = (int)clampd(v, 0, 64);
       else if (k == "egplies") c.sim.eg_plies = (int)clampd(v, 0, 1000);
       else if (k == "blur") c.sim.end_blur = clampd(v, 0, 1000);
+      else if (k == "midbonus") c.sim.mid_bonus = clampd(v, -10, 10);
+      else if (k == "mid") c.sim.mid = (int)clampd(v, 0, 100);
+      else if (k == "midplies") c.sim.mid_plies = (int)clampd(v, 1, 40);
+      else if (k == "midride") c.sim.mid_ride = (int)clampd(v, -1, 100);
+      else if (k == "midfit") c.sim.mid_fit = (int)clampd(v, 0, 1);
+      else if (k == "midshare") c.sim.mid_share = clampd(v, 0.01, 1);
+      else if (k == "midgo") c.sim.mid_go = (int)clampd(v, 2, 1000);
+      else if (k == "midtau") c.sim.mid_tau = clampd(v, 0.0001, 10);
+      else if (k == "midblur") c.sim.mid_blur = clampd(v, 0, 1000);
+      else if (k == "midprior") c.sim.mid_prior = clampd(v, 0, 1000000.0);
+      else if (k == "mideven") c.sim.mid_even = v != 0;
       else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
       else if (k == "lateshare") c.sim.late_share = clampd(v, -10, 10);
       else if (k == "win") c.sim.win_objective = v != 0;
@@ -7261,7 +7563,9 @@ class Engine {
           for (const auto& c : R.cands) it = std::max(it, c.n);
           snaps.push_back({el, it, copy.cands[0].move});
         };
-        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
+        const bool staged = P.bag_n > sp.playout_bag && P.bag_n <= sp.mid && cfg.cands.empty() && !has_keep;
+        SimResult sr = staged ? sim_.stages(P, cands, sp, opp.empty() ? nullptr : &opp)
+                              : sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice
         Simulator::Look seen;
         if (look) {

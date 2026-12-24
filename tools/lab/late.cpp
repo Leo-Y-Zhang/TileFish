@@ -25,7 +25,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"cands", 30}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"cands", 30}, {"note", 0}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -969,6 +969,26 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
       }
       at.push_back(k);
     }
+    if (opt.at("note") > 0) {  // the best of the engine's candidates by its own two plies are to be valued as well
+      SimParams sp = champion(600, mix64(B.seed ^ (u64)B.id * 0x6E6F7465ULL));
+      sp.halve = false;
+      sp.min_iterations = 1 << 30;
+      const std::vector<Move> c = tools[(size_t)t]->sim.candidates(B.P, 30);
+      std::vector<SimCandidate> r;
+      if (c.size() > 1) r = tools[(size_t)t]->sim.run(B.P, c, sp).cands;
+      std::stable_sort(r.begin(), r.end(), [](const SimCandidate& x, const SimCandidate& y) {
+        return x.mean_win() + 0.0008 * x.mean_eq() > y.mean_win() + 0.0008 * y.mean_eq();
+      });
+      for (size_t q = 0; q < r.size() && q < (size_t)opt.at("note"); ++q) {
+        bool have = false;
+        for (const auto& v : B.v) have |= v.m.same_as(r[q].move);
+        if (have) continue;
+        Banked::Value v;
+        v.m = r[q].move;
+        v.text = move_str(B.P.board, v.m);
+        B.v.push_back(v);
+      }
+    }
     if (B.v.size() > 1)  // with one move only nothing is lost and nothing needs a value
       for (auto& v : B.v)
         if (!v.known) {
@@ -991,6 +1011,41 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
       out += ",\"all\":[";
       for (size_t k = 0; k < B.v.size(); ++k) out += (k ? "," : "") + show((int)k);
       out += "]";
+      if (opt.at("note") > 0) {  // each move: type, tiles, equity, leave, score; two plies: win, points, share with an empty bag, tiles in it;
+        out += ",\"note\":[";      // to the end: win, soft, points
+        Tools& T = *tools[(size_t)t];
+        const u64 s = mix64(B.seed * 31 ^ (u64)B.id);
+        for (size_t q = 0; q < B.v.size(); ++q) {
+          const Move& m = B.v[q].m;
+          Move full = m;
+          for (const Move& c : T.sim.candidates(B.P, 1 << 30))
+            if (c.same_as(m)) full = c;  // with its equity
+          Board b = B.P.board;
+          if (m.type == MT_PLACE) b.place(app.lex, m);
+          Rack kept = B.P.rack;
+          kept.sub_all(m.used());
+          double a[7] = {0, 0, 0, 0, 0, 0, 0};
+          const int K = 1000;
+          for (int k = 0; k < K; ++k) {
+            Simulator::Deal D;
+            Simulator::make_deal(B.P, s, k, nullptr, nullptr, D);
+            float e, w;
+            Simulator::Leaf l;
+            T.sim.simulate(B.P, b, D, m, T.gen, 2, s ^ (u64)k, e, w, 0, &l);
+            a[0] += w / (double)K;
+            a[1] += e / (double)K;
+            a[2] += (l.over || l.bag == 0) / (double)K;
+            a[3] += (l.over ? 0 : l.bag) / (double)K;
+            T.sim.simulate(B.P, b, D, m, T.gen, 1000, s ^ (u64)k, e, w);
+            a[4] += w / (double)K;
+            a[5] += 0.5 * std::erfc(-(e + B.P.spread()) / (15 * std::sqrt(2.0))) / K;
+            a[6] += e / (double)K;
+          }
+          out += fmt("%s[%d,%d,%.2f,%.2f,%d,%.5f,%.2f,%.3f,%.2f,%.5f,%.5f,%.2f]", q ? "," : "", (int)m.type, m.type == MT_PLACE ? (int)m.ntiles : 0, full.equity,
+                     app.leaves.value(kept), (int)m.score, a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+        }
+        out += "]";
+      }
     }
     out += "}\n";
     std::lock_guard<std::mutex> lock(mu);
