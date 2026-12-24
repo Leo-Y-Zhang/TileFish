@@ -1,6 +1,8 @@
 #!/bin/bash
 # Lab: the self-test of the endgame solver on several threads, then the same on 200 endgames with ALL moves at the root in
 # the wrong order, and that with the thread sanitizer on the usual 12 three times: each bad or slow solve in full.
+# NOTE (24 December, late): with ALL moves in the wrong order one thread needs 204 s for seed 134, too, so that a solve that
+# is not finished here says nothing about the threads.  Use `egproof.sh stress order`: it asks one thread the same question.
 #   Clean: "right" exits 0, "stress" and "ts_stress" have no line BAD with solved 1.
 mkdir -p out
 python3 - <<'E'
