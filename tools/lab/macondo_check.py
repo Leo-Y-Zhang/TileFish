@@ -53,16 +53,28 @@ def worth(bot, cgp, move):
     return [int(done[-1]["spread"]), int(done[-1]["exact"]), int(done[-1]["depth"])] if done else None
 
 
+def available():
+    """Megabytes of memory the machine still has."""
+    return int([ln for ln in open("/proc/meminfo") if ln.startswith("MemAvailable")][0].split()[1]) // 1024
+
+
 def endgames(part):
-    bot = mz.Bot(NEW, DATA, LEX, 1, MODE)
+    # An engine for each table size: in run 51670276118, where one engine changed its table for every search, all three
+    # machines were shut down, two of them after 6 to 7 minutes of this test; memory is the likely cause, not a proven one.
+    bots = {16: mz.Bot(NEW, DATA, LEX, 1, MODE), 64: mz.Bot(NEW, DATA, LEX, 1, MODE)}
+    for size in bots:
+        table(bots[size], size)
     out = []
     for k, (kind, source, first, reached, played, cgp) in part:
+        if available() < 2500:
+            print("stopped: %d MB of memory left" % available(), flush=True)
+            break
         unseen, rack = tiles(cgp)
         n = unseen + rack
         picks = {}
         for w in range(len(WAYS)):
             name, seconds, size, depth, words = WAYS[(w + k) % len(WAYS)]
-            table(bot, size)
+            bot = bots[size]
             start = time.monotonic()
             bot.siu.send("position cgp %s -lex %s" % (cgp, LEX))
             plies = max(2, n - 1) if depth == "o" else min(25, max(2, 2 * n))
@@ -78,10 +90,12 @@ def endgames(part):
         moves = sorted({p[0] for p in picks.values()})
         value = {}
         if len(moves) > 1:
-            table(bot, 256)
-            value = {m: worth(bot, cgp, m) for m in moves}
+            value = {m: worth(bots[64], cgp, m) for m in moves}
         out.append({"k": k, "kind": kind, "source": source, "first": first, "reached": reached, "n": n,
                     "played": played, "scores": cgp.split()[2], "picks": picks, "worth": value})
+    for bot in bots.values():
+        bot.siu.proc.kill()
+        bot.siu.proc.wait()
     return out
 
 
@@ -134,6 +148,7 @@ def main():
             for r in part:
                 f.write(json.dumps(r) + "\n")
             f.flush()
+            print("%d answered, %d MB of memory left" % (len(part), available()), flush=True)
     print("done", len(mine), flush=True)
 
 
