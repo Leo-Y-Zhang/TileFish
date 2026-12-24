@@ -18,7 +18,8 @@ MODE, the b_spec of .github/workflows/experiment.yml:
                                     the value net at each, as many as fit in the time, the best of them played;
                                     also wants --b-history
     static                          the best move by static value (HastyBot)
-KEY=VALUE pairs are handed on to the engine's `go sim` (SIU.md lists them).
+KEY=VALUE pairs are handed on to the engine's `go sim` (SIU.md lists them), but for endgame=WORD+WORD: words for its
+`go endgame`, such as alldepths and nocap.
 
 The turns are BestBot's (elite.zig, plan): the endgame solver once the bag is empty, the pre-endgame solver with
 one tile in it, before that the mode's own search.  Two things differ from `go auto`, which was made for minutes a
@@ -165,7 +166,8 @@ def pick(looks, spread):
 class Bot:
     def __init__(self, engine, data, lexicon, threads, mode):
         self.engine, self.data, self.lexicon, self.threads = engine, data, lexicon, threads
-        self.extra = " ".join(w.replace("=", " ") for w in mode if "=" in w)
+        self.extra = " ".join(w.replace("=", " ") for w in mode if "=" in w and not w.startswith("endgame="))
+        self.endgame = "".join(" " + x for w in mode if w.startswith("endgame=") for x in w[8:].split("+"))
         mode = [w for w in mode if "=" not in w] or ["simming"]
         self.mode, numbers = mode[0], mode[1:]
         if self.mode not in ("simming", "infer", "net", "static") or len(numbers) > 2:
@@ -262,7 +264,7 @@ class Bot:
         info = {"phase": phase}
         move = None
         if phase == "endgame":
-            move, lines = self.search("endgame depth %d winout id" % depth, end)
+            move, lines = self.search("endgame depth %d winout id%s" % (depth, self.endgame), end)
             done = [fields(ln) for ln in lines if ln.startswith("info endgame depth ")]
             info.update(plies=depth, reached=int(done[-1]["depth"]) if done else 0)
             if not done:  # not even one ply: its "pass" is no answer
