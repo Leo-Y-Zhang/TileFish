@@ -6712,25 +6712,28 @@ class PreEndgameSolver {
 //  With b tiles in the bag there are only so many sets of tiles that it can hold: 36 for two, 120 for three.  They are
 //  taken in an order in which every tile is in the bag equally often, each at most once, and the same ones for all moves.
 //    1. Every legal move is played out on a few of them by static play, the better half on more, and so on.
-//    2. For the leaders the bag is emptied and the endgame solver then says who wins; half of them go on, and so on.  A move
-//       that leaves tiles in the bag needs the opponent's reply before that: he sees neither our rack nor the bag, and takes
-//       the best of a few replies by static play-outs over the tiles he does not see.
-//  A leader's value is its share of wins by the solver, and for the sets that it was not asked about, what the static
-//  play-outs say (they were done for more sets, and are right most of the time).
+//    2. For the leaders the bag is emptied and the endgame solver then says who wins.  A move that leaves tiles in the bag
+//       needs the opponent's reply before that: he sees neither our rack nor the bag, and takes the best of a few replies by
+//       static play-outs over the tiles he does not see.
+//  What the static play-outs say of a move is a guess of what the solver would, with a known error; the solver's verdicts on
+//  more and more sets replace it.  The next set goes to the move that is best, or second best, in a draw from what is known
+//  of all of them (top-two Thompson sampling), so that the time goes where the choice is still open.  When it is settled,
+//  the endgames of the best few are searched deeper.
 
 struct LateParams {
   double time_limit = 1;
-  double share = 0.35;  // of the time for the static play-outs
-  int first = 800;      // moves played out, at most
-  int leaders = 24;     // moves solved, at most
-  int look_k = 5;       // replies the opponent chooses from ...
-  int look_n = 8;       // ... by so many play-outs of each
-  double look_gap = 20;  // ... if they are within so many points of the best by static equity
+  double share = 0.35;   // of the time for the static play-outs
+  int first = 800;       // moves played out, at most
+  int leaders = 48;      // moves that may be solved
+  int look_k = 10;       // replies the opponent chooses from ...
+  int look_n = 8;        // ... by so many play-outs of the last ones
+  double look_gap = 30;  // ... if they are within so many points of the best by static equity
+  bool plain = false;    // ... without LATE_WORTH
   double soft = 10;      // a final spread of a static play-out is off by so many points (one standard deviation)
-  double lean = 0;       // taken off what the static play-outs say of moves that leave tiles in the bag
-  double trust = 0.7;    // of what they say about the sets that were not solved
+  double off = 0.17;     // the static play-outs' share of wins is off by so much where it says a half
+  double noise = 0.15;   // variance of what the solver says of a set, less what the static play-out says
   double clear = 3;      // an endgame is decided at so many standard deviations
-  int depth = 6;         // plies of an endgame's search, at most
+  int depth = 2;         // plies of an endgame's search, at most
   long work = 600;       // and its nodes
   bool all = false;      // lab: every move given on every set, whatever the time
   u64 seed = 0;
@@ -6748,7 +6751,7 @@ class LateSolver {
   struct Result {
     std::vector<Row> rows;  // best first; those solved
     int legal = 0, tried = 0, sets = 0;
-    long runs = 0, solves = 0, looks = 0, cells = 0;
+    long runs = 0, solves = 0, looks = 0, cells = 0, deeper = 0;
     double t_static = 0, t_solve = 0, t_look = 0, seconds = 0;
   };
 
@@ -6824,39 +6827,98 @@ class LateSolver {
     if (!lp.all) in.resize(std::min(in.size(), (size_t)lp.leaders));
     R.t_static = now_s() - t1;
     // 2. Endgames.
-    std::vector<int> out;  // those left behind, the last ones first
-    int ne = 0;
-    const auto leave = [&](size_t keep) {
-      if (keep >= in.size()) return;
-      out.insert(out.begin(), in.begin() + (long)keep, in.end());
-      in.resize(keep);
+    std::vector<double> mean(in.size()), sd(in.size()), draw(in.size());
+    const auto guess = [&]() {
+      learn(C, in);
+      for (size_t i = 0; i < in.size(); ++i) judge(C[(size_t)in[i]], mean[i], sd[i]);
     };
-    for (int r = 0; in.size() > 1; ++r) {
-      int more = 0;  // rounds after this one
-      while (((int)in.size() >> more) > 3) ++more;
-      const double begin = now_s(), until = begin + (end_ - begin) / (more + 1);
-      const int ne0 = ne;
-      while (ne < total) {
-        const double t = now_s();
-        size_t done = 0;
-        for (; done < in.size(); ++done) {
-          if (!lp.all && ne == 0 && done >= 2 && now_s() - t > (until - begin) / 4) break;  // there must be time for four sets
-          if (!solve_run(C[(size_t)in[done]], ne)) break;
-        }
-        if (done < in.size()) {
-          if (ne > 0 || done < 2) break;  // out of time
-          leave(done);
-        }
-        ++ne;
-        const double now = now_s();
-        if (!lp.all && now + 0.5 * (now - t) >= until) break;
+    const auto step = [&](Cand& x) {
+      for (int more = 0; x.ns < total && (more < 6 || x.ns <= x.ne); ++more) {
+        static_run(x, x.ns);
+        const int spread = x.s[(size_t)order_[(size_t)x.ns++]];
+        x.s_sum += soft(spread);
+        x.points += spread;
       }
-      for (int c : in) C[(size_t)c].ne = ne;
-      if (ne) rank_solved(C, in);
-      if (lp.all || !more || (ne == ne0 && ne < total)) break;
-      leave((in.size() + 1) / 2);
+      if (!solve_run(x, x.ne)) return false;
+      const size_t id = (size_t)order_[(size_t)x.ne++];
+      x.d_sum += x.e[id] - soft(x.s[id]);
+      return true;
+    };
+    if (lp.all) {
+      for (int c : in)
+        while (C[(size_t)c].ne < total && step(C[(size_t)c])) {}
     }
-    in.insert(in.end(), out.begin(), out.end());
+    guess();
+    for (long steps = 1; !lp.all && in.size() > 1 && now_s() < end_; ++steps) {
+      // Settled: nobody can well be better than the best, who was tried on every set.
+      size_t top = 0;
+      for (size_t i = 1; i < in.size(); ++i)
+        if (mean[i] > mean[top]) top = i;
+      bool open = C[(size_t)in[top]].ne < total;
+      for (size_t i = 0; i < in.size() && !open; ++i) open = C[(size_t)in[i]].ne < total && mean[top] - mean[i] < 3 * sd[i];
+      if (!open) break;
+      size_t pick = in.size();
+      const bool second = rng.next() >> 63;
+      size_t ahead = in.size();
+      for (int round = 0; round < 8 && pick == in.size(); ++round) {
+        size_t best = 0;
+        for (size_t i = 0; i < in.size(); ++i) {
+          draw[i] = mean[i] + sd[i] * normal(rng);
+          if (draw[i] > draw[best]) best = i;
+        }
+        if (second && ahead == in.size()) {
+          ahead = best;
+          continue;
+        }
+        if (best != ahead && C[(size_t)in[best]].ne < total) pick = best;
+      }
+      if (pick == in.size())  // the likeliest of those that are not done
+        for (size_t i = 0; i < in.size(); ++i)
+          if (C[(size_t)in[i]].ne < total && (pick == in.size() || mean[i] + sd[i] > mean[pick] + sd[pick])) pick = i;
+      if (!step(C[(size_t)in[pick]])) break;
+      if (steps % 8 == 0) guess();
+      else judge(C[(size_t)in[pick]], mean[pick], sd[pick]);
+    }
+    guess();
+    std::vector<std::pair<double, int>> v;
+    for (size_t i = 0; i < in.size(); ++i) v.push_back({-mean[i], in[i]});
+    put(v, in);
+    // 3. The best few again, deeper, set by set.
+    if (!lp.all && now_s() < end_ - 0.02 * lp.time_limit) {
+      size_t few = 0;
+      while (few < in.size() && few < 4 && C[(size_t)in[few]].ne == total && v[few].first - v[0].first < 0.06) ++few;
+      if (few > 1) {
+        p_.depth = 10;
+        p_.work = 5 * lp.work;
+        p_.clear = lp.clear * 4 / 3;
+        std::vector<int> head(in.begin(), in.begin() + (long)few);
+        std::vector<float> old(few);
+        bool time = true;
+        for (int id = 0; id < (int)sets_.size() && time; ++id) {
+          for (size_t i = 0; i < few; ++i) old[i] = C[(size_t)head[i]].e[(size_t)id];
+          for (size_t i = 0; i < few && time; ++i) {
+            Cand& x = C[(size_t)head[i]];
+            if (x.sure[(size_t)id]) continue;
+            x.e[(size_t)id] = -1;
+            time = solve_set(x, id);
+          }
+          if (!time)  // the same for all of them
+            for (size_t i = 0; i < few; ++i) C[(size_t)head[i]].e[(size_t)id] = old[i];
+          else ++R.deeper;
+        }
+        v.clear();
+        for (int c : head) {
+          double m, dev;
+          Cand& x = C[(size_t)c];
+          x.d_sum = 0;
+          for (int id : order_) x.d_sum += x.e[(size_t)id] - soft(x.s[(size_t)id]);
+          judge(C[(size_t)c], m, dev);
+          v.push_back({-m, c});
+        }
+        put(v, head);
+        std::copy(head.begin(), head.end(), in.begin());
+      }
+    }
     for (int c : in) {
       const Cand& x = C[(size_t)c];
       Row w;
@@ -6866,6 +6928,9 @@ class LateSolver {
       w.ns = x.ns;
       w.ne = x.ne;
       value(x, w);
+      double dev;
+      judge(x, w.win, dev);
+      w.win = std::max(0.0, std::min(1.0, w.win - 0.0008 * w.spread));
       R.rows.push_back(w);
     }
     R.seconds = now_s() - t0;
@@ -6885,6 +6950,9 @@ class LateSolver {
     Board after;
     std::vector<int> s;    // by set: the final spread of the static play-out (NONE: not yet)
     std::vector<float> e;  // by set: share won by the solver (< 0: not yet)
+    std::vector<char> sure;  // by set: nothing is left to search
+    double s_sum = 0, d_sum = 0;  // of the static play-outs' chances over the first ns; of the solver's less theirs over the first ne
+    double points = 0;
   };
   static constexpr int NONE = 1 << 20;
 
@@ -6973,6 +7041,7 @@ class LateSolver {
     if (C.m.type == MT_PLACE) C.after.place(*lex_, C.m);
     C.s.assign(sets_.size(), NONE);
     C.e.assign(sets_.size(), -1.f);
+    C.sure.assign(sets_.size(), 0);
   }
 
   void static_run(Cand& C, int k) {
@@ -6988,7 +7057,7 @@ class LateSolver {
   }
 
   // The chance that the side to move, `lead` points ahead, wins the endgame.  False: no time.
-  bool endgame(const Board& b, const Rack& me, const Rack& opp, int zeros, int lead, double& win) {
+  bool endgame(const Board& b, const Rack& me, const Rack& opp, int zeros, int lead, double& win, bool& sure) {
     const double t = now_s(), left = end_ - t;
     if (left < 0.0003) return false;
     EndgameParams ep;
@@ -7010,6 +7079,7 @@ class LateSolver {
     if (!E.solved && E.depth < 0) return false;
     const int margin = lead + E.value;
     win = E.solved ? won(margin) : chance(margin, blur(E.depth));
+    sure = sure && E.solved;
     return true;
   }
 
@@ -7021,7 +7091,7 @@ class LateSolver {
     EvalCtx ctx;
     ctx.bag = bag;
     ctx.allow_exchange = false;
-    ctx.late = LATE_WORTH.of;
+    ctx.late = p_.plain ? nullptr : LATE_WORTH.of;
     std::vector<Move>& all = replies_;
     all.clear();
     gen_.generate_all(b, hand, ctx, all);
@@ -7041,26 +7111,37 @@ class LateSolver {
       Rng rng(mix64(b.look[0][0] ^ b.look[0][7] ^ (u64)hand.face()));
       for (size_t i = tiles.size() - 1; i > 0; --i) std::swap(tiles[i], tiles[rng.below((u32)i + 1)]);
       const int m = (int)tiles.size(), times = std::min(p_.look_n, m);
-      double most = -1e9;
-      for (size_t i = 0; i < n; ++i) {
-        Board nb = b;
-        if (all[i].type == MT_PLACE) nb.place(*lex_, all[i]);
+      struct Try {
+        size_t i;
+        Board after;
         double v = 0;
-        for (int j = 0; j < times; ++j) {  // in turn, each tile is the next to be drawn
+      };
+      std::vector<Try> tries(n);
+      for (size_t i = 0; i < n; ++i) {
+        tries[i].i = i;
+        tries[i].after = b;
+        if (all[i].type == MT_PLACE) tries[i].after.place(*lex_, all[i]);
+      }
+      int done = 0;
+      for (int upto = 2; done < times && tries.size() > 1; upto *= 2) {  // two draws of all of them, two more of the better half, ...
+        upto = tries.size() <= 3 ? times : std::min(upto, times);
+        for (int j = done; j < upto; ++j) {  // in turn, each tile is the next to be drawn
           u8 d[8];
           Rack us = rest;
           for (int k = 0; k < bag; ++k) {
             d[k] = tiles[(size_t)((j + k) % m)];
             us.sub(d[k]);
           }
-          const int s = sim_->static_end(Q_, nb, all[i], us, d, bag, gen_, LATE_WORTH.of);
-          v += (chance(s, p_.soft) + 0.0008 * s) / times;
+          for (Try& x : tries) {
+            const int s = sim_->static_end(Q_, x.after, all[x.i], us, d, bag, gen_, LATE_WORTH.of);
+            x.v += chance(s, p_.soft) + 0.0008 * s;
+          }
         }
-        if (v > most) {
-          most = v;
-          best = i;
-        }
+        done = upto;
+        std::stable_sort(tries.begin(), tries.end(), [](const Try& x, const Try& y) { return x.v > y.v; });
+        tries.resize((tries.size() + 1) / 2);
       }
+      best = tries[0].i;
     }
     R_->t_look += now_s() - t;
     return all[best];
@@ -7070,7 +7151,10 @@ class LateSolver {
   bool solve_run(Cand& C, int k) {
     place(C);
     const int id = order_[(size_t)k];
-    if (C.e[(size_t)id] >= 0) return true;
+    return C.e[(size_t)id] >= 0 || solve_set(C, id);
+  }
+  bool solve_set(Cand& C, int id) {
+    bool sure = true;
     const Position& P = *P_;
     const Set& S = sets_[(size_t)id];
     const int b = (int)S.bag.size(), score = C.m.type == MT_PLACE ? C.m.score : 0;
@@ -7082,7 +7166,7 @@ class LateSolver {
       Rack us = C.kept;
       for (u8 L : S.bag) us.add(L);
       double w = 0;
-      if (!endgame(C.after, S.opp, us, zeros, -(P.spread() + score), w)) return false;
+      if (!endgame(C.after, S.opp, us, zeros, -(P.spread() + score), w, sure)) return false;
       sum = 1 - w;
     } else {
       Rack rest = C.kept;
@@ -7128,36 +7212,68 @@ class LateSolver {
         }
         if (w < 0) {
           double x = 0;
-          if (!endgame(nb, r[side], r[1 - side], z, side ? -lead : lead, x)) return false;
+          if (!endgame(nb, r[side], r[1 - side], z, side ? -lead : lead, x, sure)) return false;
           w = side ? 1 - x : x;
         }
         sum += w / b;
       }
     }
     C.e[(size_t)id] = (float)sum;
+    C.sure[(size_t)id] = sure;
     ++R_->cells;
     return true;
   }
 
   double soft(int spread) const { return chance(spread, p_.soft); }
-  void rank_static(const std::vector<Cand>& C, std::vector<int>& in) const {
+  void rank_static(std::vector<Cand>& C, std::vector<int>& in) {
+    learn(C, {});
     std::vector<std::pair<double, int>> v;
     for (int c : in) {
       Row w;
       value(C[(size_t)c], w);
-      v.push_back({-(w.s_all + 0.0008 * w.spread - (C[(size_t)c].left ? p_.lean : 0)), c});
+      C[(size_t)c].s_sum = w.s_all * C[(size_t)c].ns;
+      C[(size_t)c].points = w.spread * C[(size_t)c].ns;
+      v.push_back({-(w.s_all - bias_[std::min(C[(size_t)c].left, 2)] * open(w.s_all) + 0.0008 * w.spread), c});
     }
     put(v, in);
   }
-  void rank_solved(const std::vector<Cand>& C, std::vector<int>& in) const {
-    std::vector<std::pair<double, int>> v;
+  // How the solver's share of wins differs from the static play-outs' (`off` and the like): less by `bias` where these say a
+  // half, by the tiles left in the bag; learnt from the moves solved here, beginning with what was seen on other positions.
+  double bias_[3] = {};
+  static double open(double s) { return 4 * s * (1 - s); }
+  void learn(const std::vector<Cand>& C, const std::vector<int>& in) {
+    const double usual[3] = {0.18, P_->bag_n == 2 ? 0.15 : 0.06, 0.08}, n = (double)order_.size();
+    double a[3], b[3];
+    for (int k = 0; k < 3; ++k) {
+      a[k] = 1 / (0.06 * 0.06);
+      b[k] = usual[k] * a[k];
+    }
     for (int c : in) {
-      Row w;
-      value(C[(size_t)c], w);
-      v.push_back({-(w.win + 0.0008 * w.spread), c});
+      const Cand& x = C[(size_t)c];
+      if (!x.ne) continue;
+      const double q = open(x.s_sum / x.ns), dev = p_.off * q + 0.01;
+      const double w = 1 / (dev * dev + (p_.noise * q + 0.005) * (1.0 / x.ne - 1 / n) + 0.001);
+      a[std::min(x.left, 2)] += w * q * q;
+      b[std::min(x.left, 2)] -= w * q * x.d_sum / x.ne;
     }
-    put(v, in);
+    for (int k = 0; k < 3; ++k) bias_[k] = b[k] / a[k];
   }
+  // The value of a move by all that is known, and how sure that is.
+  void judge(const Cand& x, double& mean, double& sd) const {
+    const double n = (double)order_.size(), s = x.s_sum / x.ns, q = open(s), dev = p_.off * q + 0.01;
+    const double v0 = dev * dev + 0.12 * q * (1.0 / x.ns - 1 / n);
+    mean = s - bias_[std::min(x.left, 2)] * q;
+    double var = v0;
+    if (x.ne) {
+      const double said = s + x.d_sum / x.ne;  // on the sets not solved, too, as much better or worse than static play says
+      const double v1 = (p_.noise * q + 0.005) * (1.0 / x.ne - 1 / n) + 1e-7;
+      mean = (mean / v0 + said / v1) / (1 / v0 + 1 / v1);
+      var = 1 / (1 / v0 + 1 / v1);
+    }
+    mean += 0.0008 * x.points / x.ns;
+    sd = std::sqrt(var);
+  }
+  static double normal(Rng& rng) { return std::sqrt(-2 * std::log(1 - rng.uniform())) * std::cos(6.283185307179586 * rng.uniform()); }
   static void put(std::vector<std::pair<double, int>>& v, std::vector<int>& in) {
     std::stable_sort(v.begin(), v.end(), [](const std::pair<double, int>& a, const std::pair<double, int>& b) { return a.first < b.first; });
     for (size_t i = 0; i < v.size(); ++i) in[i] = v[i].second;
@@ -7173,7 +7289,7 @@ class LateSolver {
       w.e += C.e[(size_t)id] / C.ne;
       if (C.s[(size_t)id] != NONE) w.s_part += soft(C.s[(size_t)id]) / C.ne;
     }
-    w.win = !C.ne ? w.s_all : C.ns <= C.ne ? w.e : w.e + p_.trust * (w.s_all - w.s_part);
+    w.win = w.s_all;
   }
 };
 
@@ -7460,8 +7576,9 @@ struct EngineConfig {
       else if (k == "pren") c.late.look_n = (int)clampd(v, 1, 14);
       else if (k == "pregap") c.late.look_gap = clampd(v, 0, 1000);
       else if (k == "presoft") c.late.soft = clampd(v, 0.01, 1000);
-      else if (k == "prelean") c.late.lean = clampd(v, -1, 1);
-      else if (k == "pretrust") c.late.trust = clampd(v, 0, 1);
+      else if (k == "preplain") c.late.plain = v != 0;
+      else if (k == "preoff") c.late.off = clampd(v, 0.001, 1);
+      else if (k == "prenoise") c.late.noise = clampd(v, 0.001, 1);
       else if (k == "preclear") c.late.clear = clampd(v, 0.1, 100);
       else if (k == "predepth") c.late.depth = (int)clampd(v, 0, 40);
       else if (k == "prework") c.late.work = (long)clampd(v, 1, 1e9);
@@ -7721,8 +7838,8 @@ class Engine {
           if (D.report.size() < 5)
             D.report.push_back(fmt("  %-24s win %5.1f%%  spread %+6.1f", move_str(P.board, r.move).c_str(), 100 * r.win, r.spread - P.spread()));
         }
-        D.info = fmt("{\"phase\":\"pre\",\"bag\":%d,\"spread\":%d,\"gen\":%d,\"tried\":%d,\"sets\":%d,\"runs\":%ld,\"cells\":%ld,\"solves\":%ld,\"looks\":%ld,",
-                     P.bag_n, P.spread(), L.legal, L.tried, L.sets, L.runs, L.cells, L.solves, L.looks) +
+        D.info = fmt("{\"phase\":\"pre\",\"bag\":%d,\"spread\":%d,\"gen\":%d,\"tried\":%d,\"sets\":%d,\"runs\":%ld,\"cells\":%ld,\"solves\":%ld,\"looks\":%ld,\"deeper\":%ld,",
+                     P.bag_n, P.spread(), L.legal, L.tried, L.sets, L.runs, L.cells, L.solves, L.looks, L.deeper) +
                  "\"top\":[" + top + "]," +
                  fmt("\"t\":{\"static\":%.4f,\"solve\":%.4f,\"look\":%.4f,\"total\":%.4f}}", L.t_static, L.t_solve, L.t_look, now_s() - t_start);
         return D;
