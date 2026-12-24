@@ -1,6 +1,7 @@
 // Lab: a second look at the search with 2 to 7 tiles in the bag, on ordinary and on awkward positions.
 //
 //   ./rev88 LEXICON time SPEC THREADS SEED EACH [KINDS] [BAGS]    how long the answers take, and whether they hold
+//   ./rev88 LEXICON list SPEC THREADS SEED EACH [KINDS] [BAGS]    the positions
 //   ./rev88 LEXICON stop SPEC THREADS SEED EACH [KINDS] [BAGS]    how long after a stop the answer comes
 //
 // Prints every answer that breaks a rule or is late, and one line of numbers for each kind of position.
@@ -147,6 +148,10 @@ int main(int argc, char** argv) {
         Position P;
         if (!make(app, gen, kind, want, seed + k, P)) continue;
         ++have;
+        if (std::string(argv[2]) == "list") {
+          std::printf("%s %d %s\n", kind.c_str(), want, cgp_of(P).c_str());
+          continue;
+        }
         std::vector<Move> legal;
         gen.generate_all(P.board, P.rack, Simulator::ctx_for(P), legal);
         std::thread stopper;
@@ -200,6 +205,6 @@ int main(int argc, char** argv) {
       std::fflush(stdout);
     }
   }
-  std::printf("%d answers broke a rule\n", broken);
+  if (std::string(argv[2]) != "list") std::printf("%d answers broke a rule\n", broken);
   return 0;
 }

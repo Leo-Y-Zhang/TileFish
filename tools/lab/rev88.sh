@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lab: runs tools/lab/rev88.cpp and rev88_cli.py.   rev88.sh times | checks
+# Lab: runs tools/lab/rev88.cpp and rev88_cli.py.   rev88.sh times | checks | web | mutants
 git show af5312b:tilefish.cpp > /tmp/old.cpp
 cp tilefish.cpp /tmp/new.cpp
 b() { g++ -std=c++17 -pthread "$@"; }
@@ -23,6 +23,32 @@ if [ "$1" = times ]; then
   for t in 4 256; do
     ./new "$LEXFILE" time champion:time=1 $t 1 5 game,blanks_opp,blanks_me 2,3,4,6 > out/t$t.txt 2>&1; echo "=== $t threads"; cut -c1-300 out/t$t.txt
   done
+elif [ "$1" = web ]; then
+  git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+  (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
+  . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
+  b -O2 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new &
+  sh web/build.sh > out/build.txt 2>&1 || { tail -30 out/build.txt; exit 1; }
+  wait
+  ./new ENABLE.txt list champion 1 5000 4 game,blanks_opp,blanks_me,junk,kinds 2,3,4,6 > out/positions.txt; wc -l out/positions.txt
+  node tools/lab/rev88_web.js out/positions.txt 2>&1 | tee out/web.txt | tail -90
+  b -O3 -march=native /tmp/new.cpp -o tf_new & b -O3 -march=native /tmp/old.cpp -o tf_old & wait
+  for kind in game blanks_me; do
+    at=$(./new ENABLE.txt list champion 1 9000 1 $kind 6 | cut -d' ' -f3-)
+    for s in 20 100; do for v in old new; do
+      /usr/bin/time -f "memory $v $kind go $s with 4 threads: %M KB, %e s" ./tf_$v --lexicon ENABLE.txt --threads 4 "cgp $at" "go $s" 2>&1 | grep "memory\|legal plays\|simulated"
+    done; done
+  done
+elif [ "$1" = mutants ]; then
+  python3 -m venv /tmp/venv > /dev/null; /tmp/venv/bin/pip install -q pytest; export PATH=/tmp/venv/bin:$PATH
+  mkdir -p /tmp/tests
+  if [ "$JOB" = 0 ]; then
+    for f in tools/selfplay.cpp tools/nnstudy.cpp tools/allocstudy.cpp; do
+      (b -O2 -Wall -Werror $f -o /tmp/$(basename $f .cpp) > out/build-$(basename $f .cpp).txt 2>&1; echo "build $f: exit $?") &
+    done; wait
+  fi
+  for f in test_output test_siu; do git show origin/few-tiles-engine:tools/$f.py > /tmp/tests/$f.py; done
+  TESTS=/tmp/tests python3 -X utf8 tools/lab/rev88_mutants.py $JOB $JOBS
 else
   b -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o asan &
   b -O1 -g -fsanitize=thread -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o tsan &
