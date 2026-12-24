@@ -6,21 +6,16 @@
 # fetched, pinned.  Results: race/results.tsv, one line a measurement, and the table that tools/race/table.py makes of them.
 set -euo pipefail
 MODE=${1:-all}
-ROUNDS=3; ROLLOUTS=1000; LIMITS="100 1000"; TRUTH=20000; GAMES=300
-if [ "$MODE" = quick ]; then ROUNDS=1; ROLLOUTS=200; TRUTH=2000; GAMES=40; fi # to see that everything runs
+ROUNDS=3; ROLLOUTS="1000 10000"; LIMITS="100 1000"; TRUTH=20000; GAMES=300
+if [ "$MODE" = quick ]; then ROUNDS=1; ROLLOUTS="100 200"; TRUTH=2000; GAMES=40; fi # to see that everything runs
 MAGPIE_AT=a855897a74b7 MACONDO_AT=47c8c952c477
-SOLVER_AT=${SOLVER_AT:-7ed66e51cf80} # the commit with the new endgame solver
 HERE=$PWD; R=$HERE/race; M=${MAGPIE_DIR:-$HOME/MAGPIE}; Z=${MACONDO_DIR:-$HOME/macondo}; ZD=$HOME/macondo-data
 mkdir -p "$R/eg" "$R/check" "$R/same"
 
 echo "== build"
 sh tools/research-lexicon.sh CSW24
 git checkout -q -- CSW24.klv2 # Tilefish's own leave values again, not MAGPIE's
-git show "$SOLVER_AT:tilefish.cpp" > "$R/tilefish-endgame.cpp"
-F="-O3 -march=native -std=c++17 -pthread" # as in build.sh
-g++ $F tools/race/race_tilefish.cpp -o "$R/tilefish" &
-g++ $F -DENGINE="\"$R/tilefish-endgame.cpp\"" tools/race/race_tilefish.cpp -o "$R/tilefish-endgame" &
-wait
+g++ -O3 -march=native -std=c++17 -pthread tools/race/race_tilefish.cpp -o "$R/tilefish" # as in build.sh
 [ -d "$M" ] || { git clone -q https://github.com/jvc56/MAGPIE.git "$M"; git -C "$M" checkout -q $MAGPIE_AT; }
 if [ ! -x "$M/bin/magpie_bot" ]; then
   V=$(clang --version | sed -n '1s/.*version \([0-9]*\).*/\1/p')
@@ -47,6 +42,9 @@ CPU="$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs), $(nproc) thre
 echo "machine: $CPU"
 printf 'machine\t%s\n' "$CPU" > "$R/results.tsv"
 printf 'endgames\t%s\n' "$(wc -l < "$R/endgame.cgp")" >> "$R/results.tsv"
+printf 'built\t%s\n' "$(git log -1 --format='Tilefish %h' -- tilefish.cpp) with $(g++ --version | head -n 1), MAGPIE \
+$(git -C "$M" rev-parse --short=12 HEAD) with $(clang --version | head -n 1) and a profile, Macondo \
+$(git -C "$Z" rev-parse --short=12 HEAD)" | tee -a "$R/results.tsv"
 
 # One measurement: task, set-up, engine, threads, then the command; the first word of its last line is the number.
 one() {
@@ -78,21 +76,23 @@ for i in $(seq $ROUNDS); do
       one $f $setup MAGPIE 1 magpie static "$R/$f.cgp" 10 $pat
       one $f $setup Macondo 1 macondo_static $f "$zd"
     done
-    for t in 1 4; do
-      one sim $setup Tilefish $t "$R/tilefish" sim "$kwg" "$R/sim.cgp" $ROLLOUTS $t
-      one sim $setup MAGPIE $t magpie sim "$R/sim.cgp" $ROLLOUTS $t $pat
-      one sim $setup Macondo $t macondo_sim $ROLLOUTS $t "$zd"
-    done
+    for n in $ROLLOUTS; do for t in 1 4; do
+      one sim-$n $setup Tilefish $t "$R/tilefish" sim "$kwg" "$R/sim.cgp" $n $t
+      one sim-$n $setup MAGPIE $t magpie sim "$R/sim.cgp" $n $t $pat
+      one sim-$n $setup Macondo $t macondo_sim $n $t "$zd"
+    done; done
   done
 done
 
-echo "== endgames: their exact values, by Tilefish's new solver on 4 threads, $((TRUTH / 1000)) s each at most"
-"$R/tilefish-endgame" endgame CSW24.kwg "$R/endgame.cgp" $TRUTH 4 > "$R/eg/truth.txt"
+echo "== endgames: their exact values, by each engine on 4 threads, $((TRUTH / 1000)) s each at most"
+"$R/tilefish" endgame CSW24.kwg "$R/endgame.cgp" $TRUTH 4 > "$R/eg/Tilefish.truth"
+magpie endgame "$R/endgame.cgp" $TRUTH 4 > "$R/eg/MAGPIE.truth"
+python3 tools/race/race_macondo.py "$Z/bin/macondo-zig" "$ZD" "$R/endgame.cgp" $TRUTH 4 "" > "$R/eg/Macondo.truth"
+wc -l "$R"/eg/*.truth
 for i in $(seq $ROUNDS); do
   for ms in $LIMITS; do for t in 1 4; do
     o=$ms-$t-$i.txt
     "$R/tilefish" endgame CSW24.kwg "$R/endgame.cgp" $ms $t > "$R/eg/Tilefish-$o"
-    "$R/tilefish-endgame" endgame CSW24.kwg "$R/endgame.cgp" $ms $t > "$R/eg/Tilefish (new solver)-$o"
     magpie endgame "$R/endgame.cgp" $ms $t > "$R/eg/MAGPIE-$o"
     python3 tools/race/race_macondo.py "$Z/bin/macondo-zig" "$ZD" "$R/endgame.cgp" $ms $t > "$R/eg/Macondo-$o"
     python3 tools/race/race_macondo.py "$Z/bin/macondo-zig" "$ZD" "$R/endgame.cgp" $ms $t "" > "$R/eg/Macondo (at once)-$o"

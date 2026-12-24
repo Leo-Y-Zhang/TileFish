@@ -4,12 +4,8 @@
 //   sim       LEXICON FILE ROLLOUTS THREADS   simulation: 15 candidates, two plies, ROLLOUTS of each candidate
 //   moves     LEXICON FILE N                  not timed: tiles in the bag, the N best static values of each position
 //   endgame   LEXICON FILE MS THREADS         one line an endgame: its number, value, 1 if proven, seconds, depth
-// Another version of the engine: -DENGINE='"/path/to/tilefish.cpp"'
-#ifndef ENGINE
-#define ENGINE "../../tilefish.cpp"
-#endif
 #define main tilefish_main
-#include ENGINE
+#include "../../tilefish.cpp"
 #undef main
 #include <cstdio>
 using namespace tf;

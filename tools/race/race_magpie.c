@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
   if (!strcmp(task, "sim")) {
     double secs = 0;
     uint64_t nodes = 0, rollouts = 0;
+    int census = 0;
     for (int i = 0; i < n; i++) {
       snprintf(cmd, sizeof cmd, "cgp %s", lines[i]);
       run(config, es, cmd);
@@ -142,9 +143,10 @@ int main(int argc, char **argv) {
       const SimResults *r = config_get_sim_results(config);
       nodes += sim_results_get_node_count(r);
       rollouts += sim_results_get_iteration_count(r);
+      census += sim_results_get_census_rollout(r);
     }
-    fprintf(stderr, "%.0f positions/s, %llu rollouts, %llu positions, %.2f s, PAT %s\n", (double)nodes / secs,
-            (unsigned long long)rollouts, (unsigned long long)nodes, secs, pat);
+    fprintf(stderr, "%.0f positions/s, %llu rollouts, %llu positions, %.2f s, PAT %s, census in %d of %d\n",
+            (double)nodes / secs, (unsigned long long)rollouts, (unsigned long long)nodes, secs, pat, census, n);
     return 0;
   }
   Game *game = config_game_create(config);
