@@ -151,8 +151,8 @@ SmartScreen's warning has a "Run anyway" button (under "More info"); on a Mac, "
 System Settings, Privacy & Security. **Smart App Control** (Windows 11, on some new installations)
 may block the program outright, with no override; whether it does is decided file by file. On one
 such laptop the v2.2 program ran and v2.2.1, built from the same source, was blocked. If that
-happens, use the browser version above, which needs no download. From the release
-after v2.2.3 on, GitHub's build attestation stands in for a signature: it shows that GitHub built the file from this source
+happens, use the browser version above, which needs no download. From v2.2.4
+on, GitHub's build attestation stands in for a signature: it shows that GitHub built the file from this source
 ([how to check it](docs/PLAYERS.md#check-the-download); on signing: [docs/windows.md](docs/windows.md)).
 
 ## What's in this folder
@@ -598,7 +598,7 @@ the seats swapped.
 | Tilefish 2.0 in progress (fast move generation) vs MAGPIE, 5 s a move | 60 | 61.7% ± 11.2 | +21.4 ± 24.9 |
 | Tilefish 2.0 before the review fixes vs MAGPIE, 1 s a move | 100 | 58.5% ± 8.8 | +16.8 ± 17.9 |
 | Tilefish 2.0 vs MAGPIE, 1 s a move | 100 | 51.5% ± 8.4 | +11.9 ± 14.6 |
-| Tilefish 2.1 (this version) vs MAGPIE, 1 s a move | 100 | 57.0% ± 8.4 | +21.6 ± 16.4 |
+| Tilefish 2.1 vs MAGPIE, 1 s a move | 100 | 57.0% ± 8.4 | +21.6 ± 16.4 |
 | **All six one-thread CSW24 matches at 1–5 s pooled** | **560** | **57.5% ± 3.7** | **+19.9 ± 7.2** |
 | Tilefish 2.1 vs MAGPIE, 10 s a move | 100 | 58.0% ± 7.6 | +9.5 ± 16.9 |
 | Tilefish 2.1 vs MAGPIE, 20 s a move | 100 | 54.0% ± 8.3 | +20.8 ± 15.7 |
@@ -607,7 +607,7 @@ the seats swapped.
 | Tilefish 2.0 before the time fix vs MAGPIE, 5 s a move, 4 threads each | 50 | 51.0% ± 14.6 | +10.8 ± 28.5 |
 | Tilefish 2.0 vs MAGPIE, 5 s a move, 4 threads each | 50 | 55.0% ± 13.3 | +19.2 ± 21.5 |
 | Tilefish 2.1 before the iteration-cap fix vs MAGPIE, 5 s a move, 4 threads each | 50 | 50.0% ± 12.7 | +19.9 ± 19.3 |
-| Tilefish 2.1 (this version) vs MAGPIE, 5 s a move, 4 threads each | 50 | 50.0% ± 11.3 | +16.7 ± 23.3 |
+| Tilefish 2.1 vs MAGPIE, 5 s a move, 4 threads each | 50 | 50.0% ± 11.3 | +16.7 ± 23.3 |
 | **All four four-thread matches pooled** | **200** | **51.5% ± 6.4** | **+16.7 ± 11.5** |
 | Self-play: Tilefish 2.1 vs 2.0, 1 s a move | 400 | 54.1% ± 4.2 | +8.1 ± 8.1 |
 | Control: Tilefish static vs MAGPIE static (no search at all) | 400 | 49.9% ± 3.2 | +1.9 ± 5.8 |

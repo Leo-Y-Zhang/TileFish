@@ -38,7 +38,7 @@ gh attestation verify tilefish-v2.2.4-windows-x86_64.zip --repo TilefishDev/Tile
 
 Without a GitHub account, download the `.sigstore.json` file of the release too and add
 `--bundle` and its name. (v2.2.3 and older have neither
-file, so both checks begin with the release after it.)
+file, so both checks begin with v2.2.4.)
 
 ### The first start
 

@@ -1992,6 +1992,58 @@ from recorded positions, and it does not turn into wins. A number from the turns
 **What stays open.** On all fresh turns together (2,800 games) the engine as it is loses 1.42 points of winning chance (1.29 to 1.55) a game and player with 2 to 7 tiles in the bag, at 1 s and at 0.3 s alike.
 An order of the plays by what they leave in the bag does not recover it.
 
+## 26. Two to seven tiles in the bag: a choice among all legal moves (registered 24 December 2026, 18:20, before any game)
+
+**Why.** With 2 to 7 tiles in the bag the engine loses 1.42 points of winning chance a game and player, at 1 s and at 0.3 s alike (section 24). It simulates the 30 plays of highest static equity,
+and static equity wants the bag emptied: in half of what is lost the best move is not among the 30. The table of section 24, which only reorders them, brought nothing.
+
+**The change** (`Simulator::widen`, the option `wide`, on by default). With 2 to 7 tiles in the bag every legal move is played out to the end of the game, all on the same few deals; the better half
+goes on to more deals, and so on until three or four are left for the last round, each round with the same share of the time. When there are too many moves for the time, static equity and the number of tiles left in the bag say which
+begin. The deals are even: every unseen tile is equally often in every place of the bag, and with 2 or 3 tiles in the bag all deals there are come once before any comes again.
+A move is judged by its share of wins, half of it with the final spread taken as uncertain by 12 points, and by a bonus for what play-outs with static moves miss: up to 0.24 of a win in a level
+game for tiles left in the bag and 0.044 for each tile played. The bonus was fitted to 2,300 moves which play-outs with a search on every turn had valued, and halved, which did better on others.
+It serves the champion's searches for a move to play; hints, reviews and searches of named moves are as before, and so are positions with 8 tiles or more, 1 or none.
+
+**What the bench says.** 3,068 judged turns of 2,800 games (seeds 740010 to 740050, the turns of section 24), the choices among all moves valued on the same deals. The method was made on one half of the games
+and then asked on the other: **+0.58** points of winning chance a game at 1 s (0.44 to 0.73) and **+0.60** at 0.3 s (0.45 to 0.74). Points of winning chance lost a turn on both halves, by tiles in the bag:
+
+| | 2 | 3 | 4 | 5 | 6 | 7 | all | a game |
+|---|---|---|---|---|---|---|---|---|
+| 0.3 s, as before | 2.84 | 2.42 | 2.22 | 1.55 | 1.13 | 0.97 | 1.90 | 1.42 |
+| 0.3 s, all moves | 1.49 | 1.43 | 1.12 | 1.15 | 0.75 | 0.86 | 1.15 | 0.86 |
+| 1 s, as before | 2.77 | 2.45 | 2.18 | 1.54 | 1.15 | 0.96 | 1.89 | 1.41 |
+| 1 s, all moves | 1.51 | 1.36 | 1.05 | 1.05 | 0.79 | 0.73 | 1.10 | 0.82 |
+
+That was the version on the lab's branch (`f222487`). The engine registered here differs in small things: it measures how long a play-out takes instead of assuming it, and a review changed what happens with many threads,
+coarse clocks and fixed numbers of iterations. Its own run on the bench has not ended when this is written; it is reported with the results.
+
+In 20,000 trial games at 0.3 s from positions with 2 to 7 tiles in the bag (`experiments/positions-few-tiles.jsonl`, trial seed 8601) the version on the lab's branch scored 50.41% (50.20 to 50.63),
+and on the same positions without the bonus 50.08% (49.88 to 50.29): most of the gain comes from the bonus, 0.33 (0.09 to 0.56), and not from looking at more moves.
+Those games are not counted here.
+
+**Which searches this section decides.** Those of less than a second of one thread's time. For a second and more a solver for 2 and 3 tiles in the bag is to join the choice (both together scored 50.62%, 50.41 to 50.83,
+in 20,000 trial games at 1 s); that version gets a section and matches of its own. Until they are decided, longer searches stay as they are, although the engine registered here makes the choice at every time.
+
+**Runs.** A is the engine at the commit that adds this section, B the one it is built on (`2b52c09`, whose engine is that of v2.2.4); both `champion`, CSW24, one thread each, no interim looks.
+The positions are new: `experiments/positions-2-to-7.jsonl`, 19,958 of them, one from a deal, from the match `def-magpie-0.1s-again` of section 22 (seed 9855), which was not used for the change or its trials.
+Each is played from both sides, without history. In the whole games both engines are told the moves before and guess from them what the opponent kept, as on the page;
+the deals of the play-outs are then drawn from that guess and are not even, which no trial has tried.
+
+| Run | From | History | Time a move | Pairs | Seed |
+|---|---|---|---|---|---|
+| `wide-0.1s` | 2 to 7 tiles in the bag | no | 0.1 s | 19,952 | 9868 |
+| `wide-0.3s` | 2 to 7 tiles in the bag | no | 0.3 s | 19,952 | 9869 |
+| `wide-games-0.3s` | the first move | yes, both | 0.3 s | 6,000 | 9872 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the choice among all moves becomes the default for these searches if
+
+1. the interval of `wide-0.3s` lies entirely above 50%;
+2. the lower end of `wide-0.1s` is above 49.8%, and that of `wide-games-0.3s` is above 49.2%;
+3. in none of the three it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+If only 0.1 s fails, the change is made for searches of 0.3 s and more, and the text says so. Otherwise nothing is changed. All three are reported whatever they show.
+Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100, one of 0.2 with 75 in 100.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
