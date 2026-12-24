@@ -33,7 +33,7 @@ def small(tmp_path_factory):
 def ask(lexicon, *lines, seconds=60, args=("--threads", "1")):
     """What the engine prints for these commands; it must read them all and end by itself."""
     r = subprocess.run([ENGINE, "--quiet", "--lexicon", str(lexicon), *args], input="\n".join(lines) + "\nisready\nquit\n",
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=seconds)
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace", timeout=seconds)
     assert r.returncode == 0 and "readyok" in r.stdout, "exit code %s\n%s\n%s" % (r.returncode, r.stdout[-500:], r.stderr[-1500:])
     return r.stdout
 
