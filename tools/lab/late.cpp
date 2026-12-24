@@ -25,7 +25,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"cands", 30}, {"note", 0}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"cands", 30}, {"note", 0}, {"more", 0}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -998,6 +998,17 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
           v.soft = x.soft;
           v.known = true;
         }
+    if (B.v.size() > 1 && opt.at("more") > 0) {  // all the moves on so many more deals
+      const int m = (int)opt.at("more");
+      const double part = m / (double)(m + B.n);
+      for (auto& v : B.v) {
+        const Table::Mean x = G.mean(1, G.add(v.m), B0 + B.n, m);
+        v.win += part * (x.win - v.win);
+        v.points += part * (x.points - v.points);
+        v.soft += part * (x.soft - v.soft);
+      }
+      B.n += m;
+    }
     const auto show = [&](int k) { return fmt("[\"%s\",%.5f,%.2f,%.5f]", B.v[(size_t)k].text.c_str(), B.v[(size_t)k].win, B.v[(size_t)k].points, B.v[(size_t)k].soft); };
     std::string list;
     for (size_t a = 0; a < at.size(); ++a) list += fmt("%s[%s,%.0f]", a ? "," : "", show(at[a]).c_str(), B.ms[a]);
@@ -1008,7 +1019,7 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
       out += fmt(",\"check\":[%.5f,%.2f]", x.win, x.points);
     }
     if (B.bag > 7) {
-      out += ",\"all\":[";
+      out += fmt(",\"n\":%d,\"all\":[", B.n);
       for (size_t k = 0; k < B.v.size(); ++k) out += (k ? "," : "") + show((int)k);
       out += "]";
       if (opt.at("note") > 0) {  // each move: type, tiles, equity, leave, score; two plies: win, points, share with an empty bag, tiles in it;

@@ -29,13 +29,14 @@ if [ "$mode" = bank ]; then
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 # late.sh mid SEED GAMES SECS "SPECS" [KEY=VALUE...]: a random turn with 8 to 20 tiles in the bag of each game, and players on them
-# late.sh midbank FILE.tsv.gz "SPECS" [KEY=VALUE...]: players on such turns that were judged before (tools/lab/mid.py adds up)
+# late.sh midbank FILE.tsv.gz "SPECS" [KEY=VALUE...]: players on such turns that were judged before (tools/lab/mid.py adds up); HALF=0 or 1: even or odd games
 if [ "$mode" = mid ]; then
   ./late mid "$LEXFILE" $1 $2 $JOB $JOBS 4 $3 0 ${@:5} > out/mid-$JOB.tsv; wc -l out/mid-$JOB.tsv
   ./late bank "$LEXFILE" out/mid-$JOB.tsv 0 1 4 "$4" ${@:5} > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 if [ "$mode" = midbank ]; then
-  gzip -dc $1 > bank.tsv; ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$2" ${@:3} > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
+  gzip -dc $1 | awk -F'\t' -v h="${HALF:-}" 'h == "" || $2 % 2 == h' > bank.tsv
+  ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$2" ${@:3} > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 # late.sh leaves SEED GAMES SECS [deals=48 cands=30]: play-outs and where they stand on the way, and the fit (leaffit.py)
 if [ "$mode" = leaves ]; then
