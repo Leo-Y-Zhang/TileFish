@@ -5419,6 +5419,7 @@ struct EndgameResult {
   int depth = -1;        // deepest completed iteration (0: greedy play-out estimate only)
   long nodes = 0;
   double seconds = 0;
+  int threads = 1;  // that took part: a short solve needs no help
   std::vector<Move> pv;
   std::vector<std::pair<Move, int>> root;  // root moves with their (last completed) values
 };
@@ -5555,6 +5556,7 @@ class EndgameSolver {
     R.best = as_move(root.b, round_.best);
     R.value = round_.value;
     for (size_t i = 0; i < round_.root.size(); ++i) R.root.push_back({as_move(root.b, round_.root[i]), round_.vals[i]});
+    R.threads = 1 + (int)helpers.size();
     R.nodes = 0;
     for (int i = 0; i < nthreads; ++i) R.nodes += workers_[i]->nodes;
     R.seconds = now_s() - t0;
@@ -10620,6 +10622,47 @@ inline void App::cmd_selftest(bool quick) {
       same += eq;
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
+  }
+  // Several threads share out one tree.  They must prove what one thread proves, and find a move that is worth it.
+  {
+    int n = 0, wrong = 0, helped = 0;
+    EndgameSolver one(&lex, 18), several(&lex, 18);
+    for (int gi = 0; gi < 400 && n < (quick ? 12 : 60); ++gi) {
+      Rng rr(9000 + gi);
+      Game g;
+      g.reset(rr);
+      while (!g.over && (g.bag.n > 0 || g.rack[0].n + g.rack[1].n > 11)) {
+        const Position P = Position::from_game(g);
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+      if (g.over) continue;
+      const Position P = Position::from_game(g);
+      EndgameParams ep;
+      ep.tt_bits = 18;
+      ep.max_nodes = 20000;
+      const EndgameResult alone = one.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+      if (!alone.solved || alone.nodes < 1000) continue;  // too long for a test, or too short for help
+      ep.max_nodes = 0;
+      ep.time_limit = 60;
+      ep.threads = 2 + n % 3;
+      const EndgameResult er = several.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+      helped += er.threads == ep.threads;
+      int worth = er.value;
+      if (er.best.type == MT_PLACE) {  // play it, and let one thread solve the rest
+        const int me = g.turn, before = g.score[me] - g.score[1 - me];
+        g.apply(lex, er.best, rr);
+        worth = g.score[me] - g.score[1 - me] - before;
+        if (!g.over) {
+          const Position Q = Position::from_game(g);
+          ep.threads = 1;
+          worth -= one.solve(Q.board, Q.rack, Q.unseen, Q.zeros, ep).value;
+        }
+      }
+      ++n;
+      wrong += !er.solved || er.value != alone.value || worth != alone.value;
+    }
+    check(n > 5 && helped == n && wrong == 0,
+          fmt("endgames on 2, 3 and 4 threads: the same values as on one, and moves worth them (%d endgames, %d shared out, %d wrong)", n, helped, wrong));
   }
   // With both blanks a side can have tens of thousands of plays.  The estimates find in such a list what going through all
   // of it finds, and a solve without any time ends when the plays are listed: it took 0.87 s here on a limit of 0.1 s.

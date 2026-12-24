@@ -6,7 +6,8 @@
 // POSITIONS: i <tab> CGP, with the bag empty.  VALUES: i <tab> move <tab> win <tab> points <tab> 1 if exact; what a move
 // is worth if both sides then play perfectly.  Every EVERY-th position from FROM on is solved for MS milliseconds, THREADS
 // positions at a time, one thread each; moves whose value is not known are then solved to the end, SECS seconds at most,
-// and added to VALUES.  SOLVE_THREADS in the environment gives each timed solve so many threads.  Prints what the moves lose against the best move known, a position.
+// and added to VALUES.  SOLVE_THREADS in the environment gives each timed solve so many threads,
+// MAX_NODES a budget in nodes instead of the time.  Prints what the moves lose against the best move known, a position.
 #ifndef ENGINE
 #define ENGINE "../../tilefish.cpp"
 #endif
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
     EndgameParams ep;
     ep.time_limit = limit;
     ep.threads = solve_threads;
+    if (const char* nodes = std::getenv("MAX_NODES")) ep.max_nodes = std::atol(nodes);
     const EndgameResult er = solver.solve(P.board, P.rack, P.unseen, P.zeros, ep);
     j.move = move_str(P.board, er.best);
     j.solved = er.solved;
