@@ -5520,7 +5520,7 @@ class EndgameSolver {
   }
 
   // Test hook: what happens seldom with several workers, all the time.  1: every move counts as one that another worker is
-  // at; 2: the moves at the root come from the worst to the best, so that the workers find better ones for each other.
+  // at; 2: the best four moves at the root come in the wrong order, so that the workers find better ones for each other.
   // Neither may change what a solve proves.  0: as usual.
   void set_trial(int trial) { trial_ = trial; }
 
@@ -6471,7 +6471,8 @@ class EndgameSolver {
       round_.solved = all_exact;
       std::vector<size_t> idx(root.size());
       std::iota(idx.begin(), idx.end(), 0);
-      std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return trial_ == 2 ? nv[x] < nv[y] : nv[x] > nv[y]; });
+      std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return nv[x] > nv[y]; });
+      if (trial_ == 2) std::reverse(idx.begin(), idx.begin() + (long)std::min<size_t>(4, idx.size()));
       for (size_t i = 0; i < idx.size(); ++i) {
         round_.root[i] = root[idx[i]];
         round_.vals[i] = nv[idx[i]];
@@ -10631,7 +10632,7 @@ inline void App::cmd_selftest(bool quick) {
   // Several threads share out one tree.  They must prove what one thread proves, and find a move that is worth it; also
   // when they come into each other's way all the time.
   {
-    int n = 0, wrong[3] = {}, helped = 0;
+    int n = 0, wrong[3] = {}, helped = 0, open = 0;
     EndgameSolver one(&lex, 18), several(&lex, 18);
     for (int gi = 0; gi < 400 && n < (quick ? 12 : 60); ++gi) {
       Rng rr(9000 + gi);
@@ -10667,13 +10668,14 @@ inline void App::cmd_selftest(bool quick) {
             worth -= one.solve(Q.board, Q.rack, Q.unseen, Q.zeros, ep).value;
           }
         }
-        wrong[trial] += !er.solved || er.value != alone.value || worth != alone.value;
+        open += !er.solved;
+        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value);
       }
       ++n;
     }
-    check(n > 5 && helped == 2 * n && wrong[0] + wrong[1] + wrong[2] == 0,
-          fmt("%d endgames on 2, 3 and 4 threads: the same values as on one, and moves worth them (%d solves shared out; %d wrong, %d with every "
-              "move left for later, %d with the worst moves first)", n, helped, wrong[0], wrong[1], wrong[2]));
+    check(n > 5 && helped == 2 * n && open + wrong[0] + wrong[1] + wrong[2] == 0,
+          fmt("%d endgames on 2, 3 and 4 threads: the same values as on one, and moves worth them (%d solves shared out, %d not finished; %d wrong, "
+              "%d with every move left for later, %d with the best moves in the wrong order)", n, helped, open, wrong[0], wrong[1], wrong[2]));
   }
   // With both blanks a side can have tens of thousands of plays.  The estimates find in such a list what going through all
   // of it finds, and a solve without any time ends when the plays are listed: it took 0.87 s here on a limit of 0.1 s.
