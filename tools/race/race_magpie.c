@@ -26,6 +26,7 @@
 #include "../src/impl/exec.h"
 #include "../src/impl/gameplay.h"
 #include "../src/util/io_util.h"
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -51,27 +52,38 @@ static void run(Config *config, ErrorStack *es, const char *cmd) {
 
 static double now(void) { return (double)ctimer_monotonic_ns() / 1e9; }
 
+static char cmd[2048];  // the settings, one after the other
+static void add(const char *format, ...) {
+  static size_t len = 0;
+  va_list args;
+  va_start(args, format);
+  const int n = vsnprintf(cmd + len, sizeof cmd - len, format, args);
+  va_end(args);
+  if (n < 0 || (size_t)n >= sizeof cmd - len) {
+    fprintf(stderr, "too many settings\n");
+    exit(2);
+  }
+  len += (size_t)n;
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) return 2;
   const char *task = argv[1];
   const bool is_static = !strcmp(task, "static");
   if (!is_static && argc < 5) return 2;
   const int amount = atoi(argv[3]), threads = is_static ? 1 : atoi(argv[4]);
-  static char cmd[2048];
   ErrorStack *es = error_stack_create();
   const ConfigArgs args = {.data_paths = "./data", .settings_filename = NULL, .use_wmp = true, .auto_tables = true};
   Config *config = config_create(&args, es);
   check(es);
-  int len = snprintf(cmd, sizeof cmd, "set -lex CSW24 -wmp true -threads %d -savesettings false", threads);
+  add("set -lex CSW24 -wmp true -threads %d -savesettings false", threads);
   const bool is_moves = !strcmp(task, "moves");
-  if (is_moves) len += snprintf(cmd + len, sizeof cmd - (size_t)len, " -numplays %d -printboards false", amount);
+  if (is_moves) add(" -numplays %d -printboards false", amount);
   if (!strcmp(task, "sim")) {
-    len += snprintf(cmd + len, sizeof cmd - (size_t)len,
-                    " -numplays 15 -plies 2 -sr rr -threshold none -iterations %d -minplayiterations 1 -pfrequency 0 "
-                    "-printboards false",
-                    15 * amount);
+    add(" -numplays 15 -plies 2 -sr rr -threshold none -iterations %d -minplayiterations 1 -pfrequency 0 -printboards false",
+        15 * amount);
   }
-  for (int i = is_static ? 4 : 5; i < argc; i++) len += snprintf(cmd + len, sizeof cmd - (size_t)len, " %s", argv[i]);
+  for (int i = is_static ? 4 : 5; i < argc; i++) add(" %s", argv[i]);
   run(config, es, cmd);
 
   FILE *f = fopen(argv[2], "r");
