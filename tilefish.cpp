@@ -4590,6 +4590,7 @@ struct SimParams {
   double wide_point = 0.012;  // ... in which a point of static equity is worth this much
   double wide_soft = 0.5;  // share of the chance that a final spread, off by wide_blur points, would win, beside the win itself
   double wide_blur = 12;
+  double wide_left = 0.5;  // times WIDE_LEFT: the play-outs think too little of moves that leave a few tiles in the bag
   double wide_keep = 0.5;  // the share of the moves that goes on after a round
   int wide_last = 2;       // so many moves go on to the end
   u64 seed = 0;                   // 0 = random
@@ -4969,7 +4970,11 @@ class Simulator {
         R.cands[i].n = n;
       }
     };
+    const auto tiles_left = [&](const Move& m) {
+      return m.type == MT_PLACE ? std::max(0, P.bag_n - (int)m.ntiles) : P.bag_n;
+    };
     const auto rank = [&]() {
+      double top = 0;  // the chance of winning after the best of them
       for (size_t i : in) {
         const SimCandidate& c = R.cands[i];
         double v = 0;
@@ -4977,8 +4982,12 @@ class Simulator {
           const double soft = sp.wide_soft > 0 ? 0.5 * std::erfc(-(P.spread() + c.eq[(size_t)k]) / (sp.wide_blur * std::sqrt(2.0))) : 0;
           v += (1 - sp.wide_soft) * c.win[(size_t)k] + sp.wide_soft * soft + sp.equity_tiebreak * c.eq[(size_t)k];
         }
+        top = std::max(top, std::min(1.0, (v - sp.equity_tiebreak * n * c.mean_eq()) / std::max(1, n)));
         value[i] = (v + sp.wide_pull * sp.wide_point * (c.static_eq - all[0].equity)) / std::max(1e-9, n + sp.wide_pull);
       }
+      // In units of the chance of winning in a level game; next to nothing in one that is all but decided.
+      static constexpr double WIDE_LEFT[RACK_SIZE + 1] = {0, 0.19, 0.14, 0.08, 0, 0, 0, 0};
+      for (size_t i : in) value[i] += sp.wide_left * 4 * top * (1 - top) * WIDE_LEFT[std::min(RACK_SIZE, tiles_left(all[i]))];
       std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
     };
     std::vector<size_t> out;  // best first
@@ -7151,6 +7160,7 @@ struct EngineConfig {
       else if (k == "widepoint") c.sim.wide_point = clampd(v, 0, 1);
       else if (k == "widesoft") c.sim.wide_soft = clampd(v, 0, 1);
       else if (k == "wideblur") c.sim.wide_blur = clampd(v, 0.1, 1000);
+      else if (k == "wideleft") c.sim.wide_left = clampd(v, -10, 10);
       else if (k == "widekeep") c.sim.wide_keep = clampd(v, 0.05, 0.9);
       else if (k == "widelast") c.sim.wide_last = (int)clampd(v, 2, 100);
       else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
