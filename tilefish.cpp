@@ -7626,6 +7626,15 @@ struct LookParams {
   double off = 3;       // and the better play-outs, however many
   bool say = false;     // lab: what is known of every move that went on, as Decision::info
   bool brief = true;    // the settings of `in_brief` for searches of less than half a second (no `x...` option was given)
+  // For searches of two seconds and more, whose last moves get hundreds of play-outs: slower ones that are nearer the truth.
+  LookParams at_length() const {
+    LookParams p = *this;
+    p.looks = 16;
+    p.clear = 60;
+    p.fast = 4;
+    p.work = 1500;
+    return p;
+  }
   LookParams in_brief() const {
     LookParams p = *this;
     p.exact = std::min(exact, 6);
@@ -8421,6 +8430,8 @@ struct EngineConfig {
   // from 13 tiles in the bag (section 18).  0: never; `halve`, `plies`, `playout` and `deep` turn it off.
   double deep_from = 0;
   int pre = 0;  // with 2 to so many tiles in the bag LateSolver chooses
+  bool join_all = false;  // `join=1`: LateSolver for two tiles in the bag, and for three from half a second; LateSearch::joined for the others
+  int solver_bag() const { return !join_all ? pre : std::max(pre, sim.time_limit < 0.5 ? 2 : 3); }
   LateParams late;
   LookParams look;  // two to seven tiles in the bag (`exact`, `join`)
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
@@ -8549,7 +8560,8 @@ struct EngineConfig {
       else if (k == "xprior") c.look.prior = clampd(v, 0.01, 1000);
       else if (k == "xlegal") c.look.legal = (int)clampd(v, 2, 100000);
       else if (k == "join") {
-        c.look.join = (int)clampd(v, 0, 100);
+        c.look.join = v == 1 ? 10 : (int)clampd(v, 0, 100);  // 1: what did best, with LateSolver for the fewest tiles
+        c.join_all = v == 1;
         c.look.fast = 2;
       }
       else if (k == "xpart") c.look.part = clampd(v, 0, 1);
@@ -8793,7 +8805,7 @@ class Engine {
       }
     }
     // 3. Pre-endgame with a few tiles in the bag.
-    if (P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && !has_keep) {
+    if (P.bag_n >= 2 && P.bag_n <= cfg.solver_bag() && cfg.simulate && !has_keep) {
       LateParams lp = cfg.late;
       lp.time_limit = cfg.sim.time_limit - (now_s() - t_start);
       lp.seed = cfg.sim.seed;
@@ -8908,7 +8920,8 @@ class Engine {
         };
         const bool wide = sp.wide > 0 && P.bag_n <= std::min(sp.playout_bag, RACK_SIZE) && cfg.cands.empty() && !has_keep;
         const bool exact = (cfg.look.exact > 0 || cfg.look.join > 0) && P.bag_n >= 2 && P.bag_n <= RACK_SIZE && P.opp_n == RACK_SIZE && cfg.cands.empty() && !has_keep;
-        if (exact) search_.lp = cfg.look.brief && cfg.sim.time_limit < 0.5 ? cfg.look.in_brief() : cfg.look;
+        if (exact) search_.lp = cfg.look.brief && cfg.sim.time_limit < 0.5 ? cfg.look.in_brief()
+                                : cfg.look.brief && cfg.look.join > 0 && cfg.sim.time_limit >= 2 ? cfg.look.at_length() : cfg.look;
         SimResult sr = exact && cfg.look.join > 0 ? search_.joined(P, sp, opp.empty() ? nullptr : &opp, sp.time_limit)
                        : exact ? search_.choose(P, sp, sp.time_limit)
                        : wide  ? sim_.widen(P, sp, opp.empty() ? nullptr : &opp, 30)
