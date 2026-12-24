@@ -715,6 +715,7 @@ struct Banked {
   std::vector<Value> v;
   std::vector<Move> picks;
   std::vector<double> ms;
+  std::vector<std::string> info;  // of LateSolver
 };
 
 // The final spread (clipped to a byte) of the engine's own play-outs for every legal move: all moves on the first deals, the
@@ -840,11 +841,17 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     parallel(all.size(), q ? threads : std::max(1, threads / 2), [&](size_t i, int t) {
       all[i].picks.resize(ask.size());
       all[i].ms.resize(ask.size());
+      all[i].info.resize(ask.size());
       for (size_t a = 0; a < ask.size(); ++a)
         if ((ask[a].sim.time_limit > 1.5) == (q == 1)) {
+          EngineConfig cfg = ask[a];
+          if (std::getenv("KNOWN"))  // only the moves the judge has valued, to compare the values
+            for (const auto& v : all[i].v) cfg.cands.push_back(v.m);
           const double t1 = now_s();
-          all[i].picks[a] = engine[(size_t)t]->choose(all[i].P, ask[a]).move;
+          const Decision D = engine[(size_t)t]->choose(all[i].P, cfg);
           all[i].ms[a] = 1000 * (now_s() - t1);
+          all[i].picks[a] = D.move;
+          if (D.info.rfind("{\"phase\":\"pre\"", 0) == 0) all[i].info[a] = D.info;
         }
     });
   std::fprintf(stderr, "asked in %.0f s\n", now_s() - t0);
@@ -888,6 +895,11 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
       const Table::Mean x = value(B.v[(size_t)B.best].m);
       out += fmt(",\"check\":[%.5f,%.2f]", x.win, x.points);
     }
+    if (ask.size() && !std::accumulate(B.info.begin(), B.info.end(), std::string()).empty()) {
+      out += ",\"info\":[";
+      for (size_t a = 0; a < ask.size(); ++a) out += (a ? "," : "") + (B.info[a].empty() ? std::string("null") : B.info[a]);
+      out += "]";
+    }
     out += "}\n";
     std::lock_guard<std::mutex> lock(mu);
     std::fputs(out.c_str(), stdout);
@@ -900,6 +912,49 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
   return bad ? 1 : 0;
 }
 
+// EndgameSolver::best_plays against the full generator, on the banked positions.
+int replies(const App& app, const char* file) {
+  std::ifstream in(file);
+  Rng rng(1);
+  EndgameSolver eg(&app.lex, 18);
+  MoveGen gen(&app.lex, &app.leaves);
+  int n = 0, bad = 0;
+  double t[2] = {0, 0};
+  for (std::string l; std::getline(in, l);) {
+    std::istringstream is(l);
+    std::string x, err;
+    for (int i = 0; i < 6; ++i) std::getline(is, x, '\t');
+    Game g;
+    if (!from_cgp(x, app.lex, g, rng, err)) continue;
+    const Position P = Position::from_game(g);
+    Rack pool = P.rack;
+    pool.add_all(P.unseen);
+    int kinds = 0;
+    for (int L = 0; L < NLET; ++L) kinds += pool.c[L] > 0;
+    if (kinds > 16) continue;
+    for (int late = 0; late < 2; ++late) {
+      EvalCtx ctx;
+      ctx.bag = P.bag_n;
+      ctx.allow_exchange = false;
+      ctx.late = late ? LATE_WORTH.of : nullptr;
+      std::vector<Move> a, b;
+      double t0 = now_s();
+      eg.best_plays(P.board, P.rack, pool, gen, ctx, 10, a);
+      t[0] += now_s() - t0;
+      t0 = now_s();
+      gen.generate_all(P.board, P.rack, ctx, b);
+      sort_by_equity(b);
+      t[1] += now_s() - t0;
+      bool same = a.size() == std::min<size_t>(10, b.size());
+      for (size_t i = 0; same && i < a.size(); ++i) same = std::fabs(a[i].equity - b[i].equity) < 1e-3 && std::fabs(gen.equity_of(a[i], P.rack, ctx) - a[i].equity) < 1e-3;
+      ++n;
+      if (!same && ++bad < 5) std::printf("differs: %s\n", x.c_str());
+    }
+  }
+  std::printf("replies: %d lists, %d differ; %.3f ms each, by the generator %.3f ms\n", n, bad, 1000 * t[0] / n, 1000 * t[1] / n);
+  return bad > 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -909,6 +964,7 @@ int main(int argc, char** argv) {
   std::streambuf* const buf = std::cout.rdbuf(nullptr);
   if (!app.load_lexicon(argv[2], true)) return 1;
   std::cout.rdbuf(buf);
+  if (mode == "replies") return replies(app, argv[3]);
   if (mode == "bank") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..."
     if (argc < 8) return 2;
     std::vector<std::string> names;
