@@ -6706,6 +6706,7 @@ struct LateParams {
   double share = 0;     // of LATE_WORTH in the static choice of all play-outs
   double blur = 12;     // a final spread of a look counts as a chance of winning, as if off by so many points
   double drop = 25;     // replies that are so many points worse by static equity are not looked at
+  double clear = 0;     // a deal that the simple play-out wins or loses by so many points gets no better one (0: all do)
   double wide = 0.5;    // share of the time for the simple play-outs of all moves
   double tau = 6;       // how far off, in per cent of a win, the simple play-outs are about a difference of two moves
   double prior = 10;    // and static equity, in points
@@ -6752,8 +6753,14 @@ class LateSearch {
     worth_ = LATE_WORTH.times(lp.share);
   }
 
-  // The final spread after move m (`start`: the board with it) on deal k, by the simple play-out or the better one.
-  int playout(const Board& start, const Move& m, int k, bool better) {
+  // The final spread after move m (`start`: the board with it) on deal k, by the simple play-out or the better one, for which
+  // the simple one's may be told (`simple`).
+  static constexpr int UNKNOWN = 1 << 20;
+  int playout(const Board& start, const Move& m, int k, bool better, int simple = UNKNOWN) {
+    if (better && lp.clear > 0) {
+      if (simple == UNKNOWN) simple = playout(start, m, k, false);
+      if (std::abs(simple) >= lp.clear) return simple;
+    }
     Rng rng(mix64(seed_ + (u64)k * 0xD1B54A32D192ED03ULL));
     u8 t[2 * RACK_SIZE];
     std::memcpy(t, pool_, sizeof t);
@@ -6901,7 +6908,7 @@ class LateSearch {
             whole = false;
             break;
           }
-          const int v = playout(*bs[(size_t)i], c.move, k, true);
+          const int v = playout(*bs[(size_t)i], c.move, k, true, P_.spread() + (int)std::lround(c.eq[(size_t)k]));
           d[(size_t)i].push_back(won(v) - c.win[(size_t)k] + tb * (v - P_.spread() - c.eq[(size_t)k]));
         }
         if (!whole) break;
@@ -7070,9 +7077,12 @@ class LateSearch {
         for (int j = other.c[L] + (int)std::count(s.bag, s.bag + s.bn, (u8)L); j > 0; --j) t[n++] = (u8)L;
       Rng rng(key);
       std::vector<double> sum(c.size(), 0.0);
-      for (int k = 0; k < looks; ++k) {
+      std::vector<char> in(c.size(), 1);
+      int left = (int)c.size();
+      for (int k = 0; k < looks && left > 1; ++k) {
         for (int i = n - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
         for (size_t i = 0; i < c.size(); ++i) {
+          if (!in[i]) continue;
           Line& x = look_;
           x = s;
           if (lp.looks > 0) {
@@ -7087,6 +7097,16 @@ class LateSearch {
           const int v = finish(x, 0, salt) * (side == 0 ? 1 : -1);
           sum[i] += 0.5 * std::erfc(-v / (lp.blur * std::sqrt(2.0))) + 0.0008 * v;
         }
+        if (k % 4 != 3 || k + 1 >= looks) continue;  // those far behind go, and all but one if it makes no difference
+        double top = -1e9, low = 1e9;
+        for (size_t i = 0; i < c.size(); ++i)
+          if (in[i]) top = std::max(top, sum[i]), low = std::min(low, sum[i]);
+        for (size_t i = 0; i < c.size(); ++i)
+          if (in[i] && (top - sum[i] > 0.5 * std::sqrt(k + 1.0) || (top - low < 0.01 * (k + 1) && sum[i] < top))) {
+            in[i] = 0;
+            sum[i] = -1e9;
+            --left;
+          }
       }
       at = (size_t)(std::max_element(sum.begin(), sum.end()) - sum.begin());
     }
@@ -7379,6 +7399,7 @@ struct EngineConfig {
       else if (k == "xshare") c.late.share = clampd(v, -10, 10);
       else if (k == "xblur") c.late.blur = clampd(v, 0.1, 1000);
       else if (k == "xdrop") c.late.drop = clampd(v, 0, 1000);
+      else if (k == "xclear") c.late.clear = clampd(v, 0, 1000);
       else if (k == "xwide") c.late.wide = clampd(v, 0.05, 1);
       else if (k == "xtau") c.late.tau = clampd(v, 0.01, 1000);
       else if (k == "xprior") c.late.prior = clampd(v, 0.01, 1000);
