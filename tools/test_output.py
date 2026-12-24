@@ -49,6 +49,16 @@ class Output(unittest.TestCase):
         for row in rows.values():
             self.assertRegex(row, r"not searched$|\d \( *\d+\.\d\) +\+?-?\d+\.\d \( *\d+\.\d\) +\d+(  dropped)?$|\? \)")
 
+    def test_table_with_few_tiles_in_the_bag(self):  # four: every legal play is tried
+        text = run(f"gcg {GAME} 20", "go 0.5")
+        said = re.search(r"(\d+) of (\d+) legal plays tried, the best of them on (\d+) draws, played out to the end, \d\.\ds:", text)
+        self.assertTrue(said, text)
+        self.assertGreater(int(said[1]), 100)
+        self.assertGreaterEqual(int(said[2]), int(said[1]))
+        rows = rows_of(text)
+        self.assertEqual(list(rows), [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual(rows[1].split()[-1], said[3])
+
     def test_and_my_move(self):
         text = run(f"gcg {GAME} 3", "go 2 include exch E")
         self.assertRegex(text, r"\nYour move exch E against it, \d+ iterations each:\n")
