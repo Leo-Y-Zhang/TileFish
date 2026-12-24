@@ -1739,6 +1739,26 @@ no interim looks. The first three start from recorded positions with exactly one
 If only 1 s or only 0.3 s passes, nothing is changed and the reason is looked for first. All four are reported whatever they show. In whole games such a turn comes up in 0.4 of
 the games, for one side or the other, so there the gain will be too small to show.
 
+### Results of section 23 (24 December 2026): the rule is met; the new solver becomes the default
+
+All four matches were played to full size, 76,000 games, without an illegal move or a crash. Logs without the moves of the games:
+`one-tile-0.1s.jsonl.gz`, `one-tile-0.3s.jsonl.gz`, `one-tile-1s.jsonl.gz`, `one-tile-games-0.3s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before |
+|---|---|---|---|---|
+| [`one-tile-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51488077545) | 20,000 | **50.27%** (50.16 to 50.38) | +0.4 (+0.3 to +0.5) | 0 and 1 |
+| [`one-tile-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51488082945) | 20,000 | **50.25%** (50.14 to 50.36) | +0.3 (+0.2 to +0.4) | 0 and 0 |
+| [`one-tile-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51488088594) | 20,000 | **50.34%** (50.24 to 50.46) | +0.3 (+0.2 to +0.4) | 0 and 0 |
+| [`one-tile-games-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51488093776), whole games | 16,000 | 50.60% (50.00 to 51.19) | +1.7 (+0.6 to +2.7) | 0 and 0 |
+
+**How much it is.** The positions had promised +0.2, +0.25 and +0.3 points of score in a hundred, and the matches gave +0.27, +0.25 and +0.34. These are games that begin with one tile in the bag. Over whole
+games such a turn comes up in 0.4 of them, so there it is worth about a tenth of a point in a hundred, which no match of this size can show. The 50.60% of the whole games is more than that and its interval is ±0.6, so most of it is luck; it says that nothing was broken.
+
+At 1 s the new solver uses 0.34 s a move on average and the one before 0.17 s: the one before stopped when its six leaders were solved, this one goes on to the next plays.
+
+**The self-test** holds three positions of real games with one tile in the bag. The solver before finds the best move in none of them and a version with 16 plays instead of 40 in one, so both are noticed. A version
+that searches only six plays to one and two plies, instead of 18 and 12, finds all three: that part of the change is not covered by the self-test, only by the study.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
