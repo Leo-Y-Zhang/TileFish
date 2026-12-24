@@ -30,13 +30,16 @@ const world_calm = (w) => { w.time += 500; };  // half a second between messages
 function world(limits) {
   const w = new World({ now: () => w.time, limits: { ...LIMITS, ...limits } });
   w.time = Date.UTC(2027, 0, 5, 12);
-  w.go = async (ms) => {  // time passes, alarm by alarm
+  const pings = () => { for (const s of w.states.values()) for (const ws of s.sockets) if (!ws.silent) ws.heard = w.time; };
+  w.go = async (ms) => {  // time passes, alarm by alarm, while the pages send their pings
     const end = w.time + ms;
     while (w.nextAlarm() <= end) {
       w.time = Math.max(w.time, w.nextAlarm());
+      pings();
       await w.ring();
     }
     w.time = end;
+    pings();
   };
   return w;
 }
@@ -125,6 +128,17 @@ test("an open offer is taken by anyone but its maker, and goes with its maker", 
   w.lost(d.ws);
   assert.deepEqual(c.last("offers").gone, [o.offer]);
   assert.equal((await c.ask("accept", { offer: o.offer })).code, "gone");
+});
+
+test("a page that has gone silent is not here, and its offer is not given away", async () => {
+  const w = world(), a = await person(w), b = await person(w), { t } = await game(w, a, b), c = await person(w), d = await person(w);
+  await c.ask("seek", { ...terms, lexicon: "ENABLE" });
+  t[1].ws.silent = c.ws.silent = true;
+  await w.go(3 * MIN);
+  await t[0].ask("sync");
+  assert.deepEqual(t[0].last("state").here, [true, false]);
+  assert.equal((await d.ask("seek", { ...terms, lexicon: "ENABLE" })).t, "ok");
+  assert.equal(d.last("start"), undefined);
 });
 
 test("the same key never plays itself, by pairing, offer or link", async () => {

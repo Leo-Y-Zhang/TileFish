@@ -11,7 +11,7 @@ export const hangUp = (ws, code, reason = "") => {
 };
 export const facts = (ws) => ws.deserializeAttachment() || {};
 
-const HELLO_WITHIN = 15000, STRIKES = 20;
+const HELLO_WITHIN = 15000, STRIKES = 20, SILENT = 150000;
 
 export class Sockets {
   constructor(ctx, deps, kinds) {
@@ -23,7 +23,14 @@ export class Sockets {
 
   // Connections that have said hello.
   open(except) {
-    return this.ctx.getWebSockets().filter((ws) => ws !== except && facts(ws).hello);
+    return this.ctx.getWebSockets().filter((ws) => ws !== except && (ws.readyState ?? 1) === 1 && facts(ws).hello);
+  }
+
+  // Those of them that still send their "ping": a telephone that fell asleep or lost its
+  // network leaves a connection behind that looks open for minutes.
+  present(except) {
+    const from = this.deps.now() - SILENT;
+    return this.open(except).filter((ws) => (this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? facts(ws).since) > from);
   }
 
   // Takes a new connection, unless there are `most` already; closes those that never said hello.

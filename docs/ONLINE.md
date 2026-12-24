@@ -35,7 +35,9 @@ to it (`ok`, `error`, or the message named below) carries the same `id`. Message
 of its own accord have no `id`. Ignore messages with an unknown `t` and unknown fields.
 
 **Keep-alive.** Send the bare text `ping` (not JSON) every 45 seconds; the answer is the bare text
-`pong`. No `pong` within 10 seconds means the connection is lost.
+`pong`. No `pong` within 10 seconds means the connection is lost. A page that has not sent one for
+150 seconds counts as away: the other player sees it as not `here`, and its live offer is not
+given to anyone. After a sleep (`visibilitychange`), send `ping`, and `sync` in a game.
 
 **Lost connection.** Open the socket again after 1, 2, 4, 8, 15, then every 30 seconds, and say
 hello: the first answer is always the whole present state, so nothing has to be caught up. The

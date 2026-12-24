@@ -36,6 +36,7 @@ class State {
   }
   acceptWebSocket(ws) { this.sockets.add(ws); }
   getWebSockets() { return [...this.sockets]; }
+  getWebSocketAutoResponseTimestamp(ws) { return ws.heard ? new Date(ws.heard) : null; }
 }
 
 // The server's end of a connection; `out(data)` and `bye(code, reason)` lead to the page.
@@ -90,6 +91,7 @@ export class World {
     o.connect(ws);
   }
   receive(ws, data) {
+    if (data === "ping") ws.heard = this.now();
     return ws.gone ? undefined : this.object(ws.name).receive(ws, data);
   }
   // The page has gone away.

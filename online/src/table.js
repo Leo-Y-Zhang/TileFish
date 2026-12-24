@@ -46,7 +46,7 @@ export class Table extends Sockets {
   }
 
   here(except) {
-    const seats = this.open(except).map((ws) => facts(ws).seat);
+    const seats = this.present(except).map((ws) => facts(ws).seat);
     return [seats.includes(0), seats.includes(1)];
   }
 

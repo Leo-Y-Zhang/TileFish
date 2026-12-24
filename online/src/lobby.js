@@ -97,7 +97,7 @@ export class Lobby extends Sockets {
   // --- offers ---
 
   offers() {
-    return [...this.open().map((ws) => facts(ws).offer).filter(Boolean), ...this.stored.filter((o) => !o.code)];
+    return [...this.present().map((ws) => facts(ws).offer).filter(Boolean), ...this.stored.filter((o) => !o.code)];
   }
 
   // As others see it, or as its maker does.
