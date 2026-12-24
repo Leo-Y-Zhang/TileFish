@@ -6955,7 +6955,8 @@ class PreEndgameSolver {
 //
 //  Of the 9 or 10 tiles that nobody has seen the bag holds two or three: one of 36 or 120 sets.  All moves are tried with the
 //  same sets, taken in an order in which every tile is in the bag about equally often:
-//    1. Every legal move is played out by static play with a few sets, the better half of them with more, and so on.
+//    1. The legal moves, as many as there is time for, are played out by static play with a few sets, the better half of them
+//       with more, and so on.
 //    2. For the leaders the endgame solver says who wins once the bag is empty.  After a move that leaves tiles in the bag the
 //       opponent has to reply before that, who sees neither our rack nor the bag: it takes the best of a few replies by static
 //       play-outs over the tiles that it does not see.
@@ -7142,13 +7143,15 @@ class LateSolver {
     int rounds = 1, ns = 0;  // ns: sets that all of them have had
     for (double n = 0.5 * (double)in.size(); n > (double)LEADERS; n /= 2) ++rounds;
     double cost = 0;  // seconds a play-out, with all threads at work
-    for (int round = 0; round < rounds; ++round) {
+    for (int round = 0; round < rounds && now_s() < end_; ++round) {
       const double t1 = now_s(), until = t1 + (end1 - t1) / (rounds - round);
       while (ns < total) {
         const double t = now_s();
         const bool first = ns < 2;  // these show what a play-out costs: there is to be time for three sets, or fewer moves begin
         const double stop = first ? t + (until - t1) / 3 : end_;
-        const int many = first || threads == 1 ? 1 : (int)std::max(1.0, std::min((double)(total - ns), 0.5 * (until - t) / (cost * (double)in.size())));
+        // Several sets at once only for the sake of the threads, and never more than so far: a coarse clock may say that those took no time.
+        const double fit = 0.5 * (until - t) / (cost * (double)in.size());
+        const int many = first || threads == 1 ? 1 : (int)std::max(1.0, std::min((double)std::min(ns, total - ns), fit));
         const size_t jobs = in.size() * (size_t)many;
         std::atomic<size_t> next{0}, done{jobs};  // done: the jobs before the first that was left out
         together([&](Helper& h) {
@@ -7768,18 +7771,22 @@ struct EngineConfig {
     // ranges (a NaN becomes the lower bound) so no setting can make a move unbounded.
     auto clampd = [](double x, double lo, double hi) { return x >= lo ? (x <= hi ? x : hi) : lo; };
     int wide = -1, pre = -1;
+    bool counted = false;  // the search ends after so many iterations
     for (const auto& kv : parse_kv(opts)) {
       const std::string& k = kv.first;
       const double v = to_num(kv.second);
       if (k.empty()) continue;
       if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = 0;
       if (k == "cands" || k == "latecands" || k == "egk" || k == "keep" || (k == "win" && v == 0)) c.sim.wide = c.pre = 0;  // they are about the other search
-      if (k == "iters" || k == "playout") c.pre = 0;  // they are about play-outs
+      if (k == "playout") c.pre = 0;
       if (k == "time") {
         c.sim.time_limit = v;
         c.endgame_time = v;
         c.peg_time = v;
-      } else if (k == "iters") c.sim.max_iterations = (int)clampd(v, 1, 1e9);
+      } else if (k == "iters") {
+        c.sim.max_iterations = (int)clampd(v, 1, 1e9);
+        counted = true;
+      }
       else if (k == "plies") c.sim.plies = (int)clampd(v, 0, 200);
       else if (k == "playout") c.sim.playout_bag = (int)clampd(v, 0, 100);
       else if (k == "cands") c.sim.max_candidates = (int)clampd(v, 1, 1000);
@@ -7825,6 +7832,7 @@ struct EngineConfig {
     if (wide >= 0) c.sim.wide = wide;
     if (wide == 0) c.pre = 0;  // then the choice is not to be among all legal moves
     if (pre >= 0) c.pre = pre;
+    if (counted) c.pre = 0;  // the solver goes by the clock
     return true;
   }
 };
@@ -7889,13 +7897,6 @@ inline std::string jnum(double v, int prec = 4) {
 inline std::string peg_heading(const Position& P) {
   return fmt("each play tried with each of the %d tiles the bag may hold (win: with how many it wins; spread: points gained, on average):",
              P.unseen.n);
-}
-
-// And above that of LateSolver.
-inline std::string late_heading(const LateResult& R) {
-  return fmt("%d of %d legal plays tried, the best with up to %d sets of tiles the bag may hold and a search of the endgames, %.1fs "
-             "(win: chance to win; spread: points gained if both then play by static equity, on average):",
-             R.tried, R.legal, R.sets, R.seconds);
 }
 
 // Analysis of a given move in a solved or searched endgame: its value among the root moves.
@@ -8065,7 +8066,10 @@ class Engine {
         D.move = lr.rows[0].move;
         D.method = "pre-endgame";
         D.seconds = lr.seconds;
-        D.report.push_back(late_heading(lr));
+        D.report.push_back(fmt("%d of %d legal plays tried, the leaders with up to %d sets of tiles the bag may hold and a search of the endgames, %.1fs.",
+                               lr.tried, lr.legal, lr.sets, lr.seconds));
+        D.report.push_back("win: estimated chance to win; spread: points gained if both then play by static equity, on average.  The first few are");
+        D.report.push_back("compared once more by deeper searches, and points count a little, so the order is not quite that of win%:");
         std::string top;
         for (const auto& r : lr.rows) {
           DecisionRow row;
@@ -12160,9 +12164,9 @@ inline void App::cmd_selftest(bool quick) {
   // 7i. With 2 or 3 tiles in the bag and a second for the move LateSolver chooses.  It takes all the sets of tiles that there
   //     are, equal ones as often as they come, and every tile about equally often at any time; the replies it looks at are the
   //     generator's best; what it says of a move is near a plain calculation with every draw, in which the endgames are searched
-  //     to the end and the opponent makes its best static move while a tile is left; threads make no difference to what it is
-  //     for; a search that is shorter, counts its play-outs or is about more than the best move goes the other way; and with no
-  //     time, or told to stop, before the search or in the middle of it, there still is a legal move.
+  //     to the end and the opponent makes its best static move while a tile is left; it chooses on one thread
+  //     and on three; a search that is shorter, counts its iterations or is about more than the best move goes the other way; and
+  //     with no time, or told to stop, before the search or in the middle of it, there still is a legal move.
   {
     std::vector<Position> late;  // with 2 and with 3 tiles in the bag, from close games by static play
     for (int want = 2; want <= 3; ++want)
@@ -12316,7 +12320,7 @@ inline void App::cmd_selftest(bool quick) {
         return Engine::solves_late(P, c);
       };
       other += !asks("champion:time=1") || !asks("champion:time=0.5,threads=2") || !asks("champion:time=1,wide=0,pre=3") || asks("champion:time=0.9") ||
-               asks("champion:time=9,pre=0") || asks("champion:time=9,wide=0") || asks("champion:time=9,iters=100") || asks("champion:time=9,win=0") ||
+               asks("champion:time=9,pre=0") || asks("champion:time=9,wide=0") || asks("champion:time=9,iters=100") || asks("champion:pre=3,iters=100,time=9") || asks("champion:time=9,win=0") ||
                asks("champion:time=9,cands=50") || asks("champion:time=9,pre=2") != (P.bag_n == 2) || asks("sim:time=9") || asks("static+:time=9");
       EngineConfig named = cfg, listed = cfg, known = cfg;
       named.include = move_str(P.board, legal[0]);

@@ -64,7 +64,7 @@ class Output(unittest.TestCase):
     def test_two_tiles_in_the_bag(self):
         start = "cgp " + TWO
         text = run(start, "go 1.5")
-        said = re.search(r"(\d+) of (\d+) legal plays tried, the best with up to 36 sets of tiles .* \d\.\ds \(win: .*:\n((?:  .*\n)+)best: (.*?)  .*\[pre-endgame\]", text)
+        said = re.search(r"(\d+) of (\d+) legal plays tried, the leaders with up to 36 sets of tiles .* \d\.\ds\.\nwin: .*\n.* the order is not quite that of win%:\n((?:  .*\n)+)best: (.*?)  .*\[pre-endgame\]", text)
         self.assertTrue(said, text)
         self.assertGreaterEqual(int(said[2]), int(said[1]))
         rows = [re.fullmatch(r"  (\S.*?) +win +(\d+\.\d)%  spread +[-+]\d+\.\d +(\d+) sets", row) for row in said[3].splitlines()]

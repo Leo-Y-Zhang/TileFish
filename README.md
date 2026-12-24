@@ -1071,10 +1071,10 @@ and `benchendgame` measure speed on fixed positions.
     playing greedily to the end, then searches the leaders one ply deeper at a time,
     all to the same depth, while time allows. Positions with a blank on the rack used
     to take up to 11 s for a 1 s budget.
-  * With two or three tiles in the bag and a second or more for the move, every legal move is
-    played out by static play with a few of the 36 or 120 sets of tiles the bag may hold; for
-    the leaders the endgame solver says who wins, on more and more of the sets, after a reply of
-    the opponent where the move leaves tiles in the bag.
+  * With two or three tiles in the bag and a second or more for the move, as many legal moves as
+    there is time for are played out by static play with a few of the 36 or 120 sets of tiles the
+    bag may hold; for the leaders the endgame solver says who wins, on more and more of the sets,
+    after a reply of the opponent where the move leaves tiles in the bag.
   * The simulation keeps the closest challenger in play instead of stopping once one
     candidate is ahead, continuing until the time or iteration limit is reached
     (or only one candidate remains). Inference of the opponent's
