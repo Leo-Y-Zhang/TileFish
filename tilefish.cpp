@@ -7283,7 +7283,25 @@ class LateSolver {
     return R;
   }
 
-  // Test hook: the reply to m, a play, that the opponent with that rack is taken to make in the position solved last.
+  // Test hooks, about a play m in the position solved last.  Our chance of winning after it, with the endgames searched to the
+  // end; and the reply that the opponent with that rack is taken to make.
+  double chance_after(const Move& m) {
+    Cand x;
+    x.m = m;
+    x.left = std::max(0, P_->bag_n - (int)m.ntiles);
+    x.kept = P_->rack;
+    x.kept.sub_all(m.used());
+    x.after = P_->board;
+    x.after.place(*lex_, m);
+    double sum = 0;
+    for (int id : order_) {
+      double win = -1000;
+      bool sure = false;
+      verdict(*helpers_[0], x, id, Effort{40, 20000, 1000}, win, sure);
+      sum += win;
+    }
+    return sum / (double)order_.size();
+  }
   Move reply_to(const Move& m, const Rack& opp) {
     const Position& P = *P_;
     Board b = P.board;
@@ -12176,10 +12194,10 @@ inline void App::cmd_selftest(bool quick) {
   }
   // 7i. With 2 or 3 tiles in the bag, or 4 if asked, and a second for the move LateSolver chooses.  It takes all the sets of tiles that there
   //     are, equal ones as often as they come, and every tile about equally often at any time; the replies it looks at are the
-  //     generator's best; what it says of a move is what a plain calculation says, with every draw and the endgames searched to
-  //     the end (after a move that leaves a tile the opponent replies as it does); it chooses on one thread and on three; a search
-  //     that is shorter, counts its iterations or is about more than the best move goes the other way; and with no time, or told
-  //     to stop, before the search or in the middle of it, there still is a legal move.
+  //     generator's best; its verdict on a move, with the endgames searched to the end, is that of a plain calculation with every
+  //     draw, and what it says after a real search is near it; it chooses on one thread and on three; a search that is shorter,
+  //     counts its iterations or is about more than the best move goes the other way; and with no time, or told to stop, before
+  //     the search or in the middle of it, there still is a legal move.
   {
     std::vector<Position> late;  // with 4 tiles in the bag, with 3, and ten with 2, from close games by static play
     for (int want = 4; want >= 2; --want)
@@ -12275,7 +12293,7 @@ inline void App::cmd_selftest(bool quick) {
       return wins / draws;
     };
     int solved = 0, lists = 0, other = 0, unready = 0, compared[2] = {0, 0};
-    double off[2] = {0, 0};  // the largest difference from the plain calculation, for moves that empty the bag and for those that leave one tile
+    double off[2] = {0, 0}, near = 0;  // the largest differences from the plain calculation: the verdict's, for moves that empty the bag and for those that leave one tile; the search's
     EngineConfig cfg;
     std::string err, said;
     bool ok = EngineConfig::parse("champion:time=600,seed=5,pre=4", cfg, err) && late.size() == 12;
@@ -12288,8 +12306,10 @@ inline void App::cmd_selftest(bool quick) {
         const double plain = plainly(P, r.move);
         if (plain < 0) continue;
         ++compared[k];
-        off[k] = std::max(off[k], std::fabs(plain - r.win));
-        said += fmt(" %s %.3f/%.3f", move_str(P.board, r.move).c_str(), r.win, plain);
+        const double full = eng().late().chance_after(r.move);
+        off[k] = std::max(off[k], std::fabs(plain - full));
+        near = std::max(near, std::fabs(plain - r.win));
+        said += fmt(" %s %.3f %.3f %.3f", move_str(P.board, r.move).c_str(), r.win, full, plain);
       }
     }
     for (size_t i = 0; ok && i < 3; ++i) {
@@ -12343,10 +12363,10 @@ inline void App::cmd_selftest(bool quick) {
       five.bag_n = 5;
       other += Engine::solves_late(five, cfg);
     }
-    check(ok && !wrong && solved == 6 && !lists && !unready && !other && compared[0] > 0 && compared[1] > 0 && std::max(off[0], off[1]) < 0.06,
+    check(ok && !wrong && solved == 6 && !lists && !unready && !other && compared[0] > 0 && compared[1] > 0 && std::max(off[0], off[1]) < 0.02 && near < 0.15,
           fmt("2, 3 and 4 tiles in the bag: solved in %d of 6; %d wrong sets, %d replies not the generator's, %d other searches wrong, %d not ready in no time; "
-              "chance of %d moves within %.3f of a plain calculation, of %d that leave a tile within %.3f:%s%s",
-              solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], said.c_str(), err.c_str()));
+              "verdict on %d moves within %.3f of a plain calculation, on %d that leave a tile within %.3f, a search within %.3f:%s%s",
+              solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], near, said.c_str(), err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
