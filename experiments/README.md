@@ -1927,6 +1927,71 @@ At 1 s the new solver uses 0.34 s a move on average and the one before 0.17 s: t
 **The self-test** holds three positions of real games with one tile in the bag. The solver before finds the best move in none of them and a version with 16 plays instead of 40 in one, so both are noticed. A version
 that searches only six plays to one and two plies, instead of 18 and 12, finds all three: that part of the change is not covered by the self-test, only by the study.
 
+## 24. Few tiles in the bag: what a play leaves in it (registered 24 December 2026, 06:15, before any game)
+
+**Why.** A study asked what the engine loses in the turns with 2 to 7 tiles in the bag (`tools/lab/late.cpp` on the branch `late-moves`): its choice against
+the best move that a slow judge finds, both valued on fresh deals, with both sides simulating at every turn and the endgames searched by the solver. At 1 s a
+move it loses 1.8 points of winning chance a turn (1.5 to 2.1; 1,307 judged turns, seed 740020), and 1.6 with six times the time and 100 plays. There are about 0.75 such turns a
+game for each side. In more than half of the loss the best move was not among the 30 plays the engine looks at, and in nearly half the engine emptied the bag where it should not have.
+
+Static equity, which chooses those 30, is score and leave value. It does not know how many tiles a play leaves in the bag. MAGPIE and Macondo both have a term for that.
+
+**The change.** With 2 to 7 tiles in the bag, the plays to be simulated are ordered by static equity plus a number of points for the tiles left in the bag:
+
+| Left in the bag | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| Points | -11 | 10 | 10.5 | 7 | 1.5 | -2 | -5 | -1 |
+
+They come from 1,150 turns of simulated games (seed 740040), where every play's mean result with exact endgames was compared with its static equity: a least-squares fit with a level of its own
+for every turn, between the fit to all plays and that to the plays within 15 points of the best, rounded. Only differences count. The play-outs stay as they are: with the table in them too the engine chose worse moves.
+
+**What the study says.** On 507 judged turns of other games (seed 740030) this version loses 1.28 points of winning chance a turn at 1 s instead of 2.03, a gain of
+**0.76 (0.41 to 1.12)**, and gains 1.9 points of score a turn (1.2 to 2.6). It is the best of ten variants tried there, so that number is a little too high. At 0.1 and 0.3 s it has not been judged when this is written.
+
+**Runs.** A is the engine at the commit that adds this section, B the one it is built on (`47b4b95`, pull request #84, with the one-tile solver); both `champion`, CSW24, one
+thread each, no history, no interim looks. The first three start from recorded positions with 2 to 7 tiles in the bag, each played from both sides:
+`experiments/positions-few-tiles.jsonl`, 10,000 positions, one from a deal, from two matches of section 22 (seeds 9847 and 9851), none of which was looked at for this change.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `few-tiles-0.1s` | 2 to 7 tiles in the bag | 0.1 s | 10,000 | 9860 |
+| `few-tiles-0.3s` | 2 to 7 tiles in the bag | 0.3 s | 10,000 | 9861 |
+| `few-tiles-1s` | 2 to 7 tiles in the bag | 1 s | 10,000 | 9862 |
+| `few-tiles-games-0.3s` | the first move | 0.3 s | 8,000 | 9863 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the table becomes the default if
+
+1. the intervals of `few-tiles-0.3s` and `few-tiles-1s` lie entirely above 50%, and the lower end of `few-tiles-0.1s` is above 49.8%;
+2. the lower end of `few-tiles-games-0.3s` is above 49.3%;
+3. in none of the four it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+Otherwise nothing is changed now. All four are reported whatever they show. If the study is right, the first three gain half a point to a point of score in a hundred, and whole games about half a point, less than their interval.
+
+### Results of section 24 (24 December 2026): the rule is not met; nothing changes
+
+All four matches were played to full size, 76,000 games, without an illegal move or a crash. Logs without the moves of the games:
+`few-tiles-0.1s.jsonl.gz`, `few-tiles-0.3s.jsonl.gz`, `few-tiles-1s.jsonl.gz`, `few-tiles-games-0.3s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, with the table and without |
+|---|---|---|---|---|
+| [`few-tiles-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51524947339) | 20,000 | 50.07% (49.84 to 50.29) | +0.9 (+0.7 to +1.2) | 0 and 0 |
+| [`few-tiles-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51524935488) | 20,000 | 50.04% (49.84 to 50.25) | +0.7 (+0.4 to +0.9) | 0 and 0 |
+| [`few-tiles-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51524941418) | 20,000 | 50.15% (49.96 to 50.34) | +0.7 (+0.5 to +1.0) | 0 and 0 |
+| [`few-tiles-games-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51524953443), whole games | 16,000 | 50.67% (50.08 to 51.26) | +1.8 (+0.7 to +2.8) | 0 and 0 |
+
+Condition 1 fails: 50% lies inside the intervals at 0.3 s and at 1 s. The table is not in the engine; it stays on the branch `late-bag` (`2202aee`).
+
+**The whole games** gave 50.67%, with 50% just outside the interval, and that does not change the decision, which needed the matches from the recorded positions. The table acts only in turns with 2 to 7 tiles in the bag. Nearly every whole game
+passes through them, as the games from the positions do, so about the same gain is to be expected in both. The matches from positions measure it about three times as exactly (0.2 points either way instead of 0.6), and they say about a tenth of a point.
+Most of the 0.67 is therefore luck, as most of the 50.60% in section 23 was.
+
+**Why the study promised more.** It had named the best of ten variants on the same 507 turns that chose it: 0.76 points of winning chance a turn. On 641 judged turns of new games (seed 740050)
+the same table gained 0.28 (-0.04 to 0.68) a turn. The matches agree with that smaller number, not with the first one. The gain in points of score is real in all three matches
+from recorded positions, and it does not turn into wins. A number from the turns that chose a variant is not evidence for it; the next change is to be judged on fresh turns before a match is registered.
+
+**What stays open.** On all fresh turns together (2,800 games) the engine as it is loses 1.42 points of winning chance (1.29 to 1.55) a game and player with 2 to 7 tiles in the bag, at 1 s and at 0.3 s alike.
+An order of the plays by what they leave in the bag does not recover it.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
