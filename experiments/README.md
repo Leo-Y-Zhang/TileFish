@@ -1705,6 +1705,40 @@ The one late move of the new engine was in a simulation with 64 tiles in the bag
 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51446142797)), had 194 late moves in 1,425 with the solver as it was first played, none with the repaired one and none with the one before.
 These matches were made to look at the time, not to prove the score: the 32,000 whole games above gave 50.10%, these 16,000 give 50.77%.
 
+## 23. One tile in the bag: more moves, more widely (registered 24 December 2026, 02:05, before any game)
+
+**Why.** With one tile in the bag the pre-endgame solver looked at the 16 best static plays, ranked them by a play-out for every tile that may be drawn, and
+searched the first six deeper. On real positions it then stopped after a third of a second of its one, because those six were solved, while the best move
+was often not among them. Seven versions were compared on 1,006 positions of games between static players and seven more on another 1,016 (`tools/lab/pegrace.sh`, seeds 730003 and 730004); the
+best of them is now in the engine: 40 plays instead of 16; first ranked by the estimates of all replies, which the endgame solver has at hand; 18 of them searched to one
+ply, 12 to two and six deeper; the next ones when those are solved; one table and one set of lists for all these endgames; and a value that is not proven counts as a
+chance of winning, not as a game won or lost.
+
+**What positions say.** On 522 fresh positions of the same kind (seed 730005, three of six parts of the run) the version in the engine loses, against the best move any version found:
+1.01 points of winning chance a turn at 0.1 s instead of 1.42, 0.34 at 0.3 s instead of 0.84, and 0.10 at 1 s instead of 0.69 (the differences: -0.41, -0.70 to -0.07; -0.50,
+-0.90 to -0.18; -0.60, -0.92 to -0.29). In a pair from one of these positions each engine has the turn once, so half of that is expected in score: **+0.2, +0.25 and +0.3 points in a hundred.** These
+positions are from static games; those of the matches are from real ones, where more is decided already, so it may be less.
+
+**Runs.** A is the engine at the commit that adds this section, B is `main` at `4619537`, the version on the page; both `champion`, CSW24, one thread each, no history,
+no interim looks. The first three start from recorded positions with exactly one tile in the bag, each played from both sides:
+`experiments/positions-one-tile.jsonl`, 10,000 positions, one from a deal, from the whole games of section 20 (seeds 9830 and 9844), none of which was looked at for this solver.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `one-tile-0.1s` | one tile in the bag | 0.1 s | 10,000 | 9856 |
+| `one-tile-0.3s` | one tile in the bag | 0.3 s | 10,000 | 9857 |
+| `one-tile-1s` | one tile in the bag | 1 s | 10,000 | 9858 |
+| `one-tile-games-0.3s` | the first move | 0.3 s | 8,000 | 9859 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the new solver becomes the default if
+
+1. the intervals of `one-tile-0.3s` and `one-tile-1s` lie entirely above 50%, and the lower end of `one-tile-0.1s` is above 49.9%;
+2. the lower end of `one-tile-games-0.3s` is above 49.3%;
+3. in none of the four it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+If only 1 s or only 0.3 s passes, nothing is changed and the reason is looked for first. All four are reported whatever they show. In whole games such a turn comes up in 0.4 of
+the games, for one side or the other, so there the gain will be too small to show.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
