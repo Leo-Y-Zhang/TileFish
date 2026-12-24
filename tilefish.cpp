@@ -6858,7 +6858,7 @@ class LateSearch {
       }
     }
     R.iterations = n;
-    if (lp.exact > 0) better_look(R, boards(), n, sp.equity_tiebreak, end);
+    if (lp.exact > 0) better_look(R, boards(), sp.equity_tiebreak, end);
     for (size_t i = out.size(); i > 0; --i) R.cands.push_back(out[i - 1]);
     R.seconds = now_s() - t0;
     return R;
@@ -6900,9 +6900,9 @@ class LateSearch {
     add_new(v, pass);
   }
 
-  // The better play-outs of the moves of R, by halves, on the first of the n deals that all of them were tried on: the mean
+  // The better play-outs of the moves of R, by halves, on the deals that all of them were tried on and then on more: the mean
   // over all deals by the simple ones is corrected by the difference of the two kinds on these.
-  void better_look(SimResult& R, const std::vector<const Board*>& bs, int n, double tb, double end) {
+  void better_look(SimResult& R, const std::vector<const Board*>& bs, double tb, double end) {
     const int m = (int)R.cands.size();
     std::vector<std::vector<double>> d((size_t)m);  // better less simple, deal by deal, in units of the objective
     std::vector<double> post((size_t)m, 0.0), before;  // before: what the simple play-outs say, then those before the last ones
@@ -6923,7 +6923,7 @@ class LateSearch {
           s2 += (x[j] - y[j]) * (x[j] - y[j]);
         }
         const double mean = k > 0 ? s / k : 0, var = k > 1 ? std::max(0.02 / k, s2 / k - mean * mean) / (k - 1) : 1e9;
-        const double t2 = 1e-4 * tau * tau, was = before[(size_t)i] - before[a];
+        const double t2 = 1e-4 * tau * tau + (deep_ ? 0 : 0.15 / R.cands[a].n), was = before[(size_t)i] - before[a];
         const double now = R.cands[(size_t)i].objective(true, tb) - R.cands[a].objective(true, tb) + mean;
         post[(size_t)i] = was + (now - was) * t2 / (t2 + var);
       }
@@ -6935,13 +6935,19 @@ class LateSearch {
     double per = 0;  // seconds of a play-out
     for (int r = 1; r <= stages; ++r) {
       const double until = begun + (end - begun) * r / stages;
-      for (bool whole = true; k < n && now_s() + 0.5 * per * (double)in.size() < until; ++k) {
+      for (bool whole = true; now_s() + 0.5 * per * (double)in.size() < until; ++k) {
         const double t1 = now_s();
         for (int i : in) {
           SimCandidate& c = R.cands[(size_t)i];
           if (now_s() + per >= end) {
             whole = false;
             break;
+          }
+          if (c.n <= k) {
+            const int v = playout(*bs[(size_t)i], c.move, k, false);
+            c.eq.push_back((float)(v - P_.spread()));
+            c.win.push_back((float)won(v));
+            ++c.n;
           }
           const int v = playout(*bs[(size_t)i], c.move, k, true, P_.spread() + (int)std::lround(c.eq[(size_t)k]));
           d[(size_t)i].push_back(won(v) - c.win[(size_t)k] + tb * (v - P_.spread() - c.eq[(size_t)k]));
