@@ -1,0 +1,91 @@
+name: nn-lab
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  SEED: ${{ github.run_number }}
+jobs:
+  fake:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    outputs:
+      started: ${{ steps.started.outputs.at }}
+      ended_well: ${{ steps.ended_well.outputs.at }}
+    steps:
+      - id: started
+        run: echo "at=$(date)" >> "$GITHUB_OUTPUT"
+      - run: exit 1
+      - id: ended_well
+        run: echo "at=$(date)" >> "$GITHUB_OUTPUT"
+  fake-result:
+    needs: fake
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          STARTED: ${{ needs.fake.outputs.started }}
+          ENDED_WELL: ${{ needs.fake.outputs.ended_well }}
+        run: |
+          echo "started '$STARTED' ended well '$ENDED_WELL' result ${{ needs.fake.result }}"
+          test -n "$STARTED" && test -z "$ENDED_WELL"
+  lab:
+    needs: fake-result
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: mkdir -p out && bash labtmp/lab.sh 2>&1 | tee out/lab.txt
+        shell: bash
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lab
+          path: out/lab.txt
+  # On many nights GitHub has no macOS machine to spare and ends this job before its first step,
+  # which says nothing about the engine.  So this job never fails the run by itself: it says how
+  # far it came, and the next one fails the run if it started and did not get to its end.
+  macos:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 60
+    outputs:
+      started: ${{ steps.started.outputs.at }}
+      ended_well: ${{ steps.ended_well.outputs.at }}
+    steps:
+      - id: started
+        run: echo "at=$(date)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: clang++ -O2 -std=c++17 -pthread tilefish.cpp -o tilefish
+      - name: Self-play, every move checked (tools/longrun.py)
+        run: python3 tools/longrun.py tilefish ENABLE.txt --seconds 300 --seed "$SEED" --out out/longrun
+      - name: Keep the commands that broke something
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: broken-selfplay-macos
+          path: out/
+      - id: ended_well
+        run: echo "at=$(date)" >> "$GITHUB_OUTPUT"
+  macos-result:
+    needs: [macos, lab]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Did the self-play on macOS start, and end well?
+        env:
+          STARTED: ${{ needs.macos.outputs.started }}
+          ENDED_WELL: ${{ needs.macos.outputs.ended_well }}
+        run: |
+          if [ -z "$STARTED" ]; then
+            echo "::warning::GitHub had no macOS machine for this run: nothing was tried on macOS"
+          elif [ -z "$ENDED_WELL" ]; then
+            echo "::error::the self-play on macOS started at $STARTED and failed: see the job macos"
+            exit 1
+          else
+            echo "started $STARTED, ended well $ENDED_WELL"
+          fi

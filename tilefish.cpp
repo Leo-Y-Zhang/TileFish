@@ -690,19 +690,17 @@ class Lexicon {
     nodes = std::move(nd);
     dawg_root = d;
     gaddag_root = g;
-    if (!graphs_agree()) {
+    const auto read_words = [&] {
+      std::vector<std::string> words;
+      for_each_word([&](const std::string& w) {
+        if (w.size() <= (size_t)N) words.push_back(w);  // KWGs may hold longer, unplayable words
+      });
+      nwords = words.size();
+      build_word_maps(words);
+    };
+    if (!graphs_agree(read_words)) {
       nodes.clear();
       err = "damaged KWG file (its DAWG and its GADDAG do not hold the same words)";
-      return false;
-    }
-    std::vector<std::string> words;
-    for_each_word([&](const std::string& w) {
-      if (w.size() <= (size_t)N) words.push_back(w);  // KWGs may hold longer, unplayable words
-    });
-    nwords = words.size();
-    if (!build_word_maps(words)) {
-      nodes.clear();
-      err = "too many words";
       return false;
     }
     name = base_name(path);
@@ -818,8 +816,12 @@ class Lexicon {
   // For the comparison a letter is a 2x2 matrix of arbitrary numbers modulo a prime and a word the product of
   // its letters' matrices, between two vectors.  The sum over all words needs one visit to each list, also in
   // the GADDAG, where a word is spelt from each of its letters back to its first and then on from there.  Two
-  // different sets of words have the same sum once in two thousand million.
-  bool graphs_agree() const {
+  // different sets of words have the same sum about once in a hundred million times.
+  //
+  // The GADDAG is four fifths of the file: it is looked at on a second thread while this one does the caller's
+  // work with the DAWG, which has been found in order by then.  (The page's engine does one after the other.)
+  template <class Work>
+  bool graphs_agree(Work&& with_dawg) const {
     constexpr u64 P = 2147483647;
     constexpr u32 MOST = 1u << 24;  // letters of all words, as in build_word_maps
     constexpr int LONGEST = 40;
@@ -875,9 +877,24 @@ class Lexicon {
       sums.push_back(t);
       return t.depth <= LONGEST;
     };
-    if (!visit(visit, dawg_root, false, 0) || !visit(visit, gaddag_root, true, 0)) return false;
-    const Sums &d = sums[at[0][dawg_root]], &g = sums[at[1][gaddag_root]];
-    return d.letters < MOST && g.words == d.letters && (u[0] * d.sum[2] + u[1] * d.sum[3]) % P == ((u64)g.sum[0] + g.sum[3]) % P;
+    if (!visit(visit, dawg_root, false, 0)) return false;
+    const Sums d = sums[at[0][dawg_root]];
+    if (d.letters >= MOST) return false;
+    bool same = false;
+    const auto look = [&] {
+      if (!visit(visit, gaddag_root, true, 0)) return;
+      const Sums& g = sums[at[1][gaddag_root]];
+      same = g.words == d.letters && (u[0] * d.sum[2] + u[1] * d.sum[3]) % P == ((u64)g.sum[0] + g.sum[3]) % P;
+    };
+#ifdef __EMSCRIPTEN__
+    look();
+    if (same) with_dawg();
+#else
+    std::thread second(look);
+    with_dawg();
+    second.join();
+#endif
+    return same;
   }
 
   u32 find_fits(const u8* w, int np, int ns) const {
@@ -6796,7 +6813,7 @@ struct EngineConfig {
         c.endgame_time = v;
         c.peg_time = v;
       } else if (k == "iters") c.sim.max_iterations = (int)clampd(v, 1, 1e9);
-      else if (k == "plies") c.sim.plies = (int)clampd(v, 1, 200);
+      else if (k == "plies") c.sim.plies = (int)clampd(v, 0, 200);
       else if (k == "playout") c.sim.playout_bag = (int)clampd(v, 0, 100);
       else if (k == "cands") c.sim.max_candidates = (int)clampd(v, 1, 1000);
       else if (k == "latecands") c.sim.late_candidates = (int)clampd(v, 0, 1000);

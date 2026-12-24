@@ -184,6 +184,12 @@ def test_player_options_out_of_range(small, option):
     assert "bestmove 8" in out
 
 
+def test_no_look_ahead_is_still_a_choice(small):
+    # plies=0 (the simulation judges the position right after each move) had become plies=1.
+    out = ask(small, "player sim:plies=0,iters=20", "cgp %s AEINRST/ 0/0 0" % EMPTY, "go movetime 50")
+    assert '"plies":0,' in out
+
+
 def test_numbers_of_other_commands(small):
     out = ask(small, "new 1", "gen 1e300", "gen nan", "gen -1", "go nan movetime 50", "ui review 99999999999", "ui moves 99999999999",
               "ui at -99999999999", "ui rewind 99999999999")

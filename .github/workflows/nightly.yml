@@ -8,7 +8,6 @@ on:
   workflow_dispatch:
     inputs:
       minutes: { description: "minutes of work in each job (at most 45)", default: "40" }
-      systems: { description: "where to play", default: '["ubuntu-latest", "windows-latest", "macos-15"]' }
 permissions:
   contents: read
 concurrency:
@@ -44,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.systems || '["ubuntu-latest", "windows-latest", "macos-15"]') }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -52,9 +51,6 @@ jobs:
       - name: Build with the sanitizers (Linux)
         if: runner.os == 'Linux'
         run: g++ -O1 -g -std=c++17 -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer tilefish.cpp -o tilefish
-      - name: Build (macOS)
-        if: runner.os == 'macOS'
-        run: clang++ -O2 -std=c++17 -pthread tilefish.cpp -o tilefish
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         if: runner.os == 'Windows'
       - name: Build (Windows)
@@ -77,3 +73,48 @@ jobs:
         with:
           name: broken-selfplay-${{ matrix.os }}
           path: out/
+
+  # On many nights GitHub has no macOS machine to spare and ends this job before its first step,
+  # which says nothing about the engine.  So this job never fails the run by itself: it says how
+  # far it came, and the next one fails the run if it started and did not get to its end.
+  macos:
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 60
+    outputs:
+      started: ${{ steps.started.outputs.at }}
+      ended_well: ${{ steps.ended_well.outputs.at }}
+    steps:
+      - id: started
+        run: echo "at=$(date)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: clang++ -O2 -std=c++17 -pthread tilefish.cpp -o tilefish
+      - name: Self-play, every move checked (tools/longrun.py)
+        run: python3 tools/longrun.py tilefish ENABLE.txt --seconds $((MINUTES * 60)) --seed "$SEED" --out out/longrun
+      - name: Keep the commands that broke something
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: broken-selfplay-macos
+          path: out/
+      - id: ended_well
+        run: echo "at=$(date)" >> "$GITHUB_OUTPUT"
+  macos-result:
+    needs: macos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Did the self-play on macOS start, and end well?
+        env:
+          STARTED: ${{ needs.macos.outputs.started }}
+          ENDED_WELL: ${{ needs.macos.outputs.ended_well }}
+        run: |
+          if [ -z "$STARTED" ]; then
+            echo "::warning::GitHub had no macOS machine for this run: nothing was tried on macOS"
+          elif [ -z "$ENDED_WELL" ]; then
+            echo "::error::the self-play on macOS started at $STARTED and failed: see the job macos"
+            exit 1
+          else
+            echo "started $STARTED, ended well $ENDED_WELL"
+          fi
