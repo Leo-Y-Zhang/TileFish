@@ -70,6 +70,23 @@ gh workflow run experiment.yml -f name=confirm-60s -f a_ref=CANDIDATE -f a_spec=
 It can be resumed: each job owns its own range of deal pairs, so "Re-run failed jobs"
 replays only the missing ones, with the same deals.
 
+Several matches are started as one list, so that no machine stands idle between them:
+
+```sh
+gh workflow run experiment.yml --ref BRANCH -f queue=experiments/queue/NAME.json
+```
+
+The file is an array of objects with the workflow's inputs as keys, such as
+`experiments/queue/trial.json`; what an entry leaves out is the workflow's default. The matches are
+worked off in the file's order, 18 jobs at a time (`-f parallel=N` for another number), and
+each part starts as soon as a machine is free. `tools/match_queue.py` checks the list before any
+game: an unknown key, a missing seed, a seed used twice or a commit that does not exist stops
+the run. A list names the commits and settings of its matches, so once it is committed they are
+registered; the rule that decides still belongs in this file. Each match has its own summary and
+its own pooled log, an artifact with the match's name, as soon as its last part has ended. Failed
+parts can be run again when the whole run has ended. GitHub allows 256 jobs in one run, the
+parts and one summary for each match together.
+
 ## 2. Weight of the static prior, and candidate selection (registered 3 October 2026, before any game)
 
 **How the ranking works (read from the code, §11 `rank`).** Each candidate's simulated
