@@ -4686,12 +4686,19 @@ class Simulator {
   Simulator(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), lt_(lt), wm_(wm) {}
 
   // Top candidates by static equity for position P (`generated`: how many legal moves there were).
+  // With 2 to 7 tiles in the bag: what leaving 0, 1, ... 7 of them there is worth beside score and leave value, in points.
+  // Who empties the bag lets the other side begin the endgame, and pays for it with 20 points.  It decides what is
+  // simulated, not how the play-outs go on.  Measured on positions: experiments/README.md, section 24.
+  static constexpr int LATE = 8;
+  static constexpr float LATE_WORTH[LATE] = {-11.f, 10.f, 10.5f, 7.f, 1.5f, -2.f, -5.f, -1.f};
   std::vector<Move> candidates(const Position& P, int max_n, int* generated = nullptr, const Move* keep = nullptr) const {
     MoveGen gen(lex_, lt_);
     std::vector<Move> all;
     EvalCtx ctx = ctx_for(P);
     gen.generate_all(P.board, P.rack, ctx, all);
     if (generated) *generated = (int)all.size();
+    if (P.bag_n >= 2 && P.bag_n < LATE)
+      for (Move& m : all) m.equity += LATE_WORTH[std::max(0, P.bag_n - (m.type == MT_PLACE ? m.ntiles : 0))];
     sort_by_equity(all);
     if (keep) {  // appended after the normal candidates if the cut would drop it
       for (int i = max_n; i < (int)all.size(); ++i)
@@ -10572,6 +10579,31 @@ inline void App::cmd_selftest(bool quick) {
       else got += " " + move;
     }
     check(tested == 3 && right == 3 && longest < 2, fmt("one tile in the bag: the best move found in %d of %d positions, at most %.2f s%s", right, tested, longest, got.c_str()));
+  }
+  // With few tiles in the bag the plays to be simulated are put in order by what they leave in it as well.
+  {
+    Rng rr(77);
+    int seen = 0, wrong = 0;
+    MoveGen gen(&lex, &leaves);
+    for (int k = 0; k < 12; ++k) {
+      Game g;
+      g.reset(rr);
+      while (!g.over && g.bag.n >= Simulator::LATE) {
+        const Position P = Position::from_game(g);
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+      if (g.over || g.bag.n < 2) continue;
+      const Position P = Position::from_game(g);
+      float last = 1e30f;
+      for (const Move& m : eng().simulator().candidates(P, 1000)) {
+        const int left = std::max(0, P.bag_n - (m.type == MT_PLACE ? m.ntiles : 0));
+        const float want = gen.equity_of(m, P.rack, Simulator::ctx_for(P)) + Simulator::LATE_WORTH[left];
+        wrong += std::fabs(m.equity - want) > 1e-3 || m.equity > last;
+        last = m.equity;
+        ++seen;
+      }
+    }
+    check(seen > 100 && wrong == 0, fmt("few tiles in the bag: %d plays in order by what they leave in it too, %d wrongly", seen, wrong));
   }
   // 4. CGP round trip + notation
   {
