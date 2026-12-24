@@ -90,6 +90,18 @@ def test_other_piped_commands_still_work():
     assert "Tilefish 2.2" in r.stdout and "Tilefish commands" in r.stdout
 
 
+def test_a_person_at_a_pipe_is_greeted_at_once():
+    # In Git Bash a person's terminal looks like a pipe: something has to appear before the first command.
+    p = subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    said = queue.Queue()
+    threading.Thread(target=lambda: said.put(p.stderr.readline()), daemon=True).start()
+    try:
+        assert said.get(timeout=20).startswith(b"Tilefish ")
+    finally:
+        p.stdin.close()
+        p.wait(20)
+
+
 def test_options(e):
     assert e.ask("setoption name endgamehash value 100", "setoption name Strength value static") == ["info string EndgameHash is 96 MB"]
     assert e.ask("setoption name FullRacks value true") == ["info string ignored option fullracks"]

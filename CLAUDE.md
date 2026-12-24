@@ -33,6 +33,11 @@ Read `docs/HANDOVER.md` before engine or experiment work.
 - Sanitizers: CI builds with `-fsanitize=address,undefined` and runs the self-test and
   `tools/fuzz_ui.py` (the `ui` commands the page sends, fuzzed; it found an out-of-bounds read
   in the review of imported records). Run it longer with other seeds after changing a `ui` command.
+- Hostile input: `tools/test_robust.py` (pytest, one test for each input that once broke the
+  engine) runs in CI; `nightly.yml` fuzzes everything that reads outside data
+  (`tools/fuzz/run.sh`, libFuzzer with the sanitizers) and plays games on Linux, Windows and
+  macOS with each move checked by the referee's rules (`tools/longrun.py`). A bug found there
+  gets a test that fails before the fix.
 - Fixed-work checksum: `./tilefish --lexicon ENABLE.txt "benchsim 0 1 3000"` must print
   `checksum 349.2837`, and the browser build must print the same (CI compares them). A
   speed-up that changes it changes the search, and needs a registered experiment.

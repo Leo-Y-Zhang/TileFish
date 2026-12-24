@@ -88,6 +88,9 @@ jobs:
           else
             TILEFISH=./tilefish /tmp/venv/bin/python -m pytest -q tools/test_siu.py
           fi
+      - name: Hostile input (tools/test_robust.py; the sanitizers job runs it too)
+        if: runner.os == 'Linux'
+        run: TILEFISH=./tilefish /tmp/venv/bin/python -m pytest -q tools/test_robust.py
       - name: Self-play training positions and network inputs (docs/NEURAL.md)
         if: runner.os == 'Linux'
         run: |
@@ -155,11 +158,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build with ASan and UBSan
-        run: g++ -O1 -g -std=c++17 -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer tilefish.cpp -o tilefish_san
+        run: g++ -O1 -g -std=c++17 -pthread -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer tilefish.cpp -o tilefish_san
       - name: Self-test (quick) under the sanitizers
         env:
           UBSAN_OPTIONS: print_stacktrace=1
         run: ./tilefish_san --threads 2 "selftest quick"
+      - name: Hostile input under the sanitizers
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest
+          TILEFISH=./tilefish_san /tmp/venv/bin/python -m pytest -q tools/test_robust.py
       - name: Fuzz the page's engine commands under the sanitizers
         # tools/fuzz_ui.py: legal, mutated and random moves, positions and game records sent to
         # the `ui` commands, as the page sends them; any report, crash or hang fails the job.
