@@ -59,9 +59,8 @@ App& app() {
   if (!a) {
     a = new App();
     a->threads = a->cfg.threads = 1;
-    const char* lex = std::getenv("TF_FUZZ_LEX");
-    if (!a->load_lexicon(lex ? lex : "small.txt", false)) {
-      std::fprintf(stderr, "no word list: set TF_FUZZ_LEX\n%s", g_out.str().c_str());
+    if (!a->load_lexicon("out/fuzz/small.txt", false)) {  // run.sh makes it, and starts this from the top folder
+      std::fprintf(stderr, "no word list: tools/fuzz/run.sh makes out/fuzz/small.txt\n%s", g_out.str().c_str());
       std::exit(1);
     }
   }
