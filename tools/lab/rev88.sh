@@ -23,6 +23,16 @@ if [ "$1" = times ]; then
   for t in 4 256; do
     ./new "$LEXFILE" time champion:time=1 $t 1 5 game,blanks_opp,blanks_me 2,3,4,6 > out/t$t.txt 2>&1; echo "=== $t threads"; cut -c1-300 out/t$t.txt
   done
+elif [ "$1" = memory ]; then
+  b -O3 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new & b -O3 -DENGINE='"/tmp/old.cpp"' tools/lab/rev88.cpp -o old & wait
+  free -m | head -2
+  for t in 1 8 32 64 128 256; do
+    for v in old new; do for bag in 1 3; do
+      echo "=== $v, $t threads, $bag in the bag, 1 s a turn"
+      timeout 200 ./$v ENABLE.txt memory champion:time=1 $t 1 10 blanks_me $bag 2>&1 | tail -4
+    done; done
+  done
+  for v in old new; do echo "=== $v, 256 threads, a whole ending: 6, 4, 3, 2, 1"; timeout 300 ./$v ENABLE.txt memory champion:time=1 256 1 5 game,blanks_opp 6,4,3,2,1 2>&1 | grep "turn 5\|STOP"; done
 elif [ "$1" = web ]; then
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)

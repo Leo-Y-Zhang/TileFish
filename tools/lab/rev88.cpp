@@ -1,6 +1,7 @@
 // Lab: a second look at the search with 2 to 7 tiles in the bag, on ordinary and on awkward positions.
 //
 //   ./rev88 LEXICON time SPEC THREADS SEED EACH [KINDS] [BAGS]    how long the answers take, and whether they hold
+//   ./rev88 LEXICON memory SPEC THREADS SEED EACH [KINDS] [BAGS]    what the process holds after each answer
 //   ./rev88 LEXICON list SPEC THREADS SEED EACH [KINDS] [BAGS]    the positions
 //   ./rev88 LEXICON stop SPEC THREADS SEED EACH [KINDS] [BAGS]    how long after a stop the answer comes
 //
@@ -113,6 +114,18 @@ static bool make(const App& app, MoveGen& gen, const std::string& kind, int want
   return false;
 }
 
+// What the process holds, in MB.
+static long resident() {
+  std::ifstream f("/proc/self/status");
+  for (std::string w; f >> w;)
+    if (w == "VmRSS:") {
+      long kb = 0;
+      f >> kb;
+      return kb / 1024;
+    }
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 7) return 2;
   App app;
@@ -136,6 +149,20 @@ int main(int argc, char** argv) {
   MoveGen gen(&app.lex, &app.leaves);
   Rng rng(seed);
   int broken = 0;
+  std::atomic<long> peak{0};
+  std::atomic<int> turn{0};
+  if (std::string(argv[2]) == "memory")
+    std::thread([&]() {  // looks fifty times a second, and ends it all before the machine is full
+      for (;; std::this_thread::sleep_for(std::chrono::milliseconds(20))) {
+        const long now = resident();
+        if (now > peak) peak = now;
+        if (now > 12000) {
+          std::printf("  STOPPED: more than 12 GB at turn %d\n", turn.load());
+          std::fflush(stdout);
+          std::_Exit(3);
+        }
+      }
+    }).detach();
   std::istringstream ks(kinds);
   for (std::string kind; std::getline(ks, kind, ',');) {
     std::istringstream bs(bags);
@@ -166,6 +193,12 @@ int main(int argc, char** argv) {
         }
         const Decision D = engine.choose(P, cfg);
         const double end = steady_s();
+        if (std::string(argv[2]) == "memory") {
+          ++turn;
+          if (have == 1 || have % 5 == 0) std::printf("  %s bag %d, turn %d: %ld MB now, %ld MB at most so far, %.2f s\n", kind.c_str(), want, have, resident(), peak.load(), end - t);
+          std::fflush(stdout);
+          continue;
+        }
         if (stops) {
           stopper.join();
           took.push_back(end - std::min(end, g_stopped.load()));
