@@ -37,6 +37,37 @@ for t in (2, 4):
           sum(x[t][1] for x in k) / sum(x[1][1] for x in k), sum(x[1][0] for x in T.values()), sum(x[t][0] for x in T.values()), len(T)))
 P
     done;;
+  nothreads)  # the system gives only a few threads more: the engine before, and now
+    build egone egone
+    git show origin/few-tiles-engine:tilefish.cpp | sed 's/  \/\/ `me` is the side to move\./  void set_trial(int) {}/' > /tmp/f.cpp
+    g++ -O2 -std=c++17 -pthread -DNO_SHARED -DENGINE='"/tmp/f.cpp"' tools/lab/egone.cpp -o egone_f
+    for x in egone_f egone; do
+      e=0; (ulimit -u $(($(ps -eLo user= | grep -c "^$(id -un)") + 12)); ./$x ENABLE.txt 134 0 64 3 20 18) > out/nothreads.txt 2>&1 || e=$?
+      echo "$x: exit $e; $(tail -4 out/nothreads.txt | tr '\n' ';' | cut -c1-400)"
+    done;;
+  mutants)  # does the self-test see each of these?
+    python3 - <<'P'
+s = open("tilefish.cpp", encoding="utf-8", newline="").read().replace("\r\n", "\n")
+def m(name, *subs):
+    t = s
+    for a, b in subs:
+        assert t.count(a) == 1, (name, t.count(a), a)
+        t = t.replace(a, b)
+    open("/tmp/m_%s.cpp" % name, "w", encoding="utf-8").write(t)
+m("right")
+m("best_not_first", ("if (sharing_) std::rotate(", "if (false) std::rotate("))
+m("later_forgotten", ("i < later.size() && !cut", "i < 0 * later.size() && !cut"))
+m("root_forgotten", ("k < root.size() + later.size(); ++k", "k < root.size(); ++k"))
+m("found_too_high", ("alpha = it_val = round_.found_value;", "alpha = it_val = round_.found_value + 1;"))
+m("no_help", ("get_help && now_s() - t0 > SHARE_AFTER", "false && get_help"))
+P
+    for f in /tmp/m_*.cpp; do g++ -O2 -std=c++17 -pthread $f -o $(basename $f .cpp) & while [ "$(jobs -rp | wc -l)" -ge 4 ]; do wait -n; done; done; wait
+    for f in /tmp/m_*.cpp; do n=$(basename $f .cpp); e=0; timeout 900 ./$n --lexicon ENABLE.txt --threads 2 "selftest quick" > out/$n.txt 2>&1 || e=$?
+      echo "$n: exit $e; $(grep '2, 3 and 4 threads' out/$n.txt | cut -c1-260)"; grep FAIL out/$n.txt | grep -v '2, 3 and 4 threads' | cut -c1-160; done;;
+  web)
+    git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk; (cd /tmp/emsdk && ./emsdk install 6.0.11 && ./emsdk activate 6.0.11) > out/emsdk.txt 2>&1; . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
+    git show $B:web/build.sh | diff -q - web/build.sh; git checkout -q $B -- web tools/research-lexicon.sh 2>/dev/null || true
+    sh web/build.sh 2>&1 | tail -2; e=0; node web/smoke.js 2 > out/smoke.txt 2>&1 || e=$?; echo "smoke: exit $e"; tail -8 out/smoke.txt | cut -c1-200;;
   stop)
     build egstop egstop
     ./egstop ENABLE.txt 1500 1;;

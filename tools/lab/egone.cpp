@@ -8,6 +8,11 @@
 #include ENGINE
 #undef main
 using namespace tf;
+#ifdef NO_SHARED  // an engine from before the threads were counted
+#define SHARED(er) 0
+#else
+#define SHARED(er) (er).threads
+#endif
 static std::vector<int> ints(const char* s) {
   std::vector<int> v;
   std::istringstream in(s);
@@ -71,9 +76,9 @@ int main(int argc, char** argv) {
           S.nodes += er.nodes;
           if (brief && er.solved && er.value == alone.value && !first && er.seconds < 20) continue;
           if (first) std::printf("NOT FIRST ");
-          std::printf("%s seed %d trial %d threads %d: solved %d value %d depth %d nodes %ld %.4f s\n",
+          std::printf("%s seed %d trial %d threads %d: solved %d value %d depth %d nodes %ld %.4f s, %d worked\n",
                       er.solved && er.value == alone.value ? "ok  " : er.solved ? "WRONG" : "OPEN", gi, trial, t, er.solved ? 1 : 0, er.value, er.depth,
-                      er.nodes, er.seconds);
+                      er.nodes, er.seconds, SHARED(er));
           std::fflush(stdout);
         }
   }
