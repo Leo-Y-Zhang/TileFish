@@ -730,6 +730,60 @@ such a machine, with ENABLE:
 It finds the same plays as before: with a fixed amount of work the simulations end in the same
 sums, and `verifybest` finds no difference from full generation in 40,000 positions.
 
+### Speed next to MAGPIE and Macondo (CSW24, December 2026)
+
+The same tasks for three engines, one after the other on one GitHub machine (AMD EPYC 9V74, four threads on
+two cores), 23 December 2026: Tilefish as on main (`4619537`), MAGPIE `a855897a74b7` (0.2.0) and Macondo
+`47c8c952c477` (1.0.8, the engine in Zig). Best of three rounds; the rounds differ by up to 7% in the first
+two rows and by about 2% in the simulations.
+
+| | Threads | Tilefish | MAGPIE, as it ships (with PAT) | MAGPIE without PAT | Macondo |
+|---|---|---|---|---|---|
+| Best static play, positions in random order | 1 | 29.4 µs | 67.7 µs | 32.2 µs | 31.1 µs |
+| Best static play, positions in the order of play | 1 | 22.3 µs | 64.3 µs | 31.1 µs | 29.7 µs |
+| Simulation, positions/s | 1 | 108,000 | 28,900 | 59,700 | 73,000 |
+| Simulation, positions/s | 4 | 306,000 | 73,900 | 138,000 | 198,000 |
+
+Static play: 978 midgame positions. Simulation: 20 midgame positions, the 15 best static plays of each, two
+plies, 1,000 play-outs a play, none dropped. A *position* is one move made on the board, the candidate or a
+reply, and all three count it so in their own code; a play-out of two plies is three positions, and each engine
+made 300,000 play-outs (MAGPIE 22 more).
+
+300 endgames, each the first position of a game with an empty bag. *Proven*: the engine says in time that its
+value is exact. *Right*: the value it had when the time was over is the exact one, which is known for 264.
+
+| Time an endgame | Threads | | Tilefish | MAGPIE | Macondo, deepening | Macondo, to the end at once (its default) |
+|---|---|---|---|---|---|---|
+| 0.1 s | 1 | proven / right | 152 / 256 | 97 / 225 | 96 / 147 | 127 / 127 |
+| 0.1 s | 4 | proven / right | 137 / 255 | 124 / 231 | 124 / 185 | 154 / 154 |
+| 1 s | 1 | proven / right | 208 / 263 | 174 / 260 | 177 / 238 | 196 / 196 |
+| 1 s | 4 | proven / right | 198 / 262 | 195 / 261 | 202 / 253 | 226 / 226 |
+
+**Where Tilefish is slower.** At proving endgames on four threads: Macondo, searching to the end at once,
+proves 154 to Tilefish's 137 in 0.1 s and 226 to 198 in 1 s, and Macondo's deepening search 202 in 1 s.
+Tilefish's solver proves fewer endgames on four threads than on one; the other two prove more. For a new position on one
+thread, Tilefish and Macondo are as good as level (29.4 and 31.1 µs, with rounds up to 6% apart): the lead in the
+order of play comes from remembering the lines that the last move left alone.
+
+**What is the same, and what is not.**
+
+* PAT is MAGPIE's learned term for what a play opens on the board. It is on by default and makes its play
+  different, not only slower, so the column with PAT is MAGPIE as its users run it, and the column without PAT is the
+  one that compares like with like: there, all three have MAGPIE's leave values and look for the same plays.
+  That was checked: the best play has the same value in all three in all 874 positions with 14 or more tiles in the bag,
+  and so have the 15 candidates of every simulation. In the 104 positions with fewer tiles in the bag, the engines
+  adjust for a nearly empty bag in ways of their own.
+* MAGPIE is built as its authors recommend, with clang and guided by a profile (`make release`), Macondo with
+  `ReleaseFast`, its word map and its rack tables. Tilefish is built by `build.sh`, with g++ and without a profile.
+* The positions come from games that Tilefish played against itself by static value, so they are of the kind that
+  Tilefish meets. No engine was developed on the endgames.
+* Nobody disagrees on an exact value, but 31 of the 264 were proven by Tilefish alone. Macondo empties its
+  table inside the clock (about 3 ms of 0.1 s), as it does in a game.
+* It is one machine with one kind of processor. Speed is not strength: the matches are [above](#december-2026-five-engines-at-01-to-1-second-a-move).
+
+To repeat it on Linux: `bash tools/race/run.sh`, which fetches and builds the pinned versions and writes every
+measurement to `race/`. What is timed, and the commands one by one, are in [tools/race](tools/race/README.md).
+
 ### Self-play on ENABLE (from 1.0)
 
 Measured with engine-vs-engine matches on this machine (ENABLE lexicon, games played
