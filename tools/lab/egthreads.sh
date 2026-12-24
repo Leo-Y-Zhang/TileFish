@@ -1,14 +1,15 @@
 #!/bin/bash
 # Lab: the endgame solver on several threads, one solve at a time on the machine, versions and thread counts in turn.
-#   egthreads.sh EVERY "FROM FROM..." "MS MS..." "T T..." SECS NAME=REF...     (REF: a commit, branch or "here")
+#   egthreads.sh EVERY "FROM FROM..." "MS MS..." "T T..." SECS NAME=REF[+SED]...     (REF: a commit, branch or "here"; SED: an edit)
 # out/: picks-NAMExT-MS-FROM.tsv and values-FROM.tsv, for egscore.py and egthreads.py
 set -e
 every=$1; froms=$2; limits=$3; ts=$4; secs=$5; shift 5
 lscpu | grep -E "Model name|Thread|Core|L1d|L2|L3"
 gzip -dc tools/lab/eg_positions.tsv.gz > /tmp/positions.tsv
 for v in "$@"; do
-  n=${v%%=*}; r=${v#*=}
+  n=${v%%=*}; s=${v#*=}; r=${s%%+*}
   if [ "$r" = here ]; then cp tilefish.cpp /tmp/$n.cpp; else git show "$r:tilefish.cpp" > /tmp/$n.cpp; fi
+  if [ "$r" != "$s" ]; then cp /tmp/$n.cpp /tmp/was.cpp; sed -i "${s#*+}" /tmp/$n.cpp; ! cmp -s /tmp/was.cpp /tmp/$n.cpp; fi
   g++ -O3 -march=native -std=c++17 -pthread -DENGINE="\"/tmp/$n.cpp\"" tools/lab/eglab.cpp -o eglab_$n &
 done
 wait
