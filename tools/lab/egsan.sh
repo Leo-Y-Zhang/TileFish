@@ -24,6 +24,7 @@ done
 g++ -O1 -g -std=c++17 -pthread -fsanitize=thread tilefish.cpp -o tilefish_tsan &
 g++ -O1 -g -std=c++17 -pthread -fsanitize=thread tools/lab/eglab.cpp -o eglab_tsan &
 if [ -n "$1" ]; then git show "$1:tilefish.cpp" > /tmp/was.cpp; g++ -O1 -g -std=c++17 -pthread -fsanitize=thread -DENGINE='"/tmp/was.cpp"' tools/lab/eglab.cpp -o eglab_tsan_was & fi
+clang++ -O2 -std=c++17 -pthread -Wall -Werror tilefish.cpp -o tilefish_clang && echo "clang: no warnings"
 wait
 for f in /tmp/m_*.cpp; do
   n=$(basename "$f" .cpp)

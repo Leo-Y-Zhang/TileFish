@@ -17,6 +17,7 @@ for from in $froms; do
   gzip -dc tools/lab/eg_values.tsv.gz > "out/values-$from.tsv"
   for ms in $limits; do for t in $ts; do for v in "$@"; do
     n=${v%%=*}
+    [ -n "$ONCE" ] && [ $t = 1 ] && [ "$v" != "$1" ] && continue  # one thread for the first version only
     SOLVE_THREADS=$t PICKS=out/picks-${n}x$t-$ms-$from.tsv ./eglab_$n "$LEXFILE" /tmp/positions.tsv "out/values-$from.tsv" $ms 1 $secs $every $from > /tmp/line.txt
   done; done; done
 done

@@ -18,6 +18,7 @@ for (i, m), v in val.items(): best[i] = max(best.get(i, -1e9), v[1])
 top = max(k[0] for k in P)
 names = sorted({k[1] for k in P}, key=lambda n: (n.rsplit("x", 1)[0], int(n.rsplit("x", 1)[1])))
 base = {n: n.rsplit("x", 1)[0] + "x1" for n in names}
+base = {n: b if b in names else next(k for k in names if k.endswith("x1")) for n, b in base.items()}
 for ms in sorted({k[0] for k in P}):
     for n in names:
         x = P.get((ms, n))
