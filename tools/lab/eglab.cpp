@@ -6,7 +6,7 @@
 // POSITIONS: i <tab> CGP, with the bag empty.  VALUES: i <tab> move <tab> win <tab> points <tab> 1 if exact; what a move
 // is worth if both sides then play perfectly.  Every EVERY-th position from FROM on is solved for MS milliseconds, THREADS
 // positions at a time, one thread each; moves whose value is not known are then solved to the end, SECS seconds at most,
-// and added to VALUES.  Prints what the moves lose against the best move known, a position.
+// and added to VALUES.  SOLVE_THREADS in the environment gives each timed solve so many threads.  Prints what the moves lose against the best move known, a position.
 #ifndef ENGINE
 #define ENGINE "../../tilefish.cpp"
 #endif
@@ -35,6 +35,7 @@ int main(int argc, char** argv) {
   const std::string values = argv[3];
   const double limit = std::atof(argv[4]) / 1000, secs = std::atof(argv[6]);
   const int threads = std::atoi(argv[5]), every = argc > 7 ? std::atoi(argv[7]) : 1, from = argc > 8 ? std::atoi(argv[8]) : 0;
+  const int solve_threads = std::getenv("SOLVE_THREADS") ? std::atoi(std::getenv("SOLVE_THREADS")) : 1;  // for each solve
   App app;
   std::streambuf* const cout_buf = std::cout.rdbuf(nullptr);
   if (!app.load_lexicon(argv[1], true)) return 1;
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
     const Position P = position(j);
     EndgameParams ep;
     ep.time_limit = limit;
+    ep.threads = solve_threads;
     const EndgameResult er = solver.solve(P.board, P.rack, P.unseen, P.zeros, ep);
     j.move = move_str(P.board, er.best);
     j.solved = er.solved;
