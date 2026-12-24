@@ -876,9 +876,9 @@ Here is where Tilefish stands on each requirement:
 | Post-game analysis | `review`: every move vs the engine, with win % lost and a win-probability timeline. |
 | Proven playing strength | **Partly.** December 2026, one thread, CSW24, every game logged: stronger than Macondo 1.0.8 (51.89%, 51.29 to 52.50) and than MAGPIE (50.61% and 50.45%, both intervals above 50%) at 0.1 s a move, level with both at 1 s, nothing proven at 0.3 s; stronger than Quackle, Wolges and Crab at all three times. October 2026: level with Macondo at BestBot's settings at 20 s (800 games) and, with four threads each, at 60 s a move (832 games). Older matches against MAGPIE were won by more, but were not logged. |
 
-Known limitation: concurrent endgame search threads share transposition tables through
-non-atomic reads and writes, with checksums to detect inconsistent entries; these
-accesses still constitute a C++ data race, and checksums do not make them safe.
+The threads of an endgame search share one transposition table without a lock, through
+atomic reads and writes; an entry that two of them wrote in part fails its checksum and is
+not used.
 
 The last row is the whole job. The plan, in order of expected payoff:
 
@@ -930,7 +930,7 @@ The last row is the whole job. The plan, in order of expected payoff:
 | "Deviance is poorly priced points of letters that can be filtered from noise" | Learned leave values (§7, §17): self-play measures what tiles are really worth. |
 | "There are only endgames - no Scholar's Mate" | Endgame solver (§12), exact within the searched depth, with greedy estimates at the depth limit, plus the pre-endgame solver (§13). |
 | "Use Set Dictionary for English lexicon" | Any word list compiles to a DAWG + GADDAG at start-up (§3). |
-| "Use Stockfish for positional analysis" | Stockfish-style search tools: iterative deepening, transposition table, PVS, Lazy SMP threads (§12). |
+| "Use Stockfish for positional analysis" | Stockfish-style search tools: iterative deepening, transposition table, PVS, threads that share out one tree (§12). |
 | "Search only needs to search through possible ones" | The GADDAG only ever builds legal words, and shadow bounds skip anchors that can't matter (§9). |
 | "255 square board with bias" | The 15x15 = 225-square board with premium squares (§2). |
 | "Roster is like captured pieces in Crazyhouse" | Racks as multisets (`Rack`), exchanges and passes are real moves (§9). |

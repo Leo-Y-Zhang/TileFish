@@ -6790,8 +6790,11 @@ class EndgameSolver {
       round_.solved = all_exact;
       std::vector<size_t> idx(root.size());
       std::iota(idx.begin(), idx.end(), 0);
+      // The best move is first, also before those in front of it that are only known to be no better: with several workers one
+      // may have looked at them when another had found the best already.
+      if (sharing_) std::rotate(idx.begin(), idx.begin() + it_best, idx.begin() + it_best + 1);
       std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return nv[x] > nv[y]; });
-      if (trial_ == 2) std::reverse(idx.begin(), idx.begin() + (long)std::min<size_t>(4, idx.size()));
+      if (trial_ == 2 && !all_exact) std::reverse(idx.begin(), idx.begin() + (long)std::min<size_t>(4, idx.size()));
       for (size_t i = 0; i < idx.size(); ++i) {
         round_.root[i] = root[idx[i]];
         round_.vals[i] = nv[idx[i]];
@@ -11699,7 +11702,7 @@ inline void App::cmd_selftest(bool quick) {
           }
         }
         open += !er.solved;
-        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value);
+        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value || !er.root[0].first.same_as(er.best));
       }
       ++n;
     }
