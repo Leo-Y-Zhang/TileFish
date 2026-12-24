@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lab: do two versions of the engine play the same, and are they as fast?   same.sh REF-A REF-B POSITIONS "SPEC;SPEC..." LEXICON...
+# Lab: do two versions of the engine play the same, and are they as fast?   [THIN=n] same.sh REF-A REF-B POSITIONS "SPEC;SPEC..." LEXICON...
 # Both get a clock that counts work instead of time: 20 microseconds for a best play found, 100 for a list of all plays, 2 for a
 # node of the endgame, 1 for each look at the clock.  So searches with a time limit do exactly the same in every run, and any
 # difference is one of the engine.
@@ -34,8 +34,8 @@ for l in "$@"; do
   f=$l.txt
   if [ "$l" = CSW24 ] || [ "$l" = NWL23 ]; then f=$l.kwg; [ -f "$f" ] || sh tools/research-lexicon.sh "$l" > /dev/null; fi
   for k in 1 2; do  # both at once, twice
-    ./same_A "$f" 77 "$N" "$SPECS" > "out/A$k-$l.txt" & pa=$!
-    ./same_B "$f" 77 "$N" "$SPECS" > "out/B$k-$l.txt" & pb=$!
+    ./same_A "$f" "${SEED:-77}" "$N" "$SPECS" "${THIN:-1}" > "out/A$k-$l.txt" & pa=$!
+    ./same_B "$f" "${SEED:-77}" "$N" "$SPECS" "${THIN:-1}" > "out/B$k-$l.txt" & pb=$!
     wait $pa; wait $pb
   done
   python3 tools/lab/same.py "$l" "out/A1-$l.txt" "out/B1-$l.txt" "out/A2-$l.txt" "out/B2-$l.txt"

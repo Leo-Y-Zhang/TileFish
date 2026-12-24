@@ -1,6 +1,6 @@
 // Lab: does another version of the engine play the same?   (tools/lab/same.sh builds it once with each and compares)
 //
-//   ./same LEXICON SEED POSITIONS "SPEC;SPEC..." > out.txt
+//   ./same LEXICON SEED POSITIONS "SPEC;SPEC..." [THIN] > out.txt      (with 21 tiles and more in the bag only every THIN-th turn)
 //
 // Static games from SEED; at every turn the engine is asked with every SPEC.  One line for each answer: where, the move, the
 // method, and every row with all its numbers, then the time it really took.  The engine's own clock counts work, not time
@@ -34,15 +34,17 @@ int main(int argc, char** argv) {
   }
   Engine engine(&app.lex, &app.leaves, &app.wm);
   MoveGen gen(&app.lex, &app.leaves);
-  const int want = std::atoi(argv[3]);
+  const int want = std::atoi(argv[3]), thin = argc > 5 ? std::max(1, std::atoi(argv[5])) : 1;
   int have = 0;
   for (u64 game = 0; have < want; ++game) {
     Rng rng(mix64(std::strtoull(argv[2], nullptr, 10) + game));
     Game g;
     g.reset(rng);
-    for (int turn = 0; !g.over; ++turn, ++have) {
+    for (int turn = 0; !g.over; ++turn) {
       const Position P = Position::from_game(g);
-      for (size_t q = 0; q < ask.size(); ++q) {
+      const bool take = P.bag_n <= 20 || (turn + (int)game) % thin == 0;
+      have += take;
+      for (size_t q = 0; take && q < ask.size(); ++q) {
         const auto t0 = std::chrono::steady_clock::now();
         const Decision D = engine.choose(P, ask[q]);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
