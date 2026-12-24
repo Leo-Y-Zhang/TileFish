@@ -5581,6 +5581,49 @@ class EndgameSolver {
     return w.groups[0].of.empty() || !outs || !fits ? -1 : bad;
   }
 
+  // The k best plays with these tiles by static equity, or passing if that is among them, best first: what
+  // MoveGen::generate_all finds, but from the lists of the solves about the same tiles (EndgameParams::pool).
+  void best_plays(const Board& b, const Rack& hand, const Rack& pool, const MoveGen& gen, const EvalCtx& ctx, size_t k, std::vector<Move>& out) {
+    set_racks(hand, Rack(), &pool);
+    if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
+    workers_[0]->start(0);
+    Worker& w = *workers_[0];
+    const State s = start(b);
+    moves(w, s, 0, w.moved);
+    struct Worth {
+      u64 used = 0;
+      float is = 0;
+    } known[256];  // what is kept, by the tiles played: 127 different ones at most
+    std::vector<std::pair<float, u32>>& v = w.valued;
+    v.clear();
+    for (size_t i = 0; i < w.moved.size(); ++i) {
+      const Play& p = w.moved[i];
+      size_t h = (size_t)(mix64(p.used) & 255);
+      while (known[h].used && known[h].used != p.used) h = (h + 1) & 255;
+      if (!known[h].used) {
+        Rack kept = hand;
+        for (int L = 0; L < NLET; ++L)
+          if (unit_[L]) kept.sub(L, (int)(p.used >> shift_[L] & 15u));
+        known[h].used = p.used;
+        known[h].is = (ctx.use_leaves ? gen.leave_value(kept) : 0.f) + MoveGen::late_worth(ctx, p.ntiles);
+      }
+      v.push_back({-((float)p.score + known[h].is), (u32)i});
+    }
+    const size_t n = std::min(k, v.size());
+    std::partial_sort(v.begin(), v.begin() + (long)n, v.end());
+    out.clear();
+    for (size_t i = 0; i < n; ++i) {
+      out.push_back(as_move(b, w.moved[v[i].second]));
+      out.back().equity = -v[i].first;
+    }
+    Move pass;
+    pass.equity = gen.equity_of(pass, hand, ctx);
+    size_t at = out.size();
+    while (at > 0 && out[at - 1].equity < pass.equity) --at;
+    if (at < k) out.insert(out.begin() + (long)at, pass);
+    if (out.size() > k) out.pop_back();
+  }
+
   // `me` is the side to move.
   EndgameResult solve(const Board& b, const Rack& me, const Rack& opp, int zeros, const EndgameParams& p) {
     EndgameResult R;
@@ -5666,6 +5709,7 @@ class EndgameSolver {
     std::vector<int> set_at;  // places in `sets`, by their numbers
     std::vector<State> at;
     std::vector<Play> tried[PLIES];
+    std::vector<std::pair<float, u32>> valued;  // for `best_plays`
     std::vector<Play> ours, theirs, moved;  // the plays of the side to move and of the other one, from the highest score
     // Where in such a list the plays with the same tiles are, if it is long: with both blanks it can have tens of thousands.
     struct Groups {
@@ -7093,11 +7137,8 @@ class LateSolver {
     ctx.allow_exchange = false;
     ctx.late = p_.plain ? nullptr : LATE_WORTH.of;
     std::vector<Move>& all = replies_;
-    all.clear();
-    gen_.generate_all(b, hand, ctx, all);
-    if (all.empty()) return Move();
-    size_t n = std::min((size_t)std::max(1, p_.look_k), all.size());
-    std::partial_sort(all.begin(), all.begin() + (long)n, all.end(), [](const Move& x, const Move& y) { return x.equity > y.equity; });
+    eg_.best_plays(b, hand, pool_, gen_, ctx, (size_t)std::max(1, p_.look_k), all);
+    size_t n = all.size();
     while (n > 1 && all[n - 1].equity < all[0].equity - p_.look_gap) --n;
     size_t best = 0;
     if (n > 1) {

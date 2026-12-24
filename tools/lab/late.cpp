@@ -850,6 +850,49 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
   return bad ? 1 : 0;
 }
 
+// EndgameSolver::best_plays against the full generator, on the banked positions.
+int replies(const App& app, const char* file) {
+  std::ifstream in(file);
+  Rng rng(1);
+  EndgameSolver eg(&app.lex, 18);
+  MoveGen gen(&app.lex, &app.leaves);
+  int n = 0, bad = 0;
+  double t[2] = {0, 0};
+  for (std::string l; std::getline(in, l);) {
+    std::istringstream is(l);
+    std::string x, err;
+    for (int i = 0; i < 6; ++i) std::getline(is, x, '\t');
+    Game g;
+    if (!from_cgp(x, app.lex, g, rng, err)) continue;
+    const Position P = Position::from_game(g);
+    Rack pool = P.rack;
+    pool.add_all(P.unseen);
+    int kinds = 0;
+    for (int L = 0; L < NLET; ++L) kinds += pool.c[L] > 0;
+    if (kinds > 16) continue;
+    for (int late = 0; late < 2; ++late) {
+      EvalCtx ctx;
+      ctx.bag = P.bag_n;
+      ctx.allow_exchange = false;
+      ctx.late = late ? LATE_WORTH.of : nullptr;
+      std::vector<Move> a, b;
+      double t0 = now_s();
+      eg.best_plays(P.board, P.rack, pool, gen, ctx, 10, a);
+      t[0] += now_s() - t0;
+      t0 = now_s();
+      gen.generate_all(P.board, P.rack, ctx, b);
+      sort_by_equity(b);
+      t[1] += now_s() - t0;
+      bool same = a.size() == std::min<size_t>(10, b.size());
+      for (size_t i = 0; same && i < a.size(); ++i) same = std::fabs(a[i].equity - b[i].equity) < 1e-3 && std::fabs(gen.equity_of(a[i], P.rack, ctx) - a[i].equity) < 1e-3;
+      ++n;
+      if (!same && ++bad < 5) std::printf("differs: %s\n", x.c_str());
+    }
+  }
+  std::printf("replies: %d lists, %d differ; %.3f ms each, by the generator %.3f ms\n", n, bad, 1000 * t[0] / n, 1000 * t[1] / n);
+  return bad > 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -859,6 +902,7 @@ int main(int argc, char** argv) {
   std::streambuf* const buf = std::cout.rdbuf(nullptr);
   if (!app.load_lexicon(argv[2], true)) return 1;
   std::cout.rdbuf(buf);
+  if (mode == "replies") return replies(app, argv[3]);
   if (mode == "bank") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..."
     if (argc < 8) return 2;
     std::vector<std::string> names;

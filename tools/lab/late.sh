@@ -25,6 +25,7 @@ g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab
 mode=$1; shift
 if [ "$mode" = bank ]; then
   gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" -v b="${BAGS:-}" -v h="${HALF:-}" '(s == "" || index(s, $1)) && (b == "" || index(b, $3)) && (h == "" || int($2 / 100) % 2 == h)' > bank.tsv
+  if [ -n "${REPLIES:-}" ]; then ./late replies "$LEXFILE" bank.tsv x; fi
   if [ -n "${PERF:-}" ]; then . tools/lab/perf_late.sh; exit; fi
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
