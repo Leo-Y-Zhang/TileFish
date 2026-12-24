@@ -32,7 +32,7 @@ fetch "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz" "$T/zig.t
 tar -xJf "$T/zig.tar.xz" -C "$T"
 TAG=$(git -C "$M" describe --tags --always)
 (cd "$M/zigcore" && "$T/zig-x86_64-linux-$ZIG/zig" build -Doptimize=ReleaseFast -Dversion="$TAG" -p "$T/out")
-mkdir -p "$M/bin" && cp "$T/out/bin/macondo-zig" "$M/bin/macondo-zig"
+mkdir -p "$M/bin" && cp "$T/out/bin/macondo-zig" "$T/out/bin/macondo-zig-bench" "$M/bin/"
 
 mkdir -p "$D/lexica/gaddag" && cp -r "$M/data/strategy" "$M/data/letterdistributions" "$D/"
 cp "$LEX.kwg" "$D/lexica/gaddag/"

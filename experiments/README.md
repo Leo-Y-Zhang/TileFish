@@ -1705,6 +1705,174 @@ The one late move of the new engine was in a simulation with 64 tiles in the bag
 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51446142797)), had 194 late moves in 1,425 with the solver as it was first played, none with the repaired one and none with the one before.
 These matches were made to look at the time, not to prove the score: the 32,000 whole games above gave 50.10%, these 16,000 give 50.77%.
 
+## 21. Settings by time: play-outs from 13 tiles, four plies from 0.6 s (registered 23 December 2026, before any game)
+
+**Why.** Section 18 gave the champion's searches of 3 s and more three settings: shared out by halves, four plies, and play-outs to the
+end of the game from 13 tiles in the bag instead of 7. The engine is about three times as fast since then (section 19), so
+they may pay earlier. On 14,830 moves of 900 development games (seed 720001, `tools/duels.cpp`) the settings below were valued
+on the same deals. If the gains of a game's turns simply add up, they win **+0.05 points of score in a hundred at 0.1 s a move,
++0.34 at 0.3 s and +0.77 at 1 s**, nearly all of it with 8 to 16 tiles in the bag.
+
+**The change.** All of the champion's searches for a move to play are shared out by halves and play out to the end from 13 tiles in the
+bag; those of 0.6 s and more of one thread's time look four plies ahead. Hints, reviews and the other players are as before.
+
+**Runs.** A is the engine at the commit that adds this section, B the same engine without the change (`782f87a`, with the endgame solver of
+section 20); both `champion`, CSW24, one thread each, no history, no interim looks. As the change works late in the game, in
+three of the matches a static Tilefish plays both seats until 20 tiles are left in the bag.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `settings-late-0.1s` | 20 tiles in the bag | 0.1 s | 8,000 | 9832 |
+| `settings-late-0.3s` | 20 tiles in the bag | 0.3 s | 16,000 | 9833 |
+| `settings-late-1s` | 20 tiles in the bag | 1 s | 8,000 | 9834 |
+| `settings-games-1s` | the first move | 1 s | 6,000 | 9835 |
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`):
+
+1. The settings become the default for searches of 0.6 s and more of one thread's time if the interval of `settings-late-1s` lies entirely
+   above 50% and the lower end of `settings-games-1s` is above 49.3%.
+2. For shorter searches the play-outs from 13 tiles become the default if `settings-late-0.3s` scores more than 50% with the
+   lower end of its interval above 49.8%, and the lower end of `settings-late-0.1s` is above 49.5%. The gain expected there is no larger
+   than the interval, so this rule asks for no harm, not for proof, and the text will say so.
+3. Whatever fails keeps the settings before. All four are reported whatever they show.
+
+### Results of section 21 (24 December 2026): both rules fail; the settings before stay
+
+All four matches were played to full size, 76,000 games, without an illegal move or a crash. Logs without the moves of the games:
+`settings-late-0.1s.jsonl.gz`, `settings-late-0.3s.jsonl.gz`, `settings-late-1s.jsonl.gz`, `settings-games-1s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) |
+|---|---|---|---|
+| [`settings-late-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51438106439) | 16,000 | **49.65%** (49.31 to 49.99) | -1.2 (-1.7 to -0.7) |
+| [`settings-late-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51445152860) | 32,000 | 49.95% (49.74 to 50.16) | -0.6 (-0.9 to -0.3) |
+| [`settings-late-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51440395358) | 16,000 | 50.21% (49.89 to 50.53) | -0.3 (-0.8 to +0.2) |
+| [`settings-games-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51445159478) | 12,000 | 50.60% (49.87 to 51.33) | +0.9 (-0.5 to +2.2) |
+
+Rule 1 asked for an interval of `settings-late-1s` above 50%: it is not. Rule 2 asked for more than 50% at 0.3 s with a lower end above 49.8%, and for a lower end
+above 49.5% at 0.1 s: neither holds, and at 0.1 s the settings are weaker. So nothing is changed.
+
+**What it says about the study.** The gains it had added up from single turns, +0.05, +0.34 and +0.77, did not come: over the part of the game where nearly all of them should have been, the matches
+gave -0.35, -0.05 and +0.21, and at 0.3 and 1 s the interval leaves the forecast out; the whole games at 1 s, with their wider one, fit both. In this case it promised too much, so its other forecasts, among them those of section 22, are to be read as upper limits.
+
+## 22. The December version against MAGPIE and Macondo (registered 23 December 2026, 21:40, before any game)
+
+**Question.** Section 16 found Tilefish level with Macondo 1.0.8 and MAGPIE at 0.1, 0.3 and 1 s a move. Since then its search for the
+best play is about three times as fast (section 19), its endgame solver is new (section 20), and new settings by time are being played (section 21).
+Is it stronger than each of the two now?
+
+**Which build counts.** The matches are registered while those of section 21 are still running, with no result of them seen, so that the machines
+have work through the night. Tilefish is the commit that adds this section, with `champion`: its settings by time are switched on. All results are
+reported for this build whatever section 21 says. If section 21 keeps the settings before at some of these times, the results at those times
+stand for this build only and not for Tilefish's default, and the default is played against both engines again with fresh seeds.
+
+**The engines.** The rivals are those of section 16, the same
+commits, builds, leave values and settings:
+
+| Engine | Commit | 0.1 s | 0.3 s | 1 s |
+|---|---|---|---|---|
+| Macondo 1.0.8 | `47c8c952c477` | `simming 2 8 leaves=0` | `simming 2 15 leaves=0` | `simming 2 25` |
+| MAGPIE, 22 December | `a855897a74b7` | `full pegbag=2 cands=7 -patrollout false` | `sim -patrollout false` | `full` |
+
+CSW24, one thread each, no game history sent to either.
+
+**Size: 10,000 deal pairs a match, eight matches, 160,000 games.** On 900 development games (seed 720001) the moves of all three engines were valued on
+the same deals, Tilefish with these settings but still with the endgame solver before. If the gains of a game's turns simply add up, which nobody has
+tested against these engines, it was ahead by this many points of score in a hundred:
+
+| Less | 0.1 s | 0.3 s | 1 s |
+|---|---|---|---|
+| Macondo (95%) | +1.5 ± 0.4 | +1.1 ± 0.4 | +1.3 ± 0.4 |
+| MAGPIE (difference of two such numbers, about ± 0.5) | +0.4 | +0.7 | +1.1 |
+
+The endgame solver adds up to 0.4 at 0.1 s and 0.1 or less at 0.3 and 1 s (section 20). With a pair-score SD of 0.31 a match's interval is ±0.6, so an edge of
+1.0 is proven nine times in ten, and one of 0.7 six times in ten.
+
+| Run | Time a move | Seed |
+|---|---|---|
+| `dec-magpie-0.1s`, `dec-macondo-0.1s` | 0.1 s | 9836, 9837 |
+| `dec-magpie-0.3s`, `dec-macondo-0.3s` | 0.3 s | 9838, 9839 |
+| `dec-magpie-1s`, `dec-macondo-1s` | 1 s | 9840, 9841 |
+| `dec-macondo-0.3s-full`, `dec-macondo-1s-full` | 0.3 s, 1 s | 9842, 9843 |
+
+**Rules, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`):
+
+1. Tilefish is called stronger than an engine at a time a move only if the whole interval lies above 50%, weaker only if it lies below,
+   and otherwise level within the interval.
+2. "Stronger than MAGPIE and Macondo" at a time a move needs both intervals above 50%; "at 0.1 to 1 s" needs all six.
+3. A match counts if for both engines 95% of the moves are within 105% of the time, and illegal moves, crashes and fallbacks to a static move together
+   are fewer than one move in a hundred. One that fails is repaired, played again with a fresh seed, and both are reported.
+4. Macondo stops when its own rule calls the best move settled. So at 0.3 and 1 s it is played a second time, in any case, with
+   `stopcondition=99.9` behind its setting (the last row of the table), and "stronger than Macondo" at those times stands only if Tilefish wins both.
+5. Every claim names the version, the setting and the time a move.
+
+No interim looks; every match is played to full size and reported whatever the outcome. Nothing here says anything about longer times, several
+threads, other word lists or other engines.
+
+### Section 22 changed at 22:45 on 23 December 2026, before any game of it: at 0.1 and 0.3 s the default plays
+
+`settings-late-0.1s` of section 21 is complete: 49.65% (49.31 to 49.99). Its rule 2 asked for a lower end above 49.5%, so it has failed, whatever `settings-late-0.3s`
+shows: for searches shorter than 0.6 s the settings before stay. The text above says that the default is then played with fresh seeds. As no game of
+the matches at 0.1 and 0.3 s had been played, they are not played with the rejected build at all, but at once with the default: Tilefish at
+`ed41f81` (pull request #80, the settings before, the new endgame solver), `champion`. Engines, settings, size and rules are as registered above.
+
+| Run | Time a move | Seed |
+|---|---|---|
+| `def-magpie-0.1s`, `def-macondo-0.1s` | 0.1 s | 9847, 9848 |
+| `def-magpie-0.3s`, `def-macondo-0.3s`, `def-macondo-0.3s-full` | 0.3 s | 9849, 9850, 9851 |
+
+The matches at 1 s stay as they are, with the build of section 21, whose rule 1 for 0.6 s and more is not decided yet. The numbers expected at 0.1 and 0.3 s without the settings
+were, against Macondo, +1.5 and +0.7 before the new endgame solver, and against MAGPIE +0.4 and +0.3; so 0.3 s against MAGPIE will hardly be proven.
+
+### And at 23:05, before any game of it: at 1 s too
+
+`settings-late-1s` is complete as well: 50.21% (49.89 to 50.53). Rule 1 of section 21 asked for an interval entirely above 50%, so it has failed, whatever the whole games at 1 s
+show, and the settings before stay at every time below 3 s. No game of the three matches at 1 s had been played, so the default (`ed41f81`) plays them too:
+`def-magpie-1s` (seed 9852), `def-macondo-1s` (9853) and `def-macondo-1s-full` (9854), else as registered. The gains expected at 1 s without the settings were
++0.5 points of score in a hundred against Macondo and +0.3 against MAGPIE, before the new endgame solver: with 10,000 pairs neither is likely to be proven.
+
+### Added at 01:30 on 24 December 2026, before any game of it: MAGPIE at 0.1 s once more
+
+`def-magpie-0.1s` is complete: 50.61% (50.02 to 51.21), so by rule 1 Tilefish is stronger there. But the lower end is 0.02 above the line, and section 22 asks six
+such questions: if all six engines' matches were level, one of them would still look like this about one time in eight, and by luck in either direction one time in four. So the
+sentence "stronger than MAGPIE" is not used anywhere outside this file until a second match says the same.
+
+**Run:** `def-magpie-0.1s-again`, the same engines, builds, settings and time a move (Tilefish `ed41f81`, `champion`; MAGPIE `a855897a74b7`, `full pegbag=2 cands=7 -patrollout false`),
+20,000 deal pairs, seed 9855. One look, at the end. **Rule, fixed now:** the sentence "stronger than MAGPIE of 22 December at 0.1 s a move on one thread" stands only if the
+interval of this match alone lies entirely above 50% and rule 3 is met; it then names both results and how small the margin is. If not, the two are level within the interval.
+
+**What is changed in MAGPIE.** One file, `src/impl/play_chooser.c`, by `tools/magpie_bot_02.patch`: its table for endgame searches takes 4% of the machine's memory instead of 20%, so that
+four engines fit side by side; the pre-endgame solver uses that same table instead of making one of its own at every move, which saves it time; and two small functions are
+added with which the referee's adapter makes the table before the first move and gives every move its time. Nothing in its search, evaluation or move generation is changed.
+
+### Results of section 22 (24 December 2026): stronger than both at 0.1 s; level with both at 1 s; at 0.3 s not proven
+
+Six of the nine registered matches are complete: 140,000 games without an illegal move or a crash. Logs without the moves of the games: `def-*.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Moves within 105% of the time, Tilefish and the other |
+|---|---|---|---|---|
+| [`def-macondo-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51455918546) | 20,000 | **51.89%** (51.29 to 52.50) | +5.3 (+4.2 to +6.4) | 99.86%, 99.79% |
+| [`def-magpie-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51455913127) | 20,000 | **50.61%** (50.02 to 51.21) | +2.1 (+0.9 to +3.2) | 99.93%, 99.83% |
+| [`def-magpie-0.1s-again`](https://github.com/TilefishDev/TileFish/actions/runs/51512190120) | 40,000 | **50.45%** (50.02 to 50.87) | +1.9 (+1.1 to +2.7) | 99.92%, 99.85% |
+| [`def-macondo-0.3s-full`](https://github.com/TilefishDev/TileFish/actions/runs/51465121578), Macondo thinks to the end of its time | 20,000 | 50.33% (49.77 to 50.90) | +3.1 (+2.0 to +4.1) | 99.96%, 99.98% |
+| [`def-macondo-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51465132583) | 20,000 | 49.99% (49.47 to 50.51) | +1.8 (+0.9 to +2.7) | 99.99%, 99.99% |
+| [`def-magpie-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51465126858) | 20,000 | 49.85% (49.30 to 50.41) | +1.3 (+0.3 to +2.3) | 99.99%, 100.00% |
+
+Rule 3 is met in all six: at most 0.3% of an engine's moves were fallbacks to a static move (Macondo at 0.1 s; Tilefish none), and the referee noted four moves of the others as slow.
+
+**What stands.**
+
+- **At 0.1 s a move Tilefish of 23 December (`ed41f81`), `champion`, is stronger than Macondo 1.0.8 and than MAGPIE of 22 December, on one thread with CSW24.** Against Macondo by almost two points of score in a hundred. Against MAGPIE by
+  about half a point: 50.61% and, in the match registered to check it, 50.45%. Both lower ends are 50.02%, so it is proven, and it is small.
+- At 1 s it is level with both within half a point. Macondo used 0.59 s of its second on average, because it stops when its own rule calls the best move settled.
+- At 0.3 s nothing is claimed. "Stronger than Macondo" needed two matches, and the one in which Macondo thinks to the end of its time has 50% inside its interval.
+- In all six Tilefish gains more points than it loses, by 1.3 to 5.3 a game. Wins decide here, not points.
+
+**What was expected and what came.** The forecasts from single turns were +1.5 against Macondo and +0.4 against MAGPIE at 0.1 s, before the new endgame solver, and the matches gave +1.89 and +0.61 and +0.45. At 1 s they were +0.5 and
++0.3, and the matches gave -0.01 and -0.15, with the forecast against Macondo at the upper end of the interval.
+
+**What is missing.** Three matches were not played to the end, to give the machines to sections 23 and 24. `def-magpie-0.3s` and `def-macondo-0.3s` were withdrawn before their first game. `def-macondo-1s-full` was stopped on 24 December at 01:42
+with 9 of its 20 parts half played; none of those games was read, and they count for nothing. No claim above depends on them.
+
 ## 23. One tile in the bag: more moves, more widely (registered 24 December 2026, 02:05, before any game)
 
 **Why.** With one tile in the bag the pre-endgame solver looked at the 16 best static plays, ranked them by a play-out for every tile that may be drawn, and

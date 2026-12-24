@@ -22,9 +22,10 @@ Since December 2026 its simulation runs at about 70,000 positions a second on on
 differential tests compare optimized searches with brute force or full generation on sampled
 positions, but are not proofs.
 In December 2026 it met the current versions of five other engines under a neutral referee, with
-0.1, 0.3 and 1 second a move on one core, 4,000 games each: it was **stronger than Quackle, Wolges and
-Crab** at all three times and **level with Macondo 1.0.8 and MAGPIE**
-([the table](#december-2026-five-engines-at-01-to-1-second-a-move)).
+0.1, 0.3 and 1 second a move on one core. It was **stronger than Quackle, Wolges and Crab** at all three times.
+The version of 23 December is also **stronger than Macondo 1.0.8 and MAGPIE at 0.1 seconds a move**, by almost two points of
+score in a hundred and by about half a point; at 1 second it is **level with both**, and at 0.3 seconds nothing is proven
+([the tables](#24-december-2026-against-macondo-and-magpie-140000-games)).
 Before that, in September and October, it played older versions of both of the Woogles team's engines:
 **MAGPIE**, their open-source C engine, and **Macondo** with the settings of BestBot,
 which Woogles calls the best crossword-game engine it knows of. On one core at 1 to 20
@@ -535,9 +536,25 @@ ENABLE's values are measurably worse on it: with fewer hooks and plurals, an S i
 
 ## How strong is it?
 
-### December 2026: five engines, at 0.1 to 1 second a move
+### 24 December 2026: against Macondo and MAGPIE, 140,000 games
 
-Tilefish with the search it has now against the versions current on 22 December 2026, each with its own
+Tilefish as it was on 23 December (`ed41f81`: the faster search and the new endgame solver, not yet the one-tile solver) against
+Macondo 1.0.8 and MAGPIE of 22 December: CSW24, one thread each, every deal played twice with the seats swapped, rules, seeds and
+sizes fixed before any game. Tilefish's score, with its 95% interval:
+
+| Engine | 0.1 s a move | 0.3 s | 1 s |
+|---|---|---|---|
+| Macondo 1.0.8 | **51.89%** (51.29 to 52.50) | 50.33% (49.77 to 50.90), Macondo thinking its full time | 49.99% (49.47 to 50.51) |
+| MAGPIE, 22 December | **50.61%** (50.02 to 51.21), and in a second match **50.45%** (50.02 to 50.87) | not played | 49.85% (49.30 to 50.41) |
+
+At 0.1 s a move Tilefish is **stronger than both**: than Macondo by almost two points in a hundred, than MAGPIE by
+about half a point, which is proven but small. At 1 s it is **level with both**, and at 0.3 s nothing is proven. Longer times, more
+threads and other word lists were not played with these versions. Settings, commits, logs and what is missing:
+[section 22](experiments/README.md#22-the-december-version-against-magpie-and-macondo-registered-23-december-2026-2140-before-any-game).
+
+### 22 December 2026: five engines, at 0.1 to 1 second a move
+
+Tilefish as it was on 22 December, before the faster search, against the versions current that day, each with its own
 strongest settings for the time as far as trials could tell: CSW24, one thread each, 2,000 deals played twice
 with the seats swapped for every cell, and rules, seeds and sizes fixed before any game. Tilefish's score, with its 95% interval:
 
@@ -549,13 +566,13 @@ with the seats swapped for every cell, and rules, seeds and sizes fixed before a
 | Wolges, 18 December | **52.1%** (50.7 to 53.5) | **52.0%** (50.7 to 53.3) | **51.3%** (50.0 to 52.5) |
 | Crab 0.1.1, its CPU engine | **51.7%** (50.3 to 53.1) | **52.3%** (50.9 to 53.7) | **52.0%** (50.6 to 53.3) |
 
-Bold: stronger, the whole interval above 50%. Against Macondo and MAGPIE it is **level within the interval**, no more. At 0.1 s
+Bold: stronger, the whole interval above 50%. Against Macondo and MAGPIE that version was **level within the interval**, no more. At 0.1 s
 MAGPIE runs 1.5 to 1.7 times as many simulations a second. No engine could infer the other's rack: the
 referee sends positions, not the game. Longer times were not played against these versions, nor engines that need
 a graphics card. Settings, commits and logs:
 [sections 16 and 17](experiments/README.md#16-against-the-current-versions-of-four-other-engines-at-01-03-and-1-second-a-move-registered-23-december-2026-before-any-game).
 
-The matches below are older, against older versions; where they differ, the table above is the current one.
+The matches below are older, against older versions; where they differ, the two tables above are the current ones.
 
 ### Against MAGPIE
 
@@ -752,6 +769,65 @@ such a machine, with ENABLE:
 
 It finds the same plays as before: with a fixed amount of work the simulations end in the same
 sums, and `verifybest` finds no difference from full generation in 40,000 positions.
+
+### Speed next to MAGPIE and Macondo (CSW24, December 2026)
+
+The same tasks for three engines, one after the other on one GitHub machine (AMD EPYC 9V45, four threads on
+two cores), 24 December 2026: Tilefish as on main on 23 December (`4619537`), MAGPIE `a855897a74b7` (0.2.0) and Macondo
+`47c8c952c477` (1.0.8, the engine in Zig). Best of three rounds. The rounds differ by up to 15%, MAGPIE's
+longer simulations with PAT by up to 23%, so small leads mean nothing here.
+
+| | Threads | Tilefish | MAGPIE, as it ships (with PAT) | MAGPIE without PAT | Macondo |
+|---|---|---|---|---|---|
+| Best static play, positions in random order | 1 | 23.2 µs | 52.8 µs | 24.1 µs | 25.8 µs |
+| Best static play, positions in the order of play | 1 | 17.6 µs | 52.6 µs | 24.3 µs | 22.9 µs |
+| Simulation, 1,000 play-outs a play, positions/s | 1 | 135,000 | 36,100 | 76,800 | 96,700 |
+| Simulation, 1,000 play-outs a play, positions/s | 4 | 391,000 | 95,000 | 184,000 | 274,000 |
+| Simulation, 10,000 play-outs a play, positions/s | 1 | 140,000 | 45,300 | 84,400 | 97,000 |
+| Simulation, 10,000 play-outs a play, positions/s | 4 | 407,000 | 119,000 | 230,000 | 276,000 |
+
+Static play: 978 midgame positions. Simulation: 20 midgame positions, the 15 best static plays of each, two
+plies, none dropped. A *position* is one move made on the board, the candidate or a
+reply, and all three count it so in their own code; a play-out of two plies is three positions, and each engine
+made 300,000 and 3,000,000 play-outs (MAGPIE 22 and 40 more). MAGPIE's census, a table of the position that it makes when
+it expects that to pay, worked in 3 of the 20 shorter simulations and in all of the longer ones.
+
+300 endgames, each the first position of a game with an empty bag. *Proven*: the engine says in time that its
+value is exact. *Right*: the value it had when the time was over is the exact one, which is known for 287.
+
+| Time an endgame | Threads | | Tilefish | MAGPIE | Macondo, deepening | Macondo, to the end at once (its default) |
+|---|---|---|---|---|---|---|
+| 0.1 s | 1 | proven / right | 161 / 274 | 107 / 244 | 101 / 168 | 134 / 135 |
+| 0.1 s | 4 | proven / right | 150 / 273 | 135 / 255 | 137 / 211 | 165 / 165 |
+| 1 s | 1 | proven / right | 215 / 282 | 185 / 280 | 187 / 259 | 200 / 200 |
+| 1 s | 4 | proven / right | 206 / 281 | 201 / 284 | 207 / 275 | 234 / 234 |
+
+**Where Tilefish is not ahead.** On four threads Macondo, searching to the end at once,
+proves more endgames: 165 to 150 in 0.1 s and 234 to 206 in 1 s; its deepening search proves 207 in 1 s, and MAGPIE has the
+right value 284 times to Tilefish's 281. Tilefish's solver proves fewer endgames on four threads than on one; the other two
+prove more. For a new position on one thread the three are as good as level (23.2, 24.1 and 25.8 µs): the lead in the
+order of play comes from remembering the lines that the last move left alone.
+
+**What is the same, and what is not.**
+
+* PAT is MAGPIE's learned term for what a play opens on the board. It is on by default and makes its play
+  different, not only slower, so the column with PAT is MAGPIE as its users run it, and the other three columns
+  compare like with like: there, all three have MAGPIE's leave values and look for the same plays.
+  That was checked: the best play has the same value in all three in all 874 positions with 14 or more tiles in the bag,
+  and so have the 15 candidates of every simulation. In the 104 positions with fewer tiles in the bag, the engines
+  adjust for a nearly empty bag in ways of their own.
+* MAGPIE is built as its authors recommend, with clang and guided by a profile (`make release`), Macondo with
+  `ReleaseFast`, its word map and its rack tables. Tilefish is built by `build.sh`, with g++ and without a profile.
+* The positions come from games that Tilefish played against itself by static value, so they are of the kind that
+  Tilefish meets. No engine was developed on the endgames.
+* Nobody disagrees on an exact value; one of the 287 was proven by Tilefish alone. Macondo empties its
+  table inside the clock (about 3 ms of 0.1 s), as it does in a game.
+* A first full run on another machine (AMD EPYC 9V74) the evening before gave the same picture: Tilefish simulated 1.8 times as fast as MAGPIE
+  without PAT and 1.5 times as fast as Macondo on one thread, here 1.8 and 1.4 times. Both machines have processors of one maker.
+  Speed is not strength: the matches are [above](#24-december-2026-against-macondo-and-magpie-140000-games).
+
+To repeat it on Linux: `bash tools/race/run.sh`, which fetches and builds the pinned versions and writes every
+measurement to `race/`. What is timed, and the commands one by one, are in [tools/race](tools/race/README.md).
 
 ### Self-play on ENABLE (from 1.0)
 
