@@ -838,6 +838,87 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
   return bad ? 1 : 0;
 }
 
+// --- Ways to play out (LateParams), each on the same deals of every judged move of the bench: which would choose best? --------
+// One line a turn: the judge's values, and for every way the mean win and points of every move and the milliseconds a play-out.
+int policies(const App& app, const char* file, int piece, int pieces, int threads, const std::vector<EngineConfig>& ask, int deals) {
+  std::vector<std::string> lines;
+  std::ifstream in(file);
+  int line = 0;
+  for (std::string l; std::getline(in, l); ++line)
+    if (line % pieces == piece) lines.push_back(l);
+  std::vector<std::unique_ptr<LateSearch>> search;
+  for (int t = 0; t < threads; ++t) search.emplace_back(new LateSearch(&app.lex, &app.leaves, &app.wm));
+  std::mutex mu;
+  parallel(lines.size(), threads, [&](size_t at, int t) {
+    std::vector<std::string> f;
+    std::istringstream is(lines[at]);
+    for (std::string x; std::getline(is, x, '\t');) f.push_back(x);
+    std::string err;
+    Game g;
+    Rng rng(1);
+    if (f.size() != 11 || !from_cgp(f[5], app.lex, g, rng, err)) return;
+    Position P = Position::from_game(g);
+    P.has_opp_last = false;
+    std::vector<Move> moves;
+    std::string out, js;
+    std::istringstream ms(f[10]);
+    for (std::string x; std::getline(ms, x, '|');) {
+      const size_t c1 = x.find(':'), c2 = x.find(':', c1 + 1);
+      Move m;
+      if (!parse_move(P.board, x.substr(0, c1), m, err) || x[c1 + 1] == '-') return;
+      if (m.type == MT_PLACE) m.score = score_move(P.board, m);
+      moves.push_back(m);
+      js += fmt("%s[%s,%s]", js.empty() ? "" : ",", x.substr(c1 + 1, c2 - c1 - 1).c_str(), x.substr(c2 + 1).c_str());
+    }
+    if (moves.size() < 2) return;
+    out = fmt("{\"s\":%s,\"i\":%s,\"bag\":%d,\"w\":%s,\"base\":%s,\"base3\":%s,\"j\":[%s],\"p\":[", f[0].c_str(), f[1].c_str(), P.bag_n, f[4].c_str(),
+              f[7].c_str(), f[8].c_str(), js.c_str());
+    LateSearch& S = *search[(size_t)t];
+    std::vector<Board> starts(moves.size(), P.board);
+    for (size_t i = 0; i < moves.size(); ++i)
+      if (moves[i].type == MT_PLACE) starts[i].place(app.lex, moves[i]);
+    std::vector<std::vector<double>> first(moves.size());  // won by the first way, deal by deal
+    for (size_t q = 0; q < ask.size(); ++q) {
+      S.lp = ask[q].late;
+      S.begin(P, 77 + (u64)std::atoi(f[1].c_str()));
+      const int n = ask[q].sim.max_iterations < 1000000 ? ask[q].sim.max_iterations : deals;  // iters=
+      const double t0 = now_s();
+      std::string v;
+      std::vector<std::vector<double>> w(moves.size());
+      for (size_t i = 0; i < moves.size(); ++i) {
+        double win = 0, points = 0;
+        for (int k = 0; k < n; ++k) {
+          const int s = S.playout(starts[i], moves[i], k, true);
+          w[i].push_back(won(s));
+          win += won(s) / n;
+          points += (double)s / n;
+        }
+        v += fmt("%s[%.5f,%.2f]", i ? "," : "", win, points);
+      }
+      const double each = 1000 * (now_s() - t0) / n / (double)moves.size();
+      if (!q) first = w;
+      double var = 0, corr = 0;  // of the difference of the first two moves on a deal; of what is left of it beside the first way
+      for (int pass = 0; pass < 2; ++pass) {
+        double s = 0, s2 = 0;
+        for (int k = 0; k < n && k < (int)first[0].size(); ++k) {
+          const double x = w[0][(size_t)k] - w[1][(size_t)k] - (pass ? first[0][(size_t)k] - first[1][(size_t)k] : 0);
+          s += x / n;
+          s2 += x * x / n;
+        }
+        (pass ? corr : var) = s2 - s * s;
+      }
+      out += fmt("%s{\"v\":[%s],\"ms\":%.4f,\"var\":[%.4f,%.4f]}", q ? "," : "", v.c_str(), each, var, corr);
+    }
+    std::lock_guard<std::mutex> lock(mu);
+    std::printf("%s]}\n", out.c_str());
+    std::fflush(stdout);
+  });
+  std::string names;
+  for (const auto& a : ask) names += std::string(names.empty() ? "\"" : ",\"") + a.name + "\"";
+  std::printf("{\"names\":[%s]}\n", names.c_str());
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -847,6 +928,22 @@ int main(int argc, char** argv) {
   std::streambuf* const buf = std::cout.rdbuf(nullptr);
   if (!app.load_lexicon(argv[2], true)) return 1;
   std::cout.rdbuf(buf);
+  if (mode == "pol") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..." DEALS
+    if (argc < 9) return 2;
+    std::vector<EngineConfig> ask;
+    std::istringstream is(argv[7]);
+    for (std::string w; std::getline(is, w, ';');) {
+      EngineConfig cfg;
+      std::string err;
+      if (!EngineConfig::parse("champion:" + w, cfg, err)) {
+        std::fprintf(stderr, "%s: %s\n", w.c_str(), err.c_str());
+        return 2;
+      }
+      cfg.name = w;
+      ask.push_back(cfg);
+    }
+    return policies(app, argv[3], std::atoi(argv[4]), std::atoi(argv[5]), std::atoi(argv[6]), ask, std::atoi(argv[8]));
+  }
   if (mode == "bank") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..."
     if (argc < 8) return 2;
     std::vector<std::string> names;

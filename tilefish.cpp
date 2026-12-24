@@ -5449,6 +5449,7 @@ struct EndgameParams {
   // For solves that belong together, as those of the draws with one tile in the bag: all the tiles they are about.
   // They share their lists, and the table too: it is not begun anew unless `fresh`.
   const Rack* pool = nullptr;
+  int base = 0, safe = 0;  // stops once the winner is clear: the spread before, and the lead that is enough (0: never)
   bool fresh = true;
 };
 // The table of a solve with a node budget, cleared for each: small enough to clear quickly.
@@ -5564,7 +5565,7 @@ class EndgameSolver {
   EndgameResult solve(const Board& b, const Rack& me, const Rack& opp, int zeros, const EndgameParams& p) {
     EndgameResult R;
     const double t0 = now_s();
-    const bool fixed = p.max_nodes > 0;
+    const bool fixed = p.max_nodes > 0 && !p.pool;
     deadline_ = fixed ? 1e300 : t0 + p.time_limit;
     max_nodes_ = p.max_nodes;
     stop_.store(false);
@@ -5596,6 +5597,18 @@ class EndgameSolver {
     R.seconds = now_s() - t0;
     R.pv = principal_variation(root, zeros, R.best);
     return R;
+  }
+
+  // What the side to move gains to the end if both sides take their highest-scoring play, one that goes out first.
+  int greedy_value(const Board& b, const Rack& me, const Rack& opp, int zeros, const EndgameParams& p) {
+    deadline_ = 1e300;
+    max_nodes_ = 0;
+    stop_.store(false);
+    set_racks(me, opp, p.pool);
+    if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
+    Worker& w = *workers_[0];
+    w.start(0);
+    return greedy_playout(w, start(b), w.at[1], 0, 0, zeros);
   }
 
  private:
@@ -6399,6 +6412,7 @@ class EndgameSolver {
         if (w.id == 0) R.solved = true;
         break;
       }
+      if (p.safe && depth >= 2 && (depth >= 4 ? 2 : 1) * std::abs(p.base + best_val) >= p.safe) break;
       if (now_s() > deadline_ || stop_.load()) break;
     }
     if (w.id == 0) {
@@ -6675,6 +6689,389 @@ class PreEndgameSolver {
   std::vector<std::unique_ptr<EndgameSolver>> solvers_;  // one a thread, kept from turn to turn
 };
 
+// =====================================================================================
+// §13b  Two to seven tiles in the bag: play-outs with better replies and exact ends
+// =====================================================================================
+//
+//  `simulate` plays the static best move of both sides to the end of the game.  With few tiles in the bag that is wrong
+//  in two ways: the replies empty the bag too readily, and the endgame is played by the highest score.  Here a play-out
+//  may look at a few replies on some deals of what the player who moves cannot see, and end in the endgame solver.
+
+struct LateParams {
+  int exact = 0;        // moves that get such play-outs (0: off)
+  int nodes = 0;        // the end: 0 static play, -1 the solver's greedy play, 1 its first estimate, else so many nodes of search
+  int options = 0;      // with tiles in the bag, so many replies are looked at (0: the static best is played)
+  int looks = 4;        // ... on so many deals (-1: on the deal itself, as if everything were seen)
+  double share = 0;     // of LATE_WORTH in the static choice of all play-outs
+  double blur = 12;     // a final spread of a look counts as a chance of winning, as if off by so many points
+  double drop = 25;     // replies that are so many points worse by static equity are not looked at
+  double wide = 0.5;    // share of the time for the simple play-outs of all moves
+  double tau = 6;       // how far off, in per cent of a win, the simple play-outs are about a difference of two moves
+  double prior = 10;    // and static equity, in points
+  int legal = 1000;     // moves at the start, at most
+};
+
+class LateSearch {
+ public:
+  struct Line {  // a position of a play-out, where everything is known
+    Board b;
+    Rack rk[2];
+    int sc[2] = {0, 0}, zeros = 0, side = 0, bn = 0;
+    u8 bag[RACK_SIZE + 1];  // drawn from the end
+    bool over = false;
+    int spread() const { return sc[0] - sc[1]; }
+  };
+  LateParams lp;
+  long looked = 0, solves = 0;
+  double t_look = 0, t_solve = 0;
+  int deals = 0;  // of the better play-outs, for the last move chosen
+
+  LateSearch(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), gen_(lex, lt), sim_(lex, lt, wm) {}
+
+  // Begins a new position.
+  void begin(const Position& P, u64 seed) {
+    P_ = P;
+    seed_ = seed;
+    n_ = 0;
+    all_ = P.rack;
+    for (int L = 0; L < NLET; ++L)
+      for (int j = 0; j < P.unseen.c[L]; ++j) {
+        pool_[n_++] = (u8)L;
+        all_.add(L);
+      }
+    kinds_ = 0;
+    for (int L = 0; L < NLET; ++L) kinds_ += all_.c[L] > 0;
+    fresh_ = true;
+    renew();
+  }
+  // After a change of `lp`: nothing kept from other play-outs of this position.
+  void renew() {
+    ends_.clear();
+    plans_.clear();
+    worth_ = LATE_WORTH.times(lp.share);
+  }
+
+  // The final spread after move m (`start`: the board with it) on deal k, by the simple play-out or the better one.
+  int playout(const Board& start, const Move& m, int k, bool better) {
+    Rng rng(mix64(seed_ + (u64)k * 0xD1B54A32D192ED03ULL));
+    u8 t[2 * RACK_SIZE];
+    std::memcpy(t, pool_, sizeof t);
+    for (int i = n_ - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
+    Line& s = line_;
+    s.b = start;
+    s.rk[0] = P_.rack;
+    s.rk[1].clear();
+    for (int i = 0; i < P_.opp_n; ++i) s.rk[1].add(t[i]);
+    s.bn = 0;
+    for (int i = P_.opp_n; i < n_; ++i) s.bag[s.bn++] = t[i];
+    s.sc[0] = P_.my_score;
+    s.sc[1] = P_.opp_score;
+    s.zeros = P_.zeros;
+    s.side = 0;
+    s.over = false;
+    u64 h = mix64(m.hash() ^ 0x51ULL);  // what both have seen since the root
+    apply(s, m, false, mix64(h ^ (u64)k));
+    while (!s.over && better && s.bn > 0) {
+      const Move r = lp.options > 1 ? pick(s, h) : best(s);
+      apply(s, r, true, mix64(h ^ (u64)k));
+      h = mix64(h ^ r.hash());
+    }
+    return finish(s, better ? lp.nodes : 0, (u64)k);
+  }
+
+  // The best move of the position within the time, the others behind it (as `run` gives them).
+  SimResult choose(const Position& P, const SimParams& sp, double time_limit) {
+    const double t0 = now_s();
+    begin(P, sp.seed ? sp.seed : time_seed());
+    SimResult R;
+    const std::vector<Move> legal = sim_.candidates(P, lp.legal);
+    std::vector<Board> starts(legal.size(), P.board);
+    for (size_t i = 0; i < legal.size(); ++i) {
+      SimCandidate c;
+      c.move = legal[i];
+      c.static_eq = legal[i].equity;
+      R.cands.push_back(c);
+      if (legal[i].type == MT_PLACE) starts[i].place(*lex_, legal[i]);
+    }
+    if (R.cands.size() < 2) return R;
+    const auto boards = [&]() {  // of the moves still there
+      std::vector<const Board*> bs;
+      for (const auto& c : R.cands)
+        for (size_t i = 0; i < legal.size(); ++i)
+          if (legal[i].same_as(c.move)) {
+            bs.push_back(&starts[i]);
+            break;
+          }
+      return bs;
+    };
+    SimParams rp = sp;
+    rp.halve = false;
+    rp.shrink_tau = lp.prior / 2.5;  // rank_snapshot takes it times 2.5
+    std::vector<SimCandidate> out;   // left out, the last ones first
+    const double end = t0 + time_limit, wide = lp.exact > 0 ? lp.wide * time_limit : time_limit;
+    const size_t last = (size_t)std::max(2, lp.exact);
+    int rounds = 1, n = 0;
+    for (double f = (double)R.cands.size(); f > 1.5 * (double)last; f /= 2.5) ++rounds;
+    for (int r = 1; r <= rounds; ++r) {
+      const double until = t0 + wide * r / rounds;
+      const std::vector<const Board*> bs = boards();
+      double per = 0;
+      for (int d = 0; d < 2 || now_s() + 0.5 * per < until; ++d, ++n) {
+        const double t1 = now_s();
+        if (n >= 2 && t1 >= end) break;
+        for (size_t i = 0; i < R.cands.size(); ++i) {
+          SimCandidate& c = R.cands[i];
+          const int v = playout(*bs[i], c.move, n, false);
+          c.eq.push_back((float)(v - P.spread()));
+          c.win.push_back((float)won(v));
+          ++c.n;
+        }
+        R.positions += (long)R.cands.size();
+        per = now_s() - t1;
+      }
+      Simulator::rank_snapshot(R, P, rp);
+      const size_t go = r == rounds ? last : std::max(last, (size_t)((double)R.cands.size() / 2.5 + 0.5));
+      while (R.cands.size() > go) {
+        out.push_back(R.cands.back());
+        R.cands.pop_back();
+      }
+    }
+    R.iterations = n;
+    if (lp.exact > 0) better_look(R, boards(), n, sp.equity_tiebreak, end);
+    for (size_t i = out.size(); i > 0; --i) R.cands.push_back(out[i - 1]);
+    R.seconds = now_s() - t0;
+    return R;
+  }
+
+ private:
+  const Lexicon* lex_;
+  MoveGen gen_;
+  Simulator sim_;
+  std::unique_ptr<EndgameSolver> eg_;
+  Position P_;
+  u64 seed_ = 0;
+  u8 pool_[2 * RACK_SIZE] = {};
+  int n_ = 0, kinds_ = 0;
+  Rack all_;
+  bool fresh_ = true;
+  LateWorth worth_ = LATE_WORTH;
+  Line line_, look_;
+  std::vector<Move> moves_;
+  std::unordered_map<u64, int> ends_;
+  std::unordered_map<u64, Move> plans_;
+
+  static double won(int spread) { return spread > 0 ? 1.0 : spread == 0 ? 0.5 : 0.0; }
+
+  // The better play-outs of the moves of R, by halves, on the first of the n deals that all of them were tried on: the mean
+  // over all deals by the simple ones is corrected by the difference of the two kinds on these.
+  void better_look(SimResult& R, const std::vector<const Board*>& bs, int n, double tb, double end) {
+    const int m = (int)R.cands.size();
+    std::vector<std::vector<double>> d((size_t)m);  // better less simple, deal by deal, in units of the objective
+    std::vector<double> post((size_t)m, 0.0);
+    std::vector<int> in;
+    for (int i = 0; i < m; ++i) in.push_back(i);
+    const auto judge = [&]() {  // against the first of those that are left
+      const size_t a = (size_t)in[0];
+      for (int i : in) {
+        const auto &x = d[(size_t)i], &y = d[a];
+        const double k = (double)std::min(x.size(), y.size());
+        double s = 0, s2 = 0;
+        for (size_t j = 0; j < (size_t)k; ++j) {
+          s += x[j] - y[j];
+          s2 += (x[j] - y[j]) * (x[j] - y[j]);
+        }
+        const double mean = k > 0 ? s / k : 0, var = k > 1 ? std::max(0.02 / k, s2 / k - mean * mean) / (k - 1) : 1e9;
+        const double t2 = 1e-4 * lp.tau * lp.tau;
+        post[(size_t)i] = R.cands[(size_t)i].objective(true, tb) - R.cands[a].objective(true, tb) + mean * t2 / (t2 + var);
+      }
+      std::stable_sort(in.begin(), in.end(), [&](int x, int y) { return post[(size_t)x] > post[(size_t)y]; });
+    };
+    int stages = 1, k = 0;
+    while ((2 << (stages - 1)) < m) ++stages;
+    const double begun = now_s();
+    double per = 0;  // seconds of a play-out
+    for (int r = 1; r <= stages; ++r) {
+      const double until = begun + (end - begun) * r / stages;
+      for (bool whole = true; k < n && now_s() + 0.5 * per * (double)in.size() < until; ++k) {
+        const double t1 = now_s();
+        for (int i : in) {
+          SimCandidate& c = R.cands[(size_t)i];
+          if (now_s() + per >= end) {
+            whole = false;
+            break;
+          }
+          const int v = playout(*bs[(size_t)i], c.move, k, true);
+          d[(size_t)i].push_back(won(v) - c.win[(size_t)k] + tb * (v - P_.spread() - c.eq[(size_t)k]));
+        }
+        if (!whole) break;
+        per = (now_s() - t1) / (double)in.size();
+      }
+      judge();
+      if (r < stages) in.resize(std::min(in.size(), std::max<size_t>(2, (in.size() + 1) / 2)));
+    }
+    deals = k;
+    std::vector<SimCandidate> sorted;
+    for (int i : in) sorted.push_back(R.cands[(size_t)i]);
+    for (int i = 0; i < m; ++i)
+      if (std::find(in.begin(), in.end(), i) == in.end()) sorted.push_back(R.cands[(size_t)i]);
+    R.cands.swap(sorted);
+  }
+
+  EvalCtx ctx_of(const Line& s) const {
+    EvalCtx ctx;
+    ctx.bag = s.bn;
+    ctx.opp_face = s.bn > 0 ? 0 : s.rk[1 - s.side].face();
+    ctx.allow_exchange = s.bn >= RACK_SIZE;
+    ctx.late = lp.share != 0 ? worth_.of : nullptr;
+    return ctx;
+  }
+  Move best(const Line& s) { return gen_.generate_best(s.b, s.rk[s.side], ctx_of(s)); }
+
+  void apply(Line& s, const Move& m, bool place, u64 salt) const {
+    Rack& r = s.rk[s.side];
+    const auto fill = [&]() {
+      while (r.n < RACK_SIZE && s.bn > 0) r.add(s.bag[--s.bn]);
+    };
+    if (m.type == MT_PLACE) {
+      if (place) s.b.place(*lex_, m);
+      for (int i = 0; i < m.len; ++i)
+        if (m.tiles[i]) r.sub(tile_rack_code(m.tiles[i]));
+      s.sc[s.side] += m.score;
+      fill();
+    } else if (m.type == MT_EXCHANGE) {
+      const Rack back = m.used();
+      r.sub_all(back);
+      fill();
+      Rng rng(salt);
+      for (int L = 0; L < NLET; ++L)
+        for (int j = 0; j < back.c[L]; ++j) {
+          s.bag[s.bn++] = (u8)L;
+          std::swap(s.bag[s.bn - 1], s.bag[rng.below((u32)s.bn)]);
+        }
+    }
+    s.zeros = m.type == MT_PLACE && m.score != 0 ? 0 : s.zeros + 1;
+    if (r.n == 0 && s.bn == 0) {
+      const int v = s.rk[1 - s.side].face();
+      s.sc[s.side] += v;
+      s.sc[1 - s.side] -= v;
+      s.over = true;
+    } else if (s.zeros >= 6) {
+      s.sc[0] -= s.rk[0].face();
+      s.sc[1] -= s.rk[1].face();
+      s.over = true;
+    }
+    s.side = 1 - s.side;
+  }
+
+  // Static play while there are tiles in the bag, then the end as `nodes` says.
+  int finish(Line& s, int nodes, u64 salt) {
+    while (!s.over && (nodes == 0 || s.bn > 0)) apply(s, best(s), true, salt + 1);
+    if (s.over) return s.spread();
+    const int base = s.sc[s.side] - s.sc[1 - s.side];
+    u64 h = 0;
+    for (int r = 0; r < N; ++r) h += s.b.look[0][r];
+    h = mix64(mix64(h) ^ (u64)(int64_t)(2 * base + s.side) << 8 ^ (u64)s.zeros);
+    for (int p = 0; p < 2; ++p)
+      for (int L = 0; L < NLET; ++L)
+        if (s.rk[p].c[L]) h = mix64(h ^ (u64)(s.rk[p].c[L] + 8 * L + 256 * p));
+    const auto it = ends_.find(h);
+    int v;
+    if (it != ends_.end()) {
+      v = it->second;
+    } else {
+      const double t0 = now_s();
+      if (!eg_) eg_.reset(new EndgameSolver(lex_, 18));
+      EndgameParams ep;
+      ep.time_limit = 0.5;
+      ep.max_nodes = nodes;
+      ep.tt_bits = 18;
+      if (nodes == 1) ep.max_depth = 0;
+      Rack two = s.rk[0];
+      for (int L = 0; L < NLET; ++L) two.add(L, s.rk[1].c[L]);
+      ep.pool = kinds_ <= 16 ? &all_ : &two;
+      ep.fresh = fresh_ || kinds_ > 16;
+      ep.base = base;
+      ep.safe = 40;
+      const Rack &me = s.rk[s.side], &other = s.rk[1 - s.side];
+      if (nodes < 0) {
+        v = eg_->greedy_value(s.b, me, other, s.zeros, ep);
+      } else {
+        v = eg_->solve(s.b, me, other, s.zeros, ep).value;
+        fresh_ = false;
+      }
+      ends_[h] = v;
+      ++solves;
+      t_solve += now_s() - t0;
+    }
+    return s.side == 0 ? base + v : -base - v;
+  }
+
+  // The reply of the side to move, which sees the board, its own tiles and what was played (h).
+  Move pick(const Line& s, u64 h) {
+    const Rack& mine = s.rk[s.side];
+    u64 key = mix64(h ^ 0x7265ULL);
+    for (int L = 0; L < NLET; ++L)
+      if (mine.c[L]) key = mix64(key ^ (u64)(mine.c[L] + 8 * L));
+    if (lp.looks > 0) {
+      const auto it = plans_.find(key);
+      if (it != plans_.end()) return it->second;
+    }
+    const double t0 = now_s();
+    std::vector<Move>& all = moves_;
+    all.clear();
+    gen_.generate_all(s.b, mine, ctx_of(s), all);
+    // The best by static equity, the best of every number of tiles left in the bag, then the next best.
+    const size_t some = std::min<size_t>(all.size(), 60);
+    std::partial_sort(all.begin(), all.begin() + (long)some, all.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
+    all.resize(some);
+    std::vector<Move> c;
+    bool seen[RACK_SIZE + 2] = {};
+    for (int round = 0; round < 2; ++round)
+      for (const Move& m : all) {
+        if ((int)c.size() >= lp.options || (!c.empty() && c[0].equity - m.equity > lp.drop)) break;
+        const int left = m.type == MT_PLACE ? std::max(0, s.bn - (int)m.ntiles) : RACK_SIZE + 1;
+        if (round == 0 ? seen[left] : std::any_of(c.begin(), c.end(), [&](const Move& x) { return x.same_as(m); })) continue;
+        seen[left] = true;
+        c.push_back(m);
+      }
+    size_t at = 0;
+    if (c.size() > 1) {
+      const int side = s.side, looks = lp.looks > 0 ? lp.looks : 1;
+      const Rack& other = s.rk[1 - side];
+      u8 t[2 * RACK_SIZE];
+      int n = 0;
+      for (int L = 0; L < NLET; ++L)  // in an order that says nothing
+        for (int j = other.c[L] + (int)std::count(s.bag, s.bag + s.bn, (u8)L); j > 0; --j) t[n++] = (u8)L;
+      Rng rng(key);
+      std::vector<double> sum(c.size(), 0.0);
+      for (int k = 0; k < looks; ++k) {
+        for (int i = n - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
+        for (size_t i = 0; i < c.size(); ++i) {
+          Line& x = look_;
+          x = s;
+          if (lp.looks > 0) {
+            Rack& o = x.rk[1 - side];
+            const int on = o.n;
+            o.clear();
+            for (int j = 0; j < on; ++j) o.add(t[j]);
+            std::memcpy(x.bag, t + on, (size_t)s.bn);
+          }
+          const u64 salt = mix64(key ^ (u64)k);
+          apply(x, c[i], true, salt);
+          const int v = finish(x, 0, salt) * (side == 0 ? 1 : -1);
+          sum[i] += 0.5 * std::erfc(-v / (lp.blur * std::sqrt(2.0))) + 0.0008 * v;
+        }
+      }
+      at = (size_t)(std::max_element(sum.begin(), sum.end()) - sum.begin());
+    }
+    const Move m = c.empty() ? Move() : c[at];
+    if (lp.looks > 0) plans_[key] = m;
+    ++looked;
+    t_look += now_s() - t0;
+    return m;
+  }
+};
+
 }  // namespace tf
 namespace tf {
 
@@ -6865,6 +7262,7 @@ struct EngineConfig {
   // So are the champion's of this many seconds and more, which also look four plies ahead and play out to the end of the game
   // from 13 tiles in the bag (section 18).  0: never; `halve`, `plies`, `playout` and `deep` turn it off.
   double deep_from = 0;
+  LateParams late;          // two to seven tiles in the bag (`exact`)
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
   // "static", "sim", "champion", optionally followed by ":key=value,key=value".
@@ -6948,6 +7346,17 @@ struct EngineConfig {
       else if (k == "blur") c.sim.end_blur = clampd(v, 0, 1000);
       else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
       else if (k == "lateshare") c.sim.late_share = clampd(v, -10, 10);
+      else if (k == "exact") c.late.exact = (int)clampd(v, 0, 100);
+      else if (k == "xnodes") c.late.nodes = (int)clampd(v, -1, 1e6);
+      else if (k == "xopt") c.late.options = (int)clampd(v, 0, 40);
+      else if (k == "xlook") c.late.looks = (int)clampd(v, -1, 1000);
+      else if (k == "xshare") c.late.share = clampd(v, -10, 10);
+      else if (k == "xblur") c.late.blur = clampd(v, 0.1, 1000);
+      else if (k == "xdrop") c.late.drop = clampd(v, 0, 1000);
+      else if (k == "xwide") c.late.wide = clampd(v, 0.05, 1);
+      else if (k == "xtau") c.late.tau = clampd(v, 0.01, 1000);
+      else if (k == "xprior") c.late.prior = clampd(v, 0.01, 1000);
+      else if (k == "xlegal") c.late.legal = (int)clampd(v, 2, 100000);
       else if (k == "win") c.sim.win_objective = v != 0;
       else if (k == "eg") c.endgame = v != 0;
       else if (k == "egtime") c.endgame_time = v;
@@ -7041,7 +7450,7 @@ inline std::string endgame_include(const Position& P, const EndgameResult& er, c
 class Engine {
  public:
   Engine(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm)
-      : lex_(lex), lt_(lt), wm_(wm), sim_(lex, lt, wm), eg_(lex, 20), peg_(lex, lt), inf_(lex, lt) {}
+      : lex_(lex), lt_(lt), wm_(wm), sim_(lex, lt, wm), eg_(lex, 20), peg_(lex, lt), late_(lex, lt, wm), inf_(lex, lt) {}
 
   // Told about once a second how a simulation stands, its candidates ranked best first (null: nobody is).
   std::function<void(const SimResult&)> watch;
@@ -7258,7 +7667,10 @@ class Engine {
           for (const auto& c : R.cands) it = std::max(it, c.n);
           snaps.push_back({el, it, copy.cands[0].move});
         };
-        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
+        const bool exact = cfg.late.exact > 0 && P.bag_n >= 2 && P.bag_n <= RACK_SIZE && P.opp_n == RACK_SIZE && cfg.cands.empty() && !has_keep;
+        if (exact) late_.lp = cfg.late;
+        SimResult sr = exact ? late_.choose(P, sp, sp.time_limit)
+                             : sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice
         Simulator::Look seen;
         if (look) {
@@ -7402,6 +7814,7 @@ class Engine {
   Simulator sim_;
   EndgameSolver eg_;
   PreEndgameSolver peg_;
+  LateSearch late_;
   Inference inf_;
 };
 

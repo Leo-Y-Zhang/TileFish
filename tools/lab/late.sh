@@ -6,25 +6,17 @@
 #   late.sh fit SEED GAMES PIECES SECS [deals=40 each=5]
 #   late.sh run SEED GAMES PIECES SECS STRONG [KEY=VALUE...]      job JOB judges piece JOB + FROM
 set -e
-# The engine as it is, but its endgame solver takes a budget in nodes together with a table shared by the solves of one
-# position, and stops early once the winner is beyond doubt.
-python3 - <<'PY'
-s = open("tilefish.cpp", encoding="utf-8").read()
-def sub(a, b):
-    global s
-    assert s.count(a) == 1, (s.count(a), a)
-    s = s.replace(a, b)
-sub("const bool fixed = p.max_nodes > 0;", "const bool fixed = p.max_nodes > 0 && !p.pool;")
-sub("  const Rack* pool = nullptr;\n", "  const Rack* pool = nullptr;\n  int base = 0, safe = 0;\n")
-stop = "      if (now_s() > deadline_ || stop_.load()) break;\n"
-sub(stop, "      if (p.safe && depth >= 2 && (depth >= 4 ? 2 : 1) * std::abs(p.base + best_val) >= p.safe) break;\n" + stop)
-open("/tmp/engine.cpp", "w", encoding="utf-8").write(s)
-PY
+cp tilefish.cpp /tmp/engine.cpp  # its endgame solver has the judge's budget and early stop (EndgameParams::base, safe)
 g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
 if [ "$mode" = bank ]; then
   gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > bank.tsv
+  if [ "${HALF:-}" = even ]; then awk -F'\t' 'int($2 / 100) % 2 == 0' bank.tsv > even.tsv; mv even.tsv bank.tsv; fi
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
+fi
+if [ "$mode" = pol ]; then  # "xopt=3,xlook=4;..." DEALS [SEEDS]: ways to play out, on the judged moves of the even half
+  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${3:-}" '(s == "" || index(s, $1)) && int($2 / 100) % 2 == 0' > bank.tsv
+  ./late pol "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" $2 > out/pol-$JOB.jsonl; wc -l out/pol-$JOB.jsonl; exit
 fi
 if [ "$mode" = phases ]; then ./late phases "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/phases-$JOB.jsonl; wc -l out/phases-$JOB.jsonl; exit; fi
 if [ "$mode" = fit ]; then ./late fit "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/fit-$JOB.jsonl; wc -l out/fit-$JOB.jsonl; exit; fi
