@@ -36,13 +36,13 @@ on:
       threads: { description: "threads per engine", default: "1" }
       shards: { description: "parallel jobs", default: "10" }
       pairs: { description: "deal pairs per job", default: "20" }
+      parallel: { description: "jobs at the same time, of the organisation's 20 machines (if empty: 16, for a list 18)", default: "" }
       seed: { description: "deal seed", default: "1001" }
       lexicon: { description: "word list: ENABLE, CSW24 or NWL23", default: "ENABLE" }
       history: { description: "send the game's history (for inference) to: none, a, b or both", default: "none" }
       prefix_until_bag: { description: "if set: a static Tilefish plays both seats until the bag holds this many tiles", default: "" }
       positions: { description: "recorded start positions: path in the repository (cannot combine with prefix_until_bag)", default: "" }
-      queue: { description: "instead of all the above: a list of matches, experiments/queue/NAME.json", default: "" }
-      parallel: { description: "jobs at the same time, of the organisation's 20 machines (if empty: 16, for a list 18)", default: "" }
+      queue: { description: "instead of one match: a list of them, experiments/queue/NAME.json", default: "" }
 permissions:
   contents: read
 jobs:
