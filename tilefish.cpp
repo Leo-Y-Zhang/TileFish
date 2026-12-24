@@ -2800,7 +2800,12 @@ struct EvalCtx {
   bool allow_exchange = true;  // exchanges also need bag >= 7
   bool use_leaves = true;
   bool add_pass = true;
+  // Points to add for the tiles a move leaves in the bag, by their number, if they are fewer than LATE (null: none).
+  static constexpr int LATE = 8;
+  const float* late = nullptr;
 };
+// What leaving 0 to 7 tiles in the bag is worth beside the leave value, in points.
+inline float LATE_WORTH[EvalCtx::LATE] = {0, 0, 0, 0, 0, 0, 0, 0};
 
 // Tunable static-evaluation constants.
 struct StaticParams {
@@ -2966,17 +2971,22 @@ class MoveGen {
   long lines_listed = 0, spans_listed = 0, spans_searched = 0;  // by generate_best, so far
 
   float leave_value(const Rack& leave) const { return leaves_ ? leaves_->value(leave) : 0.f; }
+  // EvalCtx::late for a move that takes so many tiles out of the bag.
+  static float late_worth(const EvalCtx& ctx, int drawn) {
+    const int left = std::max(0, ctx.bag - drawn);
+    return ctx.late && ctx.bag > 0 && left < EvalCtx::LATE ? ctx.late[left] : 0.f;
+  }
 
   // Static equity of an arbitrary move (e.g. a human's), consistent with the generator.
   float equity_of(const Move& m, const Rack& rack, const EvalCtx& ctx) const {
     Rack leave = rack;
     if (m.type != MT_PASS) leave.sub_all(m.used());
     if (m.type == MT_PASS) {
-      if (ctx.bag > 0) return (leave.n <= 6 && ctx.use_leaves ? leave_value(leave) : 0.f) - STATIC_PARAMS.pass_penalty;
+      if (ctx.bag > 0) return (leave.n <= 6 && ctx.use_leaves ? leave_value(leave) : 0.f) + late_worth(ctx, 0) - STATIC_PARAMS.pass_penalty;
       return -(STATIC_PARAMS.not_out_mult * (float)leave.face() + STATIC_PARAMS.not_out_const);
     }
-    if (m.type == MT_EXCHANGE) return ctx.use_leaves ? leave_value(leave) : 0.f;
-    if (ctx.bag > 0) return (float)m.score + (ctx.use_leaves ? leave_value(leave) : 0.f);
+    if (m.type == MT_EXCHANGE) return (ctx.use_leaves ? leave_value(leave) : 0.f) + late_worth(ctx, 0);
+    if (ctx.bag > 0) return (float)m.score + ((ctx.use_leaves ? leave_value(leave) : 0.f) + late_worth(ctx, m.ntiles));
     if (leave.n == 0) return (float)(m.score + 2 * ctx.opp_face);
     return (float)m.score - STATIC_PARAMS.not_out_mult * (float)leave.face() - STATIC_PARAMS.not_out_const;
   }
@@ -3055,7 +3065,7 @@ class MoveGen {
   }
 
   inline float equity(int score, u32 m) {
-    if (ctx_.bag > 0) return (float)score + leave_val(m);
+    if (ctx_.bag > 0) return (float)score + (leave_val(m) + late_worth(ctx_, tiles_played_));
     if (m == 0) return (float)(score + 2 * ctx_.opp_face);
     leave_val(m);
     return (float)score - STATIC_PARAMS.not_out_mult * (float)lf_[m] - STATIC_PARAMS.not_out_const;
@@ -3454,6 +3464,7 @@ class MoveGen {
     const bool leaves = ctx_.use_leaves && leaves_;
     if (ctx_.bag <= 0) id ^= mix64((u64)ctx_.opp_face + 1);
     else if (!leaves) id = ~id;
+    if (ctx_.late && ctx_.bag > 0 && ctx_.bag < EvalCtx::LATE + RACK_SIZE) id ^= mix64(0x6C617465ULL + (u64)ctx_.bag);
     int at = 0;  // where it is, or else the one asked for longest ago
     for (int i = 0; i < TABS; ++i) {
       if (tab_id_[i] == id) {
@@ -3538,7 +3549,7 @@ class MoveGen {
       for (int i = 0; i < nr; ++i) face += (m >> i & 1u) * TILE_SCORE[tile[i]];
       return -STATIC_PARAMS.not_out_mult * (float)face - STATIC_PARAMS.not_out_const;
     };
-    T.pass = !bag ? cost(full) : (value && nr <= LeaveKeys::MAX ? value[LEAVE_KEYS.first[nr] + rank[full]] : 0.f) - STATIC_PARAMS.pass_penalty;
+    T.pass = !bag ? cost(full) : (value && nr <= LeaveKeys::MAX ? value[LEAVE_KEYS.first[nr] + rank[full]] : 0.f) + (bag ? late_worth(ctx_, 0) : 0.f) - STATIC_PARAMS.pass_penalty;
     // The different choices of tiles to keep, by how many the others are; of twins, the first ones are kept.
     u8 kept[SUBSETS];
     for (int k = 0; k <= RACK_SIZE; ++k) T.n[k] = 0;
@@ -3567,6 +3578,10 @@ class MoveGen {
       } else {
         for (int f = 0; f < n; ++f) rest[f] = 0.f;
       }
+      if (bag && ctx_.late) {
+        T.exchange = std::max(T.exchange, *std::max_element(rest, rest + n) + late_worth(ctx_, 0));
+        for (int f = 0; f < n; ++f) rest[f] += late_worth(ctx_, k);
+      }
       for (int f = 0; f < n; ++f) {
         keys[f] = key[sets[f]];
         blanks[f] = (u8)(nblank - COUNT.of[sets[f] & ((1u << nblank) - 1)]);
@@ -3583,7 +3598,7 @@ class MoveGen {
       // The front: again and again the choice with the highest rest, less all that it beats in every tile's points as well.
       constexpr u64 HIGH = 0x8080808080808080ULL;
       int best = highest_of(rest, n);
-      T.exchange = std::max(T.exchange, rest[best]);
+      if (!ctx_.late) T.exchange = std::max(T.exchange, rest[best]);
       u64 left = k == 1 ? 0 : (1ull << n) - 1;
       while (left) {
         const u64 b = p[best] | HIGH;
@@ -4112,7 +4127,7 @@ class MoveGen {
       setup(b, rack, ctx);
       mode_ = GEN_BEST;
       gen_exchanges();
-      rest_ = best_eq_;
+      rest_ = ctx.late ? leave_value(kept_by(rack, best_)) : best_eq_;
       return best_;
     }
     const Line& Q = lines_[found_.line];
@@ -4130,12 +4145,16 @@ class MoveGen {
     }
     m.score = (i16)found_.score;
     m.equity = best_eq_;
-    rest_ = ctx.bag > 0 ? found_.rest : 0.f;
+    rest_ = ctx.bag <= 0 ? 0.f : !ctx.late ? found_.rest : ctx.use_leaves ? leave_value(kept_by(rack, m)) : 0.f;
     return m;
   }
 
+  static Rack kept_by(Rack rack, const Move& m) {
+    rack.sub_all(m.used());
+    return rack;
+  }
   float pass_equity() {
-    if (ctx_.bag > 0) return (nr_ <= 6 ? leave_val(full_mask_) : 0.f) - STATIC_PARAMS.pass_penalty;
+    if (ctx_.bag > 0) return (nr_ <= 6 ? leave_val(full_mask_) : 0.f) + late_worth(ctx_, 0) - STATIC_PARAMS.pass_penalty;
     leave_val(full_mask_);
     return -(STATIC_PARAMS.not_out_mult * (float)lf_[full_mask_] + STATIC_PARAMS.not_out_const);
   }
@@ -4269,7 +4288,7 @@ class MoveGen {
         kept |= ((1u << keep) - 1u) << rstart_[dl[j]];
         total += k[j];
       }
-      const float eq = leave_val(kept);
+      const float eq = leave_val(kept) + late_worth(ctx_, 0);
       if (mode_ == GEN_BEST) {
         if (eq <= best_eq_) continue;
         best_eq_ = eq;
@@ -4533,6 +4552,9 @@ struct SimParams {
   // Play-outs to the end: a final spread counts as a chance of winning, as if it were off by so many points (one
   // standard deviation), because nobody really plays the end like that (0: as won or lost).
   double end_blur = 0;
+  // With playout_bag tiles or fewer in the bag static equity adds LATE_WORTH: 1 when it chooses the candidates, 2 in the
+  // play-outs, 3 in both.
+  int late_worth = 0;
   // A second judge of the finalists (docs/NEURAL.md, `nnblend`): the evaluation net looks at the
   // positions where their play-outs stop, beside the win model.  With more than playout_bag
   // tiles in the bag only.
@@ -4690,10 +4712,12 @@ class Simulator {
   Simulator(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), lt_(lt), wm_(wm) {}
 
   // Top candidates by static equity for position P (`generated`: how many legal moves there were).
-  std::vector<Move> candidates(const Position& P, int max_n, int* generated = nullptr, const Move* keep = nullptr) const {
+  std::vector<Move> candidates(const Position& P, int max_n, int* generated = nullptr, const Move* keep = nullptr,
+                               const float* late = nullptr) const {
     MoveGen gen(lex_, lt_);
     std::vector<Move> all;
     EvalCtx ctx = ctx_for(P);
+    ctx.late = late;
     gen.generate_all(P.board, P.rack, ctx, all);
     if (generated) *generated = (int)all.size();
     sort_by_equity(all);
@@ -4738,6 +4762,7 @@ class Simulator {
     const int plies = P.bag_n <= sp.playout_bag ? std::max(sp.plies, 40) : sp.plies;
     const int egk = P.bag_n <= sp.playout_bag ? sp.eg_k : 0;
     const double blur = P.bag_n <= sp.playout_bag ? sp.end_blur : 0;
+    const float* const late = P.bag_n <= sp.playout_bag && (sp.late_worth & 2) ? LATE_WORTH : nullptr;
     RackPrior prior;
     const RackPrior* kp = nullptr;
     if (keep_active(P, sp, opp)) {
@@ -4794,7 +4819,7 @@ class Simulator {
             if (!c.active) continue;
             float e, w;
             const int done = simulate(P, starts[&c - R.cands.data()], deal, c.move, gen, plies,
-                                      seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk, nullptr, sp.eg_plies, blur);
+                                      seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, egk, nullptr, sp.eg_plies, blur, late);
             c.eq[k] = e;
             c.win[k] = w;
             positions.fetch_add(done, std::memory_order_relaxed);
@@ -5064,7 +5089,8 @@ class Simulator {
   // `start` is P.board with the candidate already placed on it.  With `leaf`, the position
   // where the play-out stopped is described there too.
   int simulate(const Position& P, const Board& start, const Deal& D, const Move& cand, MoveGen& gen, int plies, u64 salt,
-               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr, int eg_plies = 1000, double blur = 0) const {
+               float& out_eq, float& out_win, int egk = 0, Leaf* leaf = nullptr, int eg_plies = 1000, double blur = 0,
+               const float* late = nullptr) const {
     Board b = start;
     Rack rk[2];
     rk[0] = P.rack;
@@ -5135,6 +5161,7 @@ class Simulator {
       ctx.bag = bn - bp;
       ctx.opp_face = ctx.bag > 0 ? 0 : rk[1 - side].face();
       ctx.allow_exchange = ctx.bag >= RACK_SIZE;
+      ctx.late = late;
       const Move m = egk > 0 && ctx.bag == 0 && eg_plies-- > 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
       play(side, m, ply + 1 < plies || leaf, gen.rest());
@@ -6909,6 +6936,7 @@ struct EngineConfig {
       else if (k == "egk") c.sim.eg_k = (int)clampd(v, 0, 64);
       else if (k == "egplies") c.sim.eg_plies = (int)clampd(v, 0, 1000);
       else if (k == "blur") c.sim.end_blur = clampd(v, 0, 1000);
+      else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
       else if (k == "win") c.sim.win_objective = v != 0;
       else if (k == "eg") c.endgame = v != 0;
       else if (k == "egtime") c.endgame_time = v;
@@ -7146,7 +7174,8 @@ class Engine {
       // Near the end the static ranking is a weaker guide, so more candidates may be kept.
       const int ncand = P.bag_n <= cfg.sim.playout_bag && cfg.sim.late_candidates > 0 ? cfg.sim.late_candidates
                                                                                      : cfg.sim.max_candidates;
-      std::vector<Move> cands = cfg.cands.empty() ? sim_.candidates(P, ncand, &generated, has_keep ? &keep : nullptr) : cfg.cands;
+      const float* const late = P.bag_n <= cfg.sim.playout_bag && (cfg.sim.late_worth & 1) ? LATE_WORTH : nullptr;
+      std::vector<Move> cands = cfg.cands.empty() ? sim_.candidates(P, ncand, &generated, has_keep ? &keep : nullptr, late) : cfg.cands;
       const double t_gen = now_s() - t_start;
       if (cands.size() > 1) {
         OppModel opp;
@@ -11274,7 +11303,9 @@ inline int App::cmd_verifybest(int npos, bool quiet) {
           }
       }
       EvalCtx ctx;
-      ctx.bag = t == 2 ? (int)r.below(8) : 40;
+      ctx.bag = t == 2 ? (int)r.below(15) : 40;
+      static constexpr float WORTH[EvalCtx::LATE] = {-12.5f, 6.f, 3.25f, 0.f, -2.f, 1.f, 0.5f, -1.f};  // any numbers will do
+      if (t == 2 && done / 4 % 2) ctx.late = WORTH;
       ctx.opp_face = ctx.bag == 0 ? 10 : 0;
       ctx.allow_exchange = ctx.bag >= RACK_SIZE;
       std::vector<Move> all;
