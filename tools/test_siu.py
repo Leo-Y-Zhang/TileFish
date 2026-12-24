@@ -91,7 +91,7 @@ def test_other_piped_commands_still_work():
 
 
 def test_options(e):
-    assert e.ask("setoption name endgamehash value 100", "setoption name Strength value static") == ["info string EndgameHash is 80 MB"]
+    assert e.ask("setoption name endgamehash value 100", "setoption name Strength value static") == ["info string EndgameHash is 96 MB"]
     assert e.ask("setoption name FullRacks value true") == ["info string ignored option fullracks"]
     for bad in ("Threads value 0", "Threads value x", "Threads", "Strength value strong", "Nonsense value 1", ""):
         assert e.ask("setoption name " + bad)[0].startswith("info string error bad-option"), bad
@@ -266,17 +266,24 @@ def test_parameters_of_macondos_own(e):
     assert next(x for x in said if x.startswith("info endgame")).startswith("info endgame depth 2 ")
 
 
-def test_a_large_table_is_made_before_the_first_endgame(e):
-    """With the word list, so that neither the position of an endgame nor its search waits for it."""
-    e.ask("setoption name EndgameHash value 320")
-    assert e.ask("position cgp " + OPENING) == []
-    times = []
-    for _ in range(3):
-        start = time.monotonic()
-        assert e.ask("position cgp " + ENDGAME) == []
-        e.go("endgame movetime 30")
-        times.append(time.monotonic() - start)
-    assert times[0] < min(times[1:]) + 0.08, times
+def resident(e):
+    """The program's memory in MB."""
+    with open("/proc/%d/status" % e.p.pid) as f:
+        return next(int(x.split()[1]) for x in f if x.startswith("VmRSS")) / 1024
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/status"), reason="reads the program's memory as Linux shows it")
+def test_the_endgame_table_has_the_size_asked_for_before_the_first_endgame(e):
+    """It is made with the word list, so that no turn waits for it."""
+    e.ask("position cgp " + OPENING)
+    small = resident(e)
+    assert e.ask("setoption name EndgameHash value 192") == []
+    e.ask("position cgp " + OPENING)
+    large = resident(e)
+    assert 140 < large - small < 230  # from 24 MB to 192
+    e.ask("position cgp " + ENDGAME)
+    e.go("endgame movetime 30")
+    assert resident(e) < large + 60
 
 
 def test_endgame(e):

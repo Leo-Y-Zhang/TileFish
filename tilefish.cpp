@@ -159,8 +159,8 @@ inline double steady_s() {
 // sees it run a billion times as fast from then on, so that all its time limits are over at once.
 inline std::atomic<double> g_stopped{0};
 inline double now_s() {
-  const double t = steady_s(), stopped = g_stopped.load(std::memory_order_relaxed);
-  return stopped > 0 ? t + (t - stopped) * 1e9 : t;
+  const double stopped = g_stopped.load(std::memory_order_relaxed), t = steady_s();
+  return stopped > 0 && t > stopped ? t + (t - stopped) * 1e9 : t;  // never a time before the stop
 }
 
 inline u64 mix64(u64 z) {
@@ -11228,7 +11228,7 @@ class Siu {
         "option name Lexicon type string default " + lexicon_ + "\n"
         "option name DataPath type string default\n"
         "option name Threads type spin default " + std::to_string(app_.threads) + " min 1 max 256\n"
-        "option name EndgameHash type spin default 40 min 40 max 320\n"
+        "option name EndgameHash type spin default 24 min 24 max 192\n"
         "option name Strength type combo default champion var champion var sim var static+ var static\n"
         "siuok");
   }
@@ -11245,8 +11245,9 @@ class Siu {
     if (name == "threads" && number(value, 1, 256, &n)) {
       app_.threads = (int)n;
     } else if (name == "endgamehash" && number(value, 1, 999999999, &n)) {
-      hash_bits_ = n >= 320 ? 23 : n >= 160 ? 22 : n >= 80 ? 21 : 20;
-      if (n != 40 << (hash_bits_ - 20)) say("info string EndgameHash is " + std::to_string(40 << (hash_bits_ - 20)) + " MB");
+      hash_bits_ = n >= 192 ? 23 : n >= 96 ? 22 : n >= 48 ? 21 : 20;  // 24 bytes an entry (EndgameParams::tt_bits)
+      const long mb = 24L << (hash_bits_ - 20);
+      if (n != mb) say("info string EndgameHash is " + std::to_string(mb) + " MB");
     } else if (name == "lexicon" && !value.empty()) {
       lexicon_ = value;
       preload_ = true;
@@ -11267,7 +11268,7 @@ class Siu {
   }
 
   // Loads a word list if it is not the one in use: a file, or a name looked up below DataPath and beside the program.
-  // Then makes the table of the endgames: clearing 320 MB takes 0.2 s, which no turn has to spare.
+  // Then makes the table of the endgames: clearing 192 MB takes 0.1 s, which no turn has to spare.
   bool need_lexicon(const std::string& code) {
     if (code != loaded_ && !find_lexicon(code)) return false;
     app_.eng().endgame().resize_tt(hash_bits_);

@@ -36,7 +36,7 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 | `Lexicon` | a name such as `ENABLE`, `CSW24`, or a file | word list for positions without `-lex`, loaded by the next `isready` |
 | `DataPath` | folders, separated by `;` | where `NAME.kwg` or `NAME.txt` is looked for first (also in `lexica/gaddag` below them), then the program's folder |
 | `Threads` | 1 to 256; default: all cores | search threads |
-| `EndgameHash` | 40 to 320 MB; default 40 | table of the endgame search |
+| `EndgameHash` | 24 to 192 MB; default 24 | table of the endgame search |
 | `Strength` | `champion` (default), `sim`, `static+`, `static` | how `go auto` thinks |
 
 - `go auto` picks the search for the position: simulation, one tile in the bag, or endgame. `movetime` is a maximum. Without
