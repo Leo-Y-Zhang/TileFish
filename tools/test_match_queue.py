@@ -150,6 +150,17 @@ def test_what_stands_beside_a_list_stops_the_run(tmp_path):
     assert len(plan(tmp_path, [match(shards=2)], parallel="2")[0]) == 2
 
 
+def test_inputs_left_empty_are_not_in_what_github_passes(tmp_path):
+    # toJSON(inputs) leaves out an input whose value is the empty string (seen in run 51686704442).
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps([match(shards=2)]), encoding="utf-8")
+    full = {**q.defaults(), "queue": str(path)}
+    assert q.plan({k: v for k, v in full.items() if v}) == q.plan(full)
+    full = {**q.defaults(), "b_spec": ""}
+    parts, _ = q.plan({k: v for k, v in full.items() if v})
+    assert parts == q.plan(full)[0] and parts[0]["b_spec"] == parts[0]["positions"] == ""
+
+
 def test_the_largest_list_goes_through(tmp_path):
     parts, matches = plan(tmp_path, [match("one", 1001, shards=100), match("two", 1002, shards=154)])
     assert len(parts) + len(matches) == 256

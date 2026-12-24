@@ -142,6 +142,7 @@ def check(entry, usual):
 
 def plan(inputs):
     """(parts, matches) for the workflow's two matrices, from the run's inputs."""
+    inputs = {**dict.fromkeys(defaults(), ""), **inputs}  # GitHub leaves out the empty ones
     single = {k: v for k, v in inputs.items() if k not in RUN_ONLY}
     if not inputs["queue"]:
         chosen = [single]
