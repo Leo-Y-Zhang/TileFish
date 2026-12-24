@@ -14,6 +14,8 @@ BIN = sys.argv.pop(1) if len(sys.argv) > 1 else "./tilefish"
 if os.name == "nt" and not BIN.endswith(".exe"):
     BIN = os.path.abspath(BIN) + ".exe"
 GAME = "docs/example.gcg"
+TWO = ("15/3Q7U3/3U2TAURINE2/1CHANSONS2W3/2AI6JO3/DIRL1PO3IN3/E1D2EF3V4/F1I2p1TRAIK3/O1L2T4E4/ABy1PIT2BRIG2/"
+       "ME1MOZELLE5/1GRADE1O1NOH3/WE3R1V7/AT5E7/G14 ENOSTXY/ 356/378 0")
 
 
 def run(*commands):
@@ -58,6 +60,25 @@ class Output(unittest.TestCase):
         rows = rows_of(text)
         self.assertEqual(list(rows), [1, 2, 3, 4, 5, 6, 7, 8])
         self.assertEqual(rows[1].split()[-1], said[3])
+
+    def test_two_tiles_in_the_bag(self):
+        start = "cgp " + TWO
+        text = run(start, "go 1.5")
+        said = re.search(r"(\d+) of (\d+) legal plays tried, the best with up to 36 sets of tiles .* \d\.\ds \(win: .*:\n((?:  .*\n)+)best: (.*?)  .*\[pre-endgame\]", text)
+        self.assertTrue(said, text)
+        self.assertGreaterEqual(int(said[2]), int(said[1]))
+        rows = [re.fullmatch(r"  (\S.*?) +win +(\d+\.\d)%  spread +[-+]\d+\.\d +(\d+) sets", row) for row in said[3].splitlines()]
+        self.assertTrue(all(rows) and len(rows) == 5, text)
+        self.assertEqual(rows[0][1], said[4])
+        self.assertTrue(all(0 < int(r[3]) <= 36 and float(r[2]) <= 100 for r in rows), text)
+        analysis = json.loads(next(line for line in run(start, "go 1.5 json").split("\n") if line.startswith("{")))
+        self.assertEqual((analysis["method"], analysis["exact"]), ("pre-endgame", False))
+        self.assertEqual(analysis["moves"][0]["move"], analysis["best"])
+        for m in analysis["moves"]:
+            self.assertTrue(0 <= m["win"] <= 1 and m["iterations"] == -1 and "winMargin" not in m, m)
+        # A comparison with a move of the reader's is by simulation, and so is a short search.
+        self.assertRegex(run(start, "go 3 include pass"), r"\[simulation\]\nYour move pass against it, \d+ iterations each:\n")
+        self.assertIn("[simulation]", run(start, "go 0.3"))
 
     def test_and_my_move(self):
         text = run(f"gcg {GAME} 3", "go 2 include exch E")

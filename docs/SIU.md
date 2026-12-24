@@ -39,7 +39,7 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 | `EndgameHash` | 24 to 192 MB; default 24 | table of the endgame search |
 | `Strength` | `champion` (default), `sim`, `static+`, `static` | how `go auto` thinks |
 
-- `go auto` picks the search for the position: simulation, one tile in the bag, or endgame. `movetime` is a maximum. Without
+- `go auto` picks the search for the position: simulation, one to three tiles in the bag, or endgame. `movetime` is a maximum. Without
   it the clocks in the position decide (CGP's `-tmr 600000/540000 -ti 5000`, milliseconds; the protocol itself has no
   clocks), and without those the level's own time, 12 seconds.
 - `go sim` takes `depth`, `iterations`, `candidates`, `top`, `movetime`, `only`, `also`, `useinference`, `seed` and
@@ -51,8 +51,9 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 
 ## What is missing
 
-- `go peg`: `go auto` solves the pre-endgame with one tile in the bag, but not with counts of wins, draws and losses. Its
-  `info peg move` lines give `points` and `spread` only.
+- `go peg`: `go auto` solves the pre-endgame with one tile in the bag, and with two or three if there is a second for the move, but
+  not with counts of wins, draws and losses. Its `info peg move` lines give `points` and `spread` only: points of the 8, 36 or 120
+  sets of tiles that the bag may hold, with two or three tiles an estimate.
 - Endgames report their final line, not one for each depth, and only the best move; `top`, `only`, `also` and `firstwin`
   are answered with `info string ignored`. So is `stopcondition`.
 - `result` queries are answered with `unsupported-result`. There is no `ponder`: the protocol has none.
