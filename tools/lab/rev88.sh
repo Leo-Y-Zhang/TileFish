@@ -42,6 +42,16 @@ elif [ "$1" = memory ]; then
     done; done
   done
   for v in old new; do echo "=== $v, 256 threads, a whole ending: 6, 4, 3, 2, 1"; timeout 300 ./$v ENABLE.txt memory champion:time=1 256 1 5 game,blanks_opp 6,4,3,2,1 2>&1 | grep "turn 5\|STOP"; done
+elif [ "$1" = heap ]; then
+  git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+  (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
+  . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
+  git worktree add -q /tmp/oldtree af5312b
+  (cd /tmp/oldtree && sh web/build.sh > /tmp/build-old.txt 2>&1) & sh web/build.sh > out/build.txt 2>&1; wait
+  for v in new old; do
+    d=web/dist; [ $v = old ] && d=/tmp/oldtree/web/dist
+    echo "=== $v: 8 threads, 5 s a turn, as the page's champion"; timeout 900 node tools/lab/rev88_heap.js $d 7 5 8 11 2>&1 | tee out/heap-$v.txt | cut -c1-420
+  done
 elif [ "$1" = web ]; then
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
