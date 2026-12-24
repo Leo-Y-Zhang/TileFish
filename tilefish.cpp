@@ -4545,6 +4545,9 @@ struct SimParams {
   // For short searches: candidates that the prior alone puts far behind are left out, and the time is cut into as
   // many rounds as it takes to halve the others down to two; after each, the better half goes on.
   bool halve = false;
+  // With 2 to 7 tiles in the bag, if they are played out to the end: the choice is among all legal moves, at most so many
+  // (Simulator::widen; 0: among the candidates, as before that).
+  int wide = 0;
   u64 seed = 0;                   // 0 = random
   bool verbose = false;
 };
@@ -4663,6 +4666,7 @@ struct SimCandidate {
 
 struct SimResult {
   std::vector<SimCandidate> cands;  // best first
+  int began = 0;                    // `wide`: how many moves the search began with
   int iterations = 0;
   double seconds = 0;
   long positions = 0;
@@ -4820,6 +4824,191 @@ class Simulator {
     R.positions = positions.load();
     return R;
   }
+
+  // What play-outs with static moves miss of a move with 2 to 7 tiles in the bag, in units of the chance of winning in a level
+  // game (next to nothing in one that is all but decided): they think too little of leaving a few tiles in the bag, of having
+  // few tiles on the rack once it is empty, and of static equity.  Fitted to 2,300 moves that play-outs with a search on every
+  // turn and exact endgames have valued; half of the fit did best on others (experiments/README.md, section 26).
+  static double unseen_worth(const Position& P, const Move& m, float best_equity) {
+    static constexpr double LEFT[RACK_SIZE + 1] = {0, 0.34, 0.41, 0.45, 0.47, 0.47, 0.47, 0.47};
+    const int played = m.type == MT_PLACE ? m.ntiles : 0;
+    return 0.5 * (LEFT[std::max(0, std::min(RACK_SIZE, P.bag_n - played))] + 0.088 * played + 0.0029 * (m.equity - best_equity));
+  }
+
+  // `wide`, for 2 to 7 tiles in the bag: the best of all legal moves by play-outs to the end of the game, best first and at
+  // most `hand_on` of them.  Static equity wants the bag emptied and so chooses candidates badly there: half of what the
+  // engine lost with 30 of them it lost because the best move was not among them.  Here it only says which moves are left out
+  // when there are too many for the time, and counts for a few deals.  All moves are played on the same deals; after each
+  // round the better half goes on, and every round has the same share of the time.  `tell` hears about once a second how
+  // things stand.
+  SimResult widen(const Position& P, const SimParams& sp, const OppModel* opp, size_t hand_on,
+                  const std::function<void(const SimResult&)>& tell = nullptr) const {
+    static constexpr double PULL = 2, POINT = 0.012;  // static equity counts for so many deals, in which a point of it is worth so much
+    static constexpr double SOFT = 0.5, BLUR = 12;    // beside the win itself: its chance if the final spread were off by so many points
+    static constexpr int FIRST = 2;                   // the first round has time for so many deals, or fewer moves begin
+    static constexpr size_t LAST = 2;                 // so many moves go on to the end
+    const double t0 = now_s();
+    const u64 seed = sp.seed ? sp.seed : time_seed();
+    const int nthreads = std::max(1, sp.threads);
+    const bool even = !opp || opp->empty();
+    int deals = sp.max_iterations;
+    if (even && P.unseen.n == RACK_SIZE + P.bag_n && P.bag_n <= 3) deals = std::min(deals, P.bag_n == 2 ? 72 : 720);  // all there are
+    std::vector<Move> all = candidates(P, 1 << 30);
+    SimResult R;
+    if (all.empty()) return R;
+    std::vector<std::unique_ptr<MoveGen>> gens;
+    for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
+    std::atomic<long> positions{0};
+    const auto play_out = [&](const Board& start, const Move& m, const Deal& deal, int k, MoveGen& gen, float& e, float& w) {
+      positions.fetch_add(simulate(P, start, deal, m, gen, 1000, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w), std::memory_order_relaxed);
+    };
+    const auto deal_out = [&](int k, Deal& deal) {
+      if (even) make_even_deal(P, seed, k, deal);
+      else make_deal(P, seed, k, opp, nullptr, deal);
+    };
+    const auto shortlist = [&](size_t most) {
+      if (all.size() <= most) return;
+      // half of the places for the highest static equity, the others for the best of each number of tiles left in the bag
+      std::vector<Move> some(all.begin(), all.begin() + (std::ptrdiff_t)(most / 2)), rest[RACK_SIZE + 1];
+      for (size_t i = most / 2; i < all.size(); ++i) {
+        const int left = all[i].type == MT_PLACE ? std::max(0, P.bag_n - (int)all[i].ntiles) : P.bag_n;
+        rest[std::min(left, RACK_SIZE)].push_back(all[i]);
+      }
+      for (size_t k = 0; some.size() < most; ++k)
+        for (const auto& r : rest)
+          if (k < r.size() && some.size() < most) some.push_back(r[k]);
+      all = some;
+    };
+    const auto rounds_for = [](size_t n) {
+      int r = 1;
+      while (n > (LAST << r)) ++r;
+      return r;
+    };
+    shortlist((size_t)std::max(2, sp.wide));
+    // How long a play-out takes here: some moves on two deals, of which the first fills the generator's tables.
+    double cost = 0;
+    for (int k = 0; k < 2; ++k) {
+      const size_t few = std::min<size_t>(8, all.size());
+      const double t = now_s();
+      Deal deal;
+      deal_out(k, deal);
+      for (size_t j = 0; j < few; ++j) {
+        const Move& m = all[j * all.size() / few];
+        Board b = P.board;
+        if (m.type == MT_PLACE) b.place(*lex_, m);
+        float e, w;
+        play_out(b, m, deal, k, *gens[0], e, w);
+      }
+      cost = std::max(1e-6, std::min((now_s() - t) / (double)few, 0.01));
+    }
+    shortlist((size_t)std::max(30.0, (sp.time_limit - (now_s() - t0)) * nthreads / cost / rounds_for(all.size()) / FIRST));
+    const int rounds = rounds_for(all.size());
+    const float top_equity = all[0].equity;
+    std::vector<SimCandidate> cands(all.size());
+    std::vector<Board> starts(all.size(), P.board);
+    std::vector<size_t> in(all.size()), out;  // those still in, and those that are not, best first
+    std::vector<double> value(all.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+      cands[i].move = all[i];
+      cands[i].static_eq = all[i].equity;
+      if (all[i].type == MT_PLACE) starts[i].place(*lex_, all[i]);
+      in[i] = i;
+    }
+    int n = 0;  // deals that all of them have had
+    double per_deal = cost * (double)in.size() / nthreads;
+    const auto left = [&]() { return sp.time_limit - (now_s() - t0); };
+    // Plays those still in on the deals from n to `to`; when time is up, a deal that not all of them have had is lost.
+    const auto play = [&](int to) {
+      const double t = now_s();
+      const int from = n;
+      for (size_t i : in) {
+        cands[i].eq.resize((size_t)to);
+        cands[i].win.resize((size_t)to);
+      }
+      std::vector<char> whole((size_t)(to - from), 0);
+      std::atomic<int> next{from};
+      const auto worker = [&](int tid) {
+        for (int k = next.fetch_add(1); k < to; k = next.fetch_add(1)) {
+          Deal deal;
+          deal_out(k, deal);
+          for (size_t i : in) {
+            if (left() <= 0) return;
+            play_out(starts[i], all[i], deal, k, *gens[(size_t)tid], cands[i].eq[(size_t)k], cands[i].win[(size_t)k]);
+          }
+          whole[(size_t)(k - from)] = 1;
+        }
+      };
+      if (nthreads == 1) worker(0);
+      else {
+        std::vector<std::thread> th;
+        for (int i = 0; i < nthreads; ++i) th.emplace_back(worker, i);
+        for (auto& x : th) x.join();
+      }
+      while (n < to && whole[(size_t)(n - from)]) ++n;
+      if (n > from) per_deal = (now_s() - t) / (n - from);
+      for (size_t i : in) {
+        cands[i].eq.resize((size_t)n);
+        cands[i].win.resize((size_t)n);
+        cands[i].n = n;
+      }
+    };
+    const auto rank = [&]() {
+      double top = n > 0 ? 0 : 0.5;  // the chance of winning after the best of them
+      for (size_t i : in) {
+        const SimCandidate& c = cands[i];
+        double won = 0, points = 0;
+        for (size_t k = 0; k < (size_t)n; ++k) {
+          won += (1 - SOFT) * c.win[k] + SOFT * 0.5 * std::erfc(-(P.spread() + c.eq[k]) / (BLUR * std::sqrt(2.0)));
+          points += c.eq[k];
+        }
+        if (n > 0) top = std::max(top, std::min(1.0, won / n));
+        value[i] = (won + sp.equity_tiebreak * points + PULL * POINT * (c.static_eq - top_equity)) / (n + PULL);
+      }
+      for (size_t i : in) value[i] += 4 * top * (1 - top) * unseen_worth(P, all[i], top_equity);
+      std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
+    };
+    const auto stands = [&]() {
+      SimResult S;
+      S.began = (int)all.size();
+      S.iterations = n;
+      S.seconds = now_s() - t0;
+      S.positions = positions.load();
+      for (const auto* list : {&in, &out})
+        for (size_t i : *list) {
+          if (S.cands.size() >= std::max<size_t>(1, hand_on)) return S;
+          S.cands.push_back(cands[i]);
+          SimCandidate& c = S.cands.back();
+          c.post = S.cands.size() < 2 ? 0 : std::min(S.cands[S.cands.size() - 2].post, value[i] - value[in[0]]);
+          c.sim_diff = c.objective(true, sp.equity_tiebreak) - S.cands[0].objective(true, sp.equity_tiebreak);
+        }
+      return S;
+    };
+    double next_tell = 1;
+    for (int round = 1; in.size() > 1; ++round) {
+      const double until = left() * (1 - 1.0 / std::max(1, rounds - round + 1));  // what is to be left after this round
+      for (bool begun = false; n < deals && (!begun || left() > until); begun = true) {
+        const double fit = 0.5 * (left() - until) / std::max(1e-9, per_deal);
+        const int batch = std::max(1, (int)std::min(begun || n > 0 ? 1e6 : 2.0, fit)), before = n;
+        play((int)std::min((long)deals, (long)n + std::max(batch, nthreads)));
+        if (n == before) break;
+        if (tell && now_s() - t0 >= next_tell) {
+          next_tell = now_s() - t0 + 1;
+          rank();
+          tell(stands());
+        }
+      }
+      rank();
+      if (n >= deals || round >= rounds || left() <= 0) break;
+      const size_t go = std::max(LAST, (in.size() + 1) / 2);
+      if (go >= in.size()) continue;
+      out.insert(out.begin(), in.begin() + (std::ptrdiff_t)go, in.end());
+      for (size_t k = go; k < in.size(); ++k) cands[in[k]].active = false;
+      per_deal *= (double)go / (double)in.size();
+      in.resize(go);
+    }
+    return stands();
+  }
+
 
   // The iterations to run before the clock is looked at again.  Batches (and pruning checks) grow with the
   // iterations done, so that their overhead stays small.  None is planned to take more than half of the time left:
@@ -5014,17 +5203,65 @@ class Simulator {
     return w;
   }
 
- private:
-  const Lexicon* lex_;
-  const LeaveTable* lt_;
-  const WinModel* wm_;
-
+  // What nobody at the board knows: the opponent's rack, and the bag in the order in which it is drawn.
   struct Deal {
     u8 opp[RACK_SIZE];
     int opp_n = 0;
     u8 bag[TOTAL_TILES];
     int bag_n = 0;
   };
+  // Deal k of `widen`.  As many deals as there are unseen tiles are one circle of them turned round place by place, so that
+  // each tile is once in every place of the bag.  With 2 or 3 tiles in the bag every circle has them at other distances, and
+  // all the deals there are (72 or 720) come once before any comes again.
+  static void make_even_deal(const Position& P, u64 seed, int k, Deal& D) {
+    u8 t[TOTAL_TILES];
+    int n = 0;
+    for (int L = 0; L < NLET; ++L)
+      for (int j = 0; j < P.unseen.c[L]; ++j) t[n++] = (u8)L;
+    D.opp_n = D.bag_n = 0;
+    if (n == 0) return;
+    const int b = std::min(P.bag_n, RACK_SIZE);
+    const bool all = (b == 2 || b == 3) && n == RACK_SIZE + b;  // the same circle for every block
+    const int block = k / n, turn = k % n;
+    Rng rng(mix64(seed + (all ? 0 : (u64)block) * 0xD1B54A32D192ED03ULL));
+    for (int i = n - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
+    int from[RACK_SIZE];  // places of the bag's tiles
+    for (int i = 0; i < RACK_SIZE; ++i) from[i] = i;
+    if (all) {
+      int steps[(RACK_SIZE + 2) * (RACK_SIZE + 2)][2], m = 0;
+      for (int x = 1; x < n; ++x)
+        for (int y = 1; y < n; ++y)
+          if (b == 2 ? y == 1 : y != x) {
+            steps[m][0] = x;
+            steps[m++][1] = y;
+          }
+      for (int i = m - 1; i > 0; --i) {
+        const int j = (int)rng.below((u32)i + 1);
+        std::swap(steps[i][0], steps[j][0]);
+        std::swap(steps[i][1], steps[j][1]);
+      }
+      from[1] = steps[block % m][0];
+      if (b == 3) from[2] = steps[block % m][1];
+    }
+    bool in_bag[TOTAL_TILES] = {false};
+    for (int i = 0; i < b; ++i) {
+      const int at = (from[i] + turn) % n;
+      in_bag[at] = true;
+      D.bag[D.bag_n++] = t[at];
+    }
+    for (int i = 0; i < n; ++i) {
+      const int at = (i + turn) % n;
+      if (in_bag[at]) continue;
+      if (D.opp_n < P.opp_n) D.opp[D.opp_n++] = t[at];
+      else D.bag[D.bag_n++] = t[at];
+    }
+  }
+
+
+ private:
+  const Lexicon* lex_;
+  const LeaveTable* lt_;
+  const WinModel* wm_;
 
   static void make_deal(const Position& P, u64 seed, int k, const OppModel* opp, const RackPrior* rp, Deal& D) {
     Rng rng(mix64(seed + (u64)k * 0xD1B54A32D192ED03ULL));
@@ -6859,6 +7096,7 @@ struct EngineConfig {
       c.endgame_time = 12.0;
       c.peg_time = 12.0;
       c.deep_from = 3.0;
+      c.sim.wide = 5000;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -6866,11 +7104,13 @@ struct EngineConfig {
     // Option values come from users and GUIs: the experimental options are kept in sensible
     // ranges (a NaN becomes the lower bound) so no setting can make a move unbounded.
     auto clampd = [](double x, double lo, double hi) { return x >= lo ? (x <= hi ? x : hi) : lo; };
+    int wide = -1;
     for (const auto& kv : parse_kv(opts)) {
       const std::string& k = kv.first;
       const double v = to_num(kv.second);
       if (k.empty()) continue;
       if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = 0;
+      if (k == "cands" || k == "latecands" || k == "egk" || k == "keep" || k == "win") c.sim.wide = 0;  // they are about the other search
       if (k == "time") {
         c.sim.time_limit = v;
         c.endgame_time = v;
@@ -6880,6 +7120,7 @@ struct EngineConfig {
       else if (k == "playout") c.sim.playout_bag = (int)clampd(v, 0, 100);
       else if (k == "cands") c.sim.max_candidates = (int)clampd(v, 1, 1000);
       else if (k == "latecands") c.sim.late_candidates = (int)clampd(v, 0, 1000);
+      else if (k == "wide") wide = (int)clampd(v, 0, 100000);
       else if (k == "deep") c.sim.deep_k = (int)clampd(v, 0, 30);
       else if (k == "deepplies") c.sim.deep_plies = (int)clampd(v, 1, 40);
       else if (k == "deepfrac") c.sim.deep_frac = clampd(v, 0.05, 0.95);
@@ -6916,6 +7157,7 @@ struct EngineConfig {
         return false;
       }
     }
+    if (wide >= 0) c.sim.wide = wide;
     return true;
   }
 };
@@ -7210,7 +7452,10 @@ class Engine {
           for (const auto& c : R.cands) it = std::max(it, c.n);
           snaps.push_back({el, it, copy.cands[0].move});
         };
-        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
+        const OppModel* known = opp.empty() ? nullptr : &opp;
+        const bool wide = sp.wide > 0 && P.bag_n >= 2 && P.bag_n <= std::min(sp.playout_bag, RACK_SIZE) && sp.win_objective &&
+                          cfg.cands.empty() && cfg.include.empty() && !Simulator::keep_active(P, sp, known);
+        SimResult sr = wide ? sim_.widen(P, sp, known, 30, watch) : sim_.run(P, cands, sp, known, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice
         Simulator::Look seen;
         if (look) {
@@ -7258,7 +7503,7 @@ class Engine {
             << ",\"unseen\":" << P.unseen.n << ",\"spread\":" << P.spread() << ",\"gen\":" << generated
             << ",\"cands\":" << cands.size() << ",\"plies\":" << plies << ",\"iters\":" << sr.iterations
             << ",\"pos\":" << sr.positions << ",\"pruned\":" << pruned
-            << ",\"inf\":" << (opp.empty() ? -1 : (int)opp.leaves.size()) << (sp.halve ? ",\"halve\":1" : "")
+            << ",\"inf\":" << (opp.empty() ? -1 : (int)opp.leaves.size()) << (wide ? ",\"wide\":" + std::to_string(sr.began) : sp.halve ? ",\"halve\":1" : "")
             << ",\"tau\":" << jnum(sp.shrink_tau * (playout ? 2.5 : 1.0)) << ",\"z\":" << jnum(sp.prune_z)
             << (Simulator::keep_active(P, sp, opp.empty() ? nullptr : &opp) ? ",\"keep\":" + jnum(sp.keep) : std::string())
             << ",\"best\":{\"w\":" << jnum(result.cands[0].mean_win()) << ",\"e\":" << jnum(result.cands[0].mean_eq())
@@ -9249,6 +9494,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N seed=N   e.g.  champion:t
       c.threads = c.sim.threads = threads;
       c.sim.time_limit = c.endgame_time = c.peg_time = secs;
       c.halve_up_to = c.deep_from = 0;  // a hint shows the values of several moves, not only the best one
+      c.sim.wide = 0;
       c.endgame_nodes = nodes;
       const Position P = Position::from_game(game);
       Decision D = eng().choose(P, c, false);
@@ -11086,6 +11332,91 @@ inline void App::cmd_selftest(bool quick) {
           fmt("which searches are shared out by halves: %d of %d right; %d batches planned, %d too long, %d too short%s", right, tested, plans,
               long_ones, idle, err.c_str()));
   }
+  // 7h. With 2 to 7 tiles in the bag the choice is among all legal moves (wide).  The deals are as even as they say; every
+  //     legal move begins; the threads make no difference; what is chosen is no worse than the choice among the 30 moves of
+  //     highest static equity, and sometimes is none of these; a search that names its moves goes the other way; and with no
+  //     time at all, or told to stop, it still names a legal move.
+  {
+    std::vector<Position> late;  // one position for each number of tiles, from games by static play
+    for (u64 seed = 1; seed < 40 && late.size() < 6; ++seed) {
+      Rng rr(seed);
+      Game g;
+      g.reset(rr);
+      while (!g.over) {
+        const Position P = Position::from_game(g);
+        if (P.bag_n < 2) break;
+        if (P.bag_n <= 7 && std::none_of(late.begin(), late.end(), [&](const Position& Q) { return Q.bag_n == P.bag_n; })) {
+          late.push_back(P);
+          break;
+        }
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+    }
+    int uneven = 0;
+    for (const Position& P : late) {
+      const int n = P.unseen.n, b = P.bag_n, all = b == 2 ? 72 : b == 3 ? 720 : 3 * n;
+      Position Q = P;  // as many different tiles as there are places
+      Q.unseen = Rack();
+      for (int L = 0; L < n; ++L) Q.unseen.add(L);
+      std::set<std::vector<int>> seen;
+      std::vector<int> times((size_t)(b * n), 0);
+      for (int k = 0; k < all; ++k) {
+        Simulator::Deal D;
+        Simulator::make_even_deal(Q, 99, k, D);
+        std::vector<int> bag(D.bag, D.bag + D.bag_n), dealt(D.opp, D.opp + D.opp_n);
+        dealt.insert(dealt.end(), bag.begin(), bag.end());
+        std::sort(dealt.begin(), dealt.end());
+        uneven += (int)dealt.size() != n || D.bag_n != b || std::unique(dealt.begin(), dealt.end()) != dealt.end();
+        for (int i = 0; i < b && i < D.bag_n; ++i) ++times[(size_t)(i * n + bag[(size_t)i])];
+        if (k % n == n - 1)  // after every circle
+          for (int x : times) uneven += x != k / n + 1;
+        seen.insert(bag);
+      }
+      if (b <= 3) uneven += (int)seen.size() != all;
+    }
+    EngineConfig wide, narrow;
+    std::string err;
+    bool ok = EngineConfig::parse("champion:time=600,iters=16,seed=5,inf=0", wide, err) &&
+              EngineConfig::parse("champion:time=600,iters=120,seed=5,inf=0,wide=0", narrow, err) && late.size() == 6;
+    int began = 0, same = 0, outside = 0, other = 0, legal_in_time = 0;
+    double gained = 0;
+    for (size_t i = 0; ok && i < late.size(); ++i) {
+      const Position& P = late[i];
+      std::vector<Move> legal;
+      MoveGen(&lex, &leaves).generate_all(P.board, P.rack, Simulator::ctx_for(P), legal);
+      const auto is_legal = [&](const Move& m) { return std::any_of(legal.begin(), legal.end(), [&](const Move& x) { return x.same_as(m); }); };
+      wide.threads = 1;
+      const Decision D = eng().choose(P, wide);
+      began += D.info.find(fmt("\"wide\":%d,", (int)std::min<size_t>(5000, legal.size()))) != std::string::npos;
+      wide.threads = 3;
+      same += eng().choose(P, wide).move.same_as(D.move);
+      const Decision S = eng().choose(P, narrow);
+      const std::vector<Move> thirty = eng().simulator().candidates(P, 30);
+      outside += std::none_of(thirty.begin(), thirty.end(), [&](const Move& x) { return x.same_as(D.move); });
+      if (!S.move.same_as(D.move)) {
+        double win[2], spread[2];
+        const Move* two[2] = {&D.move, &S.move};
+        for (int k = 0; k < 2; ++k) eng().simulator().look_ahead(P, *two[k], gen, 1000, 600, 77, win[k], spread[k]);
+        gained += win[0] - win[1];
+      }
+      EngineConfig named = wide, listed = wide, quick = wide;
+      named.include = move_str(P.board, thirty[0]);
+      listed.cands = thirty;
+      quick.sim.time_limit = 0;
+      named.sim.max_iterations = listed.sim.max_iterations = 4;
+      other += S.info.find("\"wide\"") == std::string::npos && eng().choose(P, named).info.find("\"wide\"") == std::string::npos &&
+               eng().choose(P, listed).info.find("\"wide\"") == std::string::npos;
+      legal_in_time += is_legal(eng().choose(P, quick).move);
+      g_stopped = steady_s();
+      legal_in_time += is_legal(eng().choose(P, wide).move);
+      g_stopped = 0;
+    }
+    const int m = (int)late.size();
+    check(ok && !uneven && began == m && same == m && other == m && legal_in_time == 2 * m && outside >= 1 && gained > -0.03 * m,
+          fmt("2 to 7 tiles in the bag: all legal moves tried in %d of %d, the same on three threads in %d, %d choices from outside the first 30, "
+              "%+.3f a move by other deals; %d uneven deals, %d other searches as before, %d of %d in no time%s",
+              began, m, same, outside, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
+  }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
   {
@@ -11825,6 +12156,7 @@ class Siu {
       c.endgame = c.preendgame = c.inference = false;
       c.sim.plies = 4;
       c.sim.playout_bag = 13;
+      c.sim.wide = 0;
       c.deep_from = c.halve_up_to = 0;
     } else if (!play) {
       c.endgame = true;
