@@ -5542,6 +5542,8 @@ class EndgameSolver {
     while ((int)workers_.size() < nthreads) workers_.emplace_back(new Worker(lex_));
     for (int i = 0; i < nthreads; ++i) workers_[i]->start();
     sharing_ = false;
+    pooling_ = POOLED && nthreads > 1;
+    if (pooling_) pool_.start();
     std::vector<std::thread> helpers;
     const std::function<void()> get_help = [&]() {
       sharing_ = true;
@@ -5665,6 +5667,56 @@ class EndgameSolver {
   static constexpr size_t LONG_LIST = 1000;
   static constexpr size_t MAX_SETS = 512;  // a solve adds 256 at most: a rack leaves up to 128 different ones
   static constexpr size_t MAX_PLAYS = (size_t)1 << 19;  // in the lists of a thread, before all are forgotten: 10 MB
+  // The lists that the workers have made, for each other.  They stay from solve to solve, as each worker's own do.
+  struct Pool {
+    static constexpr size_t PLACES = (size_t)1 << 15, PLAYS = (size_t)1 << 18;  // 8 MB, if there is more than one worker
+    struct Place {
+      std::atomic<u64> key{0}, at{0};  // List::key; first << 32 | n << 16 | best, as in List, and 0 until all is there
+    };
+    std::unique_ptr<Place[]> places;
+    std::unique_ptr<Play[]> plays;
+    std::atomic<size_t> nplaces{0}, nplays{0};
+    void start() {  // with one worker
+      if (places && nplaces < PLACES / 2 && nplays < PLAYS / 2) return;
+      places.reset(new Place[PLACES]);
+      if (!plays) plays.reset(new Play[PLAYS]);
+      nplaces = 0;
+      nplays = 0;
+    }
+    // Where the list with that key is; nullptr: nowhere.
+    const Play* find(u64 key, u16& n, u16& best) const {
+      for (size_t h = (size_t)(key >> 20), i = 0; i < 8; ++i) {
+        const Place& p = places[(h + i) % PLACES];
+        const u64 k = p.key.load(std::memory_order_relaxed);
+        if (!k) return nullptr;
+        if (k != key) continue;
+        const u64 at = p.at.load(std::memory_order_acquire);
+        n = (u16)(at >> 16);
+        best = (u16)at;
+        return at ? plays.get() + ((at >> 32) - 1) : nullptr;
+      }
+      return nullptr;
+    }
+    void add(u64 key, const Play* of, u16 n, u16 best) {
+      if (nplaces.load(std::memory_order_relaxed) > PLACES * 3 / 4) return;
+      for (size_t h = (size_t)(key >> 20), i = 0; i < 8; ++i) {
+        Place& p = places[(h + i) % PLACES];
+        u64 k = 0;
+        if (!p.key.compare_exchange_strong(k, key, std::memory_order_relaxed)) {
+          if (k == key) return;
+          continue;
+        }
+        nplaces.fetch_add(1, std::memory_order_relaxed);
+        const size_t first = nplays.fetch_add(n, std::memory_order_relaxed);
+        if (first + n > PLAYS) return;  // full: the place stays empty
+        std::copy(of, of + n, plays.get() + first);
+        p.at.store((u64)(first + 1) << 32 | (u64)n << 16 | best, std::memory_order_release);
+        return;
+      }
+    }
+  } pool_;
+  bool pooling_ = false;
+  static constexpr bool POOLED = true;
 
   const Lexicon* lex_;
   std::vector<std::unique_ptr<Worker>> workers_;
@@ -5786,14 +5838,24 @@ class EndgameSolver {
     return l;
   }
   // The plays on line o (0 to 14 the rows, 15 to 29 the columns) with the tiles of C, all of which are `have`.
-  Worker::List list(Worker& w, const Board& b, const MoveGen::Choices& C, u64 have, int o) const {
+  Worker::List list(Worker& w, const Board& b, const MoveGen::Choices& C, u64 have, int o) {
     const u64 key = b.look[o / N][o % N] ^ C.salt;
     Worker::List* l = find(w, key);
     if (l->key && l->n != NO_LIST) return *l;
     if (!l->key) l = add(w, key);
+    l->first = (u32)w.plays.size();
+    if (pooling_) {
+      u16 n = 0, best = 0;
+      if (const Play* const of = pool_.find(key, n, best)) {
+        w.plays.insert(w.plays.end(), of, of + n);
+        l->n = n;
+        l->best = best;
+        l->value = n ? (i16)(of[best].score + (of[best].used == have ? GOES_OUT : 0)) : (i16)-1;
+        return *l;
+      }
+    }
     // A list takes longer than a step, with both blanks up to a thousand times as long.
     w.ticks += unit_[BLANK] && (have >> shift_[BLANK] & 15u) > 1 ? 32 : 4;
-    l->first = (u32)w.plays.size();
     w.gen.line_plays(b, C, w.choice.data(), o / N, o % N, w.plays);
     l->n = (u16)std::min<size_t>(w.plays.size() - l->first, NO_LIST - 1);
     l->value = -1;
@@ -5804,6 +5866,7 @@ class EndgameSolver {
       l->value = (i16)v;
       l->best = i;
     }
+    if (pooling_) pool_.add(key, of, l->n, l->n ? l->best : (u16)0);
     return *l;
   }
   // The points of the tiles a side has left, highest first.
@@ -5826,7 +5889,7 @@ class EndgameSolver {
     return a.blank != b.blank ? a.blank < b.blank : a.blank2 < b.blank2;
   }
   // All plays of a side.
-  void moves(Worker& w, const State& s, int side, std::vector<Play>& out) const {
+  void moves(Worker& w, const State& s, int side, std::vector<Play>& out) {
     out.clear();
     if (!s.n[side]) return;
     const u64 have = s.have[side];
@@ -5838,7 +5901,7 @@ class EndgameSolver {
   }
   // The play a greedy player makes: one that goes out, else the highest score.  Returns the score, GOES_OUT more if it
   // goes out, or -1: there is no play.
-  int greedy(Worker& w, const State& s, int side, Play& out) const {
+  int greedy(Worker& w, const State& s, int side, Play& out) {
     const u64 have = s.have[side];
     const MoveGen::Choices& C = choices(w, have);
     int most = -1, from = 0, later[2 * N], nlater = 0;  // lines without a list come last, and only if they could have the best play
