@@ -1085,7 +1085,8 @@ Type `help` inside the program. Command-line use:
 for example `./tilefish "autoplay 1000 sim static threads=8"`. Engine settings are written
 `NAME:option=value,...` where NAME is `static`, `static+`, `sim` or `champion` and the
 options are `time`, `iters`, `plies`, `cands`, `threads`, `win` (0 = rank by spread),
-`tau` (trust in the static evaluation), `playout`, `eg`, `egtime`, `peg`, `pegtime`,
+`tau` (trust in the static evaluation), `playout`, `wide` (0 = with 2 to 7 tiles in the bag, too, only the
+plays of highest static equity are looked at), `eg`, `egtime`, `peg`, `pegtime`,
 `inf`, `leaves=FILE`, `winmodel=FILE`.
 
 ## License

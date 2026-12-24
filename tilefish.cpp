@@ -4667,6 +4667,7 @@ struct SimCandidate {
 struct SimResult {
   std::vector<SimCandidate> cands;  // best first
   int began = 0;                    // `wide`: how many moves the search began with
+  bool every_deal = false;          // ... and whether the best were tried on all the deals there are
   int iterations = 0;
   double seconds = 0;
   long positions = 0;
@@ -4851,8 +4852,8 @@ class Simulator {
     const u64 seed = sp.seed ? sp.seed : time_seed();
     const int nthreads = std::max(1, sp.threads);
     const bool even = !opp || opp->empty();
-    int deals = sp.max_iterations;
-    if (even && P.unseen.n == RACK_SIZE + P.bag_n && P.bag_n <= 3) deals = std::min(deals, P.bag_n == 2 ? 72 : 720);  // all there are
+    const int there_are = !even || P.unseen.n != RACK_SIZE + P.bag_n || P.bag_n > 3 ? 1 << 30 : P.bag_n == 2 ? 72 : 720;
+    const int deals = std::min(sp.max_iterations, there_are);
     std::vector<Move> all = candidates(P, 1 << 30);
     SimResult R;
     if (all.empty()) return R;
@@ -4971,6 +4972,7 @@ class Simulator {
       SimResult S;
       S.began = (int)all.size();
       S.iterations = n;
+      S.every_deal = n >= there_are;
       S.seconds = now_s() - t0;
       S.positions = positions.load();
       for (const auto* list : {&in, &out})
@@ -7558,6 +7560,16 @@ class Engine {
           D.info = o.str();
         }
         D.rows = sim_rows(result, cfg.margins);
+        if (wide) {
+          D.report.push_back(fmt("%d of %d legal plays tried, the best of them on %s%d draws, played out to the end, %.1fs:", sr.began,
+                                 generated, sr.every_deal ? "all " : "", sr.iterations, sr.seconds));
+          for (DecisionRow& r : D.rows)  // nothing was left to the luck of the draw
+            if (cfg.margins && sr.every_deal && r.iterations == sr.iterations) {
+              r.value_err = r.win_err = 0;
+              if (&r != &D.rows[0]) r.gap_err = 0;
+            }
+          return D;
+        }
         D.report.push_back(fmt("simulated %d iterations, %d plies, %.1fs:", result.iterations,
                                deep ? sp.deep_plies : sp.plies, result.seconds));
         return D;
@@ -8673,7 +8685,7 @@ struct App {
     quit
 Player SPECs: static (no search), static+ (static + endgame solvers), sim (fast search),
 champion (full strength).  Options: time=S iters=N plies=N cands=N threads=N win=0|1
-eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N seed=N   e.g.  champion:time=30,plies=3
+eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N seed=N   e.g.  champion:time=30,plies=3
 )";
   }
 
