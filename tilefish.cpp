@@ -4583,6 +4583,15 @@ struct SimParams {
   // Deals in blocks that give every unseen tile every place on the opponent's rack and in the bag once, and with 2 or 3 tiles
   // in the bag all the deals there are, one after the other, before any comes again.
   bool even_deals = false;
+  // With playout_bag tiles or fewer in the bag: the choice is among all legal moves, at most so many (Simulator::widen; 0: off).
+  int wide = 0;
+  int wide_deals = 2;      // no more moves than can have so many deals each in the first round
+  double wide_pull = 5;    // the prior counts as much as so many deals
+  double wide_point = 0.012;  // ... in which a point of static equity is worth this much
+  double wide_soft = 0.5;  // share of the chance that a final spread, off by wide_blur points, would win, beside the win itself
+  double wide_blur = 12;
+  double wide_keep = 0.5;  // the share of the moves that goes on after a round
+  int wide_last = 2;       // so many moves go on to the end
   u64 seed = 0;                   // 0 = random
   bool verbose = false;
 };
@@ -4860,6 +4869,146 @@ class Simulator {
     }
     R.iterations = iters;
     rank(R, rp);
+    R.seconds = now_s() - t0;
+    R.positions = positions.load();
+    return R;
+  }
+
+  // The best of all legal moves by play-outs to the end of the game (`wide`), best first and at most `hand_on` of them.
+  // Static equity, which wants the bag emptied, chooses 30 candidates badly with few tiles in the bag, so here it only says which
+  // moves are left out when there are too many for the time, and counts for a few deals (`wide_pull`).  All moves are played on
+  // the same deals; after each round the better part goes on, and every round has the same share of the time.
+  SimResult widen(const Position& P, const SimParams& sp, const OppModel* opp, size_t hand_on, int* generated = nullptr) const {
+    SimResult R;
+    const double t0 = now_s();
+    const u64 seed = sp.seed ? sp.seed : time_seed();
+    const int nthreads = std::max(1, sp.threads);
+    const bool even = !opp || opp->empty();
+    int deals = sp.max_iterations;
+    if (even && P.unseen.n == RACK_SIZE + P.bag_n && (P.bag_n == 2 || P.bag_n == 3))  // all there are
+      deals = std::min(deals, P.bag_n == 2 ? 72 : 720);
+    std::vector<Move> all = candidates(P, 1 << 30, generated);
+    if (all.empty()) return R;
+    std::vector<std::unique_ptr<MoveGen>> gens;
+    for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
+    // How long a play-out takes, about.
+    const double cost = 45e-6;
+    const auto shortlist = [&](size_t most) {
+      if (all.size() <= most) return;
+      // half of the places for the highest static equity, the others for the best of each number of tiles left in the bag
+      std::vector<Move> in(all.begin(), all.begin() + (long)(most / 2)), rest[RACK_SIZE + 1];
+      for (size_t i = most / 2; i < all.size(); ++i) {
+        const int left = all[i].type == MT_PLACE ? std::max(0, P.bag_n - (int)all[i].ntiles) : P.bag_n;
+        rest[std::min(left, RACK_SIZE)].push_back(all[i]);
+      }
+      for (size_t k = 0; in.size() < most; ++k)
+        for (const auto& r : rest)
+          if (k < r.size() && in.size() < most) in.push_back(r[k]);
+      all = in;
+    };
+    shortlist((size_t)std::max(2, sp.wide));
+    int rounds = 1;
+    const auto rounds_for = [&](size_t n) {
+      int r = 1;
+      while (n * std::pow(sp.wide_keep, r) > sp.wide_last) ++r;
+      return r;
+    };
+    shortlist((size_t)std::max(30.0, sp.time_limit * nthreads / cost / rounds_for(all.size()) / std::max(1, sp.wide_deals)));
+    rounds = rounds_for(all.size());
+    R.cands.resize(all.size());
+    std::vector<Board> starts(all.size(), P.board);
+    std::vector<size_t> in(all.size());
+    std::vector<double> value(all.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+      R.cands[i].move = all[i];
+      R.cands[i].static_eq = all[i].equity;
+      if (all[i].type == MT_PLACE) starts[i].place(*lex_, all[i]);
+      in[i] = i;
+    }
+    std::atomic<long> positions{0};
+    int n = 0;
+    double per_deal = cost * (double)in.size() / nthreads;
+    const auto left = [&]() { return sp.time_limit - (now_s() - t0); };
+    // Plays the moves still in on the deals from n to `to`; a deal that not all of them could be tried on before time is up is lost.
+    const auto play = [&](int to) {
+      const double t = now_s();
+      const int from = n;
+      for (size_t i : in) {
+        R.cands[i].eq.resize((size_t)to);
+        R.cands[i].win.resize((size_t)to);
+      }
+      std::vector<char> whole((size_t)(to - from), 0);
+      std::atomic<int> next{from};
+      const auto worker = [&](int tid) {
+        for (int k = next.fetch_add(1); k < to; k = next.fetch_add(1)) {
+          Deal deal;
+          if (even) make_even_deal(P, seed, k, deal);
+          else make_deal(P, seed, k, opp, nullptr, deal);
+          for (size_t i : in) {
+            if (k > 0 && left() <= 0) return;
+            float e, w;
+            positions.fetch_add(simulate(P, starts[i], deal, all[i], *gens[(size_t)tid], 1000, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w),
+                                std::memory_order_relaxed);
+            R.cands[i].eq[(size_t)k] = e;
+            R.cands[i].win[(size_t)k] = w;
+          }
+          whole[(size_t)(k - from)] = 1;
+        }
+      };
+      if (nthreads == 1) worker(0);
+      else {
+        std::vector<std::thread> th;
+        for (int i = 0; i < nthreads; ++i) th.emplace_back(worker, i);
+        for (auto& x : th) x.join();
+      }
+      while (n < to && whole[(size_t)(n - from)]) ++n;
+      if (n > from) per_deal = (now_s() - t) / (n - from);
+      for (size_t i : in) {
+        R.cands[i].eq.resize((size_t)n);
+        R.cands[i].win.resize((size_t)n);
+        R.cands[i].n = n;
+      }
+    };
+    const auto rank = [&]() {
+      for (size_t i : in) {
+        const SimCandidate& c = R.cands[i];
+        double v = 0;
+        for (int k = 0; k < n; ++k) {
+          const double soft = sp.wide_soft > 0 ? 0.5 * std::erfc(-(P.spread() + c.eq[(size_t)k]) / (sp.wide_blur * std::sqrt(2.0))) : 0;
+          v += (1 - sp.wide_soft) * c.win[(size_t)k] + sp.wide_soft * soft + sp.equity_tiebreak * c.eq[(size_t)k];
+        }
+        value[i] = (v + sp.wide_pull * sp.wide_point * (c.static_eq - all[0].equity)) / std::max(1e-9, n + sp.wide_pull);
+      }
+      std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
+    };
+    std::vector<size_t> out;  // best first
+    for (int round = 1; in.size() > 1; ++round) {
+      const double until = left() * (1 - 1.0 / std::max(1, rounds - round + 1));  // what is to be left after this round
+      for (bool begun = false; n < deals && (!begun || left() > until); begun = true) {
+        const double fit = (left() - until) / std::max(1e-9, per_deal);
+        const int batch = std::max(1, (int)std::min(1e6, begun || n > 0 ? 0.5 * fit : std::min(2.0, 0.5 * fit)));
+        const int before = n;
+        play(std::min(deals, n + std::max(batch, nthreads)));
+        if (n == before) break;
+      }
+      rank();
+      if (n >= deals || round >= rounds || left() <= 0) break;
+      const size_t go = std::max((size_t)std::max(2, sp.wide_last), (size_t)std::ceil((double)in.size() * sp.wide_keep));
+      if (go >= in.size()) continue;
+      out.insert(out.begin(), in.begin() + (long)go, in.end());
+      for (size_t k = go; k < in.size(); ++k) R.cands[in[k]].active = false;
+      per_deal *= (double)go / (double)in.size();
+      in.resize(go);
+    }
+    out.insert(out.begin(), in.begin(), in.end());
+    std::vector<SimCandidate> sorted;
+    for (size_t k = 0; k < out.size() && k < std::max<size_t>(1, hand_on); ++k) {
+      sorted.push_back(std::move(R.cands[out[k]]));
+      sorted.back().post = value[out[k]] - value[out[0]];
+      sorted.back().sim_diff = sorted.back().objective(true, sp.equity_tiebreak) - sorted[0].objective(true, sp.equity_tiebreak);
+    }
+    R.cands = std::move(sorted);
+    R.iterations = n;
     R.seconds = now_s() - t0;
     R.positions = positions.load();
     return R;
@@ -6996,6 +7145,14 @@ struct EngineConfig {
       else if (k == "egk") c.sim.eg_k = (int)clampd(v, 0, 64);
       else if (k == "egplies") c.sim.eg_plies = (int)clampd(v, 0, 1000);
       else if (k == "blur") c.sim.end_blur = clampd(v, 0, 1000);
+      else if (k == "wide") c.sim.wide = (int)clampd(v, 0, 100000);
+      else if (k == "widedeals") c.sim.wide_deals = (int)clampd(v, 1, 1000);
+      else if (k == "widepull") c.sim.wide_pull = clampd(v, 0, 1e6);
+      else if (k == "widepoint") c.sim.wide_point = clampd(v, 0, 1);
+      else if (k == "widesoft") c.sim.wide_soft = clampd(v, 0, 1);
+      else if (k == "wideblur") c.sim.wide_blur = clampd(v, 0.1, 1000);
+      else if (k == "widekeep") c.sim.wide_keep = clampd(v, 0.05, 0.9);
+      else if (k == "widelast") c.sim.wide_last = (int)clampd(v, 2, 100);
       else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
       else if (k == "lateshare") c.sim.late_share = clampd(v, -10, 10);
       else if (k == "win") c.sim.win_objective = v != 0;
@@ -7308,7 +7465,9 @@ class Engine {
           for (const auto& c : R.cands) it = std::max(it, c.n);
           snaps.push_back({el, it, copy.cands[0].move});
         };
-        SimResult sr = sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
+        const bool wide = sp.wide > 0 && P.bag_n <= std::min(sp.playout_bag, RACK_SIZE) && cfg.cands.empty() && !has_keep;
+        SimResult sr = wide ? sim_.widen(P, sp, opp.empty() ? nullptr : &opp, 30)
+                            : sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice
         Simulator::Look seen;
         if (look) {
