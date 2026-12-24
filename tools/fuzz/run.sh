@@ -30,7 +30,6 @@ build() {
   python3 tools/fuzz/seeds.py "$B/tilefish" ENABLE.txt "$B"
 }
 
-export TF_FUZZ_LEX="$PWD/$B/small.txt"
 export ASAN_OPTIONS="detect_leaks=1:allocator_may_return_null=0"
 export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=1"
 LIMITS="-timeout=60 -report_slow_units=1000 -rss_limit_mb=3500 -malloc_limit_mb=2000"
