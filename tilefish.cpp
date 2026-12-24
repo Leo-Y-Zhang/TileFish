@@ -7013,7 +7013,8 @@ class LateSolver {
     return true;
   }
 
-  // The opponent's reply (his rack `hand`, `bag` tiles left there; `rest`: our rack and the bag, which he cannot tell apart).
+  // What a player does with tiles in the bag: `hand` is his rack, `bag` tiles are left there, and `rest` the other's rack
+  // and the bag, which he cannot tell apart.
   Move reply(const Board& b, const Rack& hand, const Rack& rest, int bag, int mine, int theirs, int zeros) {
     const double t = now_s();
     ++R_->looks;
@@ -7119,11 +7120,10 @@ class LateSolver {
           }
           side = 1 - side;
           if (at >= b) break;
-          EvalCtx ctx;
-          ctx.bag = b - at;
-          ctx.allow_exchange = false;
-          ctx.late = LATE_WORTH.of;
-          m = gen_.generate_best(nb, r[side], ctx);
+          Rack hidden = r[1 - side];  // from the one to move, with the bag
+          for (int j = at; j < b; ++j) hidden.add(S.bag[(size_t)((turn + j) % b)]);
+          const int us = P.my_score + (lead - P.spread()), them = P.opp_score;  // only the difference matters
+          m = reply(nb, r[side], hidden, b - at, side ? them : us, side ? us : them, z);
           if (m.type == MT_PLACE) nb.place(*lex_, m);
         }
         if (w < 0) {
