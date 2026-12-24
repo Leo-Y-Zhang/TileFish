@@ -10192,6 +10192,37 @@ inline void App::cmd_selftest(bool quick) {
     check(ok && wrong == 0 && none < 6 * list,
           fmt("an endgame with both blanks: long lists are searched rightly (%d wrong), and a solve without time ends at once (after %.1f times what the lists take)", wrong, none / list));
   }
+  // One tile in the bag: moves that are not among the best static plays, in positions of real games with this list.  Each is
+  // worth 6 to 19 points of winning chance more than what the solver found that looked at 16 plays, at 0.1, 0.3 and 1 s a move.
+  if (lex.nwords == 168551) {
+    const struct {
+      const char* cgp;
+      const char* best[2];
+    } known[] = {{"7W5EF/4SPrIGGED1TI/7N2MEOWS/E2IVORY1RUB1ET/N3A8E1/D3C2A7/U3U2B7/R2ZORIL1L5/E3L2AGE5/SH2EM1TAXI4/1A2SI1IN1N4/OD3T1OD1I4/"
+                  "PAYOUT1NE1A4/EL6R6/N7s6 ACFHIRT/ 367/429 0", {"15D CATFI(s)H", ""}},
+                 {"14C/14L/4MU7JO/4IN1V3W1AN/4LI1AIRFOILS/1Z2TO1N3W1O1/1O3N1N4QUA/HAG1FILET4s1/O1O1IS1DE4I1/U1U1BE2E4EM/R1THE9E/"
+                  "2YAR2Y6D/3P3A6A/2RATOoNER4K/IBEX3G6A DEIPRST/ 309/369 0", {"4D P(IN)", ""}},
+                 {"1MIRLITON6/7K7/2BLITHE7/4N2H7/V3Q10/E3u10/X3I3Z1B4/I3RESTATED3/N1J1E3P1A4/GRIGRI1A2T4/2L1STUN2I3F/MOLA3C2FA2A/"
+                  "A1SWOP1O1DYVOUR/G2AYE1N3O2O/E6E3W2S ACEINRU/ 369/365 0", {"N6 CURIAE", "L3 URANI(D)E"}}};
+    int right = 0, tested = 0;
+    double longest = 0;
+    std::string got;
+    for (const auto& k : known) {
+      Game g;
+      std::string err;
+      Rng rr(5);
+      if (!from_cgp(k.cgp, lex, g, rr, err)) continue;
+      const Position P = Position::from_game(g);
+      PreEndgameSolver solver(&lex, &leaves);
+      const PegResult R = solver.solve(P, EngineConfig().peg_candidates, 1.0, 1);
+      ++tested;
+      longest = std::max(longest, R.seconds);
+      const std::string move = R.rows.empty() ? "nothing" : move_str(P.board, R.rows[0].move);
+      if (move == k.best[0] || move == k.best[1]) ++right;
+      else got += " " + move;
+    }
+    check(tested == 3 && right == 3 && longest < 2, fmt("one tile in the bag: the best move found in %d of %d positions, at most %.2f s%s", right, tested, longest, got.c_str()));
+  }
   // 4. CGP round trip + notation
   {
     Rng rr(99);
