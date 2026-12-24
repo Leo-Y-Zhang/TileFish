@@ -17,7 +17,8 @@ PY
   grep "FAIL\|tiles in the bag: solved" "out/m$1.txt" | cut -c1-460
 }
 if [ "$1" = mutants ]; then
-  (mut 1 "c.pre = 3;" "c.pre = 0;"
+  (mut 1 "c.pre = LateSolver::MOST;" "c.pre = 0;"
+   mut 10 "(P.bag_n < 4 || " "(true || "
    mut 2 "win = 1 - w;" "win = w;"
    mut 3 "== n - b + i) --i;" "== n - b + i - 1) --i;") > out/mutants1.txt 2>&1 &
   (mut 4 "known[h].is = gen.leave_value(kept);" "known[h].is = 0;"
