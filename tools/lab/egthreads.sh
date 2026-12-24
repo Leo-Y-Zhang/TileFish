@@ -5,7 +5,7 @@
 set -e
 every=$1; froms=$2; limits=$3; ts=$4; secs=$5; shift 5
 lscpu | grep -E "Model name|Thread|Core|L1d|L2|L3"
-gzip -dc tools/lab/eg_positions.tsv.gz > /tmp/positions.tsv
+gzip -dc "tools/lab/${POSITIONS:-eg_positions}.tsv.gz" > /tmp/positions.tsv
 for v in "$@"; do
   n=${v%%=*}; s=${v#*=}; r=${s%%+*}
   if [ "$r" = here ]; then cp tilefish.cpp /tmp/$n.cpp; else git show "$r:tilefish.cpp" > /tmp/$n.cpp; fi
@@ -14,7 +14,7 @@ for v in "$@"; do
 done
 wait
 for from in $froms; do
-  gzip -dc tools/lab/eg_values.tsv.gz > "out/values-$from.tsv"
+  if [ -n "$POSITIONS" ]; then : > "out/values-$from.tsv"; else gzip -dc tools/lab/eg_values.tsv.gz > "out/values-$from.tsv"; fi
   for ms in $limits; do for t in $ts; do for v in "$@"; do
     n=${v%%=*}
     [ -n "$ONCE" ] && [ $t = 1 ] && [ "$v" != "$1" ] && continue  # one thread for the first version only

@@ -29,12 +29,13 @@ for ms in sorted({k[0] for k in P}):
         known = [i for i in x if (i, x[i][0]) in val]
         wrong = [i for i in x if x[i][1] and i in best and x[i][5] != best[i]]
         se = 1.96 * (sum((q - sum(r) / len(r)) ** 2 for q in r) / len(r) / len(r)) ** .5 if r else 0
-        print("%6d ms %-9s %d: proven %.1f%%, mean %.1f ms, sum of those proven by both %.3f of one thread's (each: %.3f, x%.3f), nodes %.3f, %.0f nodes/s; loses %.3f points, %.3f win%%; %d wrong" % (
+        print("%6d ms %-9s %d: proven %.1f%%, mean %.1f ms, sum of those proven by both %.3f of one thread's (each: %.3f, x%.3f), nodes %.3f, %.0f nodes/s; loses %.3f points, %.3f win%%; %d wrong; 95%% within %.1f ms, longest %.1f ms" % (
             ms, n, len(x), 100 * sum(q[1] for q in x.values()) / len(x), 1000 * sum(q[4] for q in x.values()) / len(x),
             sum(x[i][4] for i in both) / max(1e-9, sum(b[i][4] for i in both)), math.exp(sum(r) / max(1, len(r))), math.exp(se),
             sum(x[i][3] for i in both) / max(1, sum(b[i][3] for i in both)), sum(q[3] for q in x.values()) / sum(q[4] for q in x.values()),
             sum(best[i] - val[i, x[i][0]][1] for i in known) / max(1, len(known)),
-            sum(100 * ((best[i] > 0) + .5 * (best[i] == 0) - val[i, x[i][0]][0]) for i in known) / max(1, len(known)), len(wrong)))
+            sum(100 * ((best[i] > 0) + .5 * (best[i] == 0) - val[i, x[i][0]][0]) for i in known) / max(1, len(known)), len(wrong),
+            1000 * sorted(q[4] for q in x.values())[int(.95 * (len(x) - 1))], 1000 * max(q[4] for q in x.values())))
         if ms == top and b is not x:
             for lo, hi in ((0, .003), (.003, .03), (.03, .3), (.3, 3), (3, 1e9)):
                 k = [i for i in both if lo <= b[i][4] < hi]
