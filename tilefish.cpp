@@ -3472,7 +3472,12 @@ class MoveGen {
     const bool leaves = ctx_.use_leaves && leaves_;
     if (ctx_.bag <= 0) id ^= mix64((u64)ctx_.opp_face + 1);
     else if (!leaves) id = ~id;
-    if (ctx_.late && ctx_.bag > 0 && ctx_.bag < EvalCtx::LATE + RACK_SIZE) id ^= mix64(0x6C617465ULL + (u64)ctx_.bag);
+    if (ctx_.late && ctx_.bag > 0 && ctx_.bag < EvalCtx::LATE + RACK_SIZE) {
+      u64 of[EvalCtx::LATE / 2];
+      std::memcpy(of, ctx_.late, sizeof of);
+      for (u64 x : of) id ^= mix64(id + x);
+      id ^= mix64(0x6C617465ULL + (u64)ctx_.bag);
+    }
     int at = 0;  // where it is, or else the one asked for longest ago
     for (int i = 0; i < TABS; ++i) {
       if (tab_id_[i] == id) {
@@ -6700,7 +6705,7 @@ class PreEndgameSolver {
 struct LateParams {
   int exact = 0;        // moves that get such play-outs (0: off)
   int nodes = 0;        // the end: 0 static play, -1 the solver's greedy play, 1 its first estimate, else so many nodes of search
-                        // -2 and less: so many plays are tried, static play after each (-100 less: again at every turn)
+                        // -2: the static best, and those that keep one tile or another, static play after each (-102: at every turn)
   int options = 0;      // with tiles in the bag, so many replies are looked at (0: the static best is played)
   int looks = 4;        // ... on so many deals (-1: on the deal itself, as if everything were seen)
   double share = 0;     // of LATE_WORTH in the static choice of all play-outs
@@ -6869,6 +6874,11 @@ class LateSearch {
   std::unordered_map<u64, Move> plans_;
 
   static double won(int spread) { return spread > 0 ? 1.0 : spread == 0 ? 0.5 : 0.0; }
+  static void add_new(std::vector<Move>& v, const Move& m) {
+    for (const Move& x : v)
+      if (x.same_as(m)) return;
+    v.push_back(m);
+  }
 
   // The better play-outs of the moves of R, by halves, on the first of the n deals that all of them were tried on: the mean
   // over all deals by the simple ones is corrected by the difference of the two kinds on these.
@@ -6978,10 +6988,14 @@ class LateSearch {
     if (nodes < -1) {
       while (!s.over) {
         std::vector<Move>& all = moves_;
-        all.clear();
-        gen_.generate_all(s.b, s.rk[s.side], ctx_of(s), all);
-        const size_t some = std::min<size_t>(all.size(), (size_t)(-nodes % 100));
-        std::partial_sort(all.begin(), all.begin() + (long)some, all.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
+        all.assign(1, best(s));
+        for (int L = NLET - 1; L >= 0 && s.rk[s.side].n > 1; --L) {
+          if (!s.rk[s.side].c[L]) continue;
+          Rack r = s.rk[s.side];
+          r.sub(L);
+          add_new(all, gen_.generate_best(s.b, r, ctx_of(s)));
+        }
+        const size_t some = all.size();
         const int sign = s.side == 0 ? 1 : -1;
         int most = -100000;
         size_t at = 0;
@@ -7050,23 +7064,20 @@ class LateSearch {
       if (it != plans_.end()) return it->second;
     }
     const double t0 = now_s();
-    std::vector<Move>& all = moves_;
-    all.clear();
-    gen_.generate_all(s.b, mine, ctx_of(s), all);
-    // The best by static equity, the best of every number of tiles left in the bag, then the next best.
-    const size_t some = std::min<size_t>(all.size(), 60);
-    std::partial_sort(all.begin(), all.begin() + (long)some, all.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
-    all.resize(some);
-    std::vector<Move> c;
-    bool seen[RACK_SIZE + 2] = {};
-    for (int round = 0; round < 2; ++round)
-      for (const Move& m : all) {
-        if ((int)c.size() >= lp.options || (!c.empty() && c[0].equity - m.equity > lp.drop)) break;
-        const int left = m.type == MT_PLACE ? std::max(0, s.bn - (int)m.ntiles) : RACK_SIZE + 1;
-        if (round == 0 ? seen[left] : std::any_of(c.begin(), c.end(), [&](const Move& x) { return x.same_as(m); })) continue;
-        seen[left] = true;
-        c.push_back(m);
-      }
+    // The best by static equity, and the best of every number of tiles left in the bag.
+    std::vector<Move> c(1, best(s));
+    for (int left = s.bn - 1; left >= 0; --left) {
+      EvalCtx ctx = ctx_of(s);
+      float only[EvalCtx::LATE];
+      for (int j = 0; j < EvalCtx::LATE; ++j) only[j] = j == left ? 0.f : -1000.f;
+      ctx.late = only;
+      Move m = gen_.generate_best(s.b, mine, ctx);
+      if (m.type != MT_PLACE || std::max(0, s.bn - (int)m.ntiles) != left) continue;
+      if (lp.share != 0) m.equity += worth_.of[left];
+      if (c[0].equity - m.equity <= lp.drop) add_new(c, m);
+    }
+    std::stable_sort(c.begin() + 1, c.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
+    if ((int)c.size() > lp.options) c.resize((size_t)lp.options);
     size_t at = 0;
     if (c.size() > 1) {
       const int side = s.side, looks = lp.looks > 0 ? lp.looks : 1;
