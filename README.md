@@ -1066,10 +1066,11 @@ and `benchendgame` measure speed on fixed positions.
     playing greedily to the end, then searches the leaders one ply deeper at a time,
     all to the same depth, while time allows. Positions with a blank on the rack used
     to take up to 11 s for a 1 s budget.
-  * With two or three tiles in the bag and a second or more for the move, as many legal moves as
-    there is time for are played out by static play with a few of the 36 or 120 sets of tiles the
-    bag may hold; for the leaders the endgame solver says who wins, on more and more of the sets,
-    after a reply of the opponent where the move leaves tiles in the bag.
+  * With two or three tiles in the bag and a second or more for the move, or four and three
+    seconds, as many legal moves as there is time for are played out by static play with a few of
+    the 36, 120 or 330 sets of tiles the bag may hold; for the leaders the endgame solver says who
+    wins, on more and more of the sets, after a reply of the opponent where the move leaves tiles
+    in the bag.
   * The simulation keeps the closest challenger in play instead of stopping once one
     candidate is ahead, continuing until the time or iteration limit is reached
     (or only one candidate remains). Inference of the opponent's
@@ -1085,7 +1086,7 @@ for example `./tilefish "autoplay 1000 sim static threads=8"`. Engine settings a
 `NAME:option=value,...` where NAME is `static`, `static+`, `sim` or `champion` and the
 options are `time`, `iters`, `plies`, `cands`, `threads`, `win` (0 = rank by spread),
 `tau` (trust in the static evaluation), `playout`, `wide` (0 = with 2 to 7 tiles in the bag, too, only the
-plays of highest static equity are looked at, as `cands`, `latecands`, `egk`, `keep` and `win=0` ask as well), `pre` (0 = no solver with 2 or 3 tiles in the bag, 4 = with 4, too;
+plays of highest static equity are looked at, as `cands`, `latecands`, `egk`, `keep` and `win=0` ask as well), `pre` (0 = no solver with 2 to 4 tiles in the bag, 3 = none with 4;
 `iters`, `playout`, `wide=0`, `cands`, `latecands`, `egk`, `keep` and `win=0` turn it off, too), `eg`, `egtime`, `peg`, `pegtime`,
 `inf`, `leaves=FILE`, `winmodel=FILE`.
 
