@@ -26,18 +26,12 @@ In December 2026 it met the current versions of five other engines under a neutr
 The version of 23 December is also **stronger than Macondo 1.0.8 and MAGPIE at 0.1 seconds a move**, by almost two points of
 score in a hundred and by about half a point; at 1 second it is **level with both**, and at 0.3 seconds nothing is proven
 ([the tables](#24-december-2026-against-macondo-and-magpie-140000-games)).
-Before that, in September and October, it played older versions of both of the Woogles team's engines:
-**MAGPIE**, their open-source C engine, and **Macondo** with the settings of BestBot,
-which Woogles calls the best crossword-game engine it knows of. On one core at 1 to 20
-seconds a move, Tilefish won 57.1% of 760 CSW24 games against MAGPIE's full search, and
-68.5% of 100 NWL23 games. Against Macondo with BestBot's settings at 20 seconds a move
-it is level on wins: 49.9% of 400 games and then 52.3% of 400 more on fresh deals, neither
-different from 50% (an earlier 55.0% of 100 games did not reproduce). At a tournament-like
-budget, **four threads each and 60 seconds a move**, it is again level within the interval
-against Macondo with BestBot's settings: 48.6% of 832 games (95% interval 45.8% to 51.4%),
-+3.2 points a game. With four threads each at 5 seconds a move it won 51.5% of 200 games
-against MAGPIE, averaging +16.7 points a game. What that does and does not prove is set out in
-[How strong is it?](#how-strong-is-it).
+Longer times were last played in October, against older versions of both: against Macondo with the settings of
+BestBot, which Woogles calls the best crossword-game engine it knows of, it was level on wins at 20 seconds a move
+(49.9% of 400 games, then 52.3% of 400 more on fresh deals) and, with **four threads each and 60 seconds a move**,
+level within the interval (48.6% of 832 games, 45.8% to 51.4%). The first matches of all, against MAGPIE,
+came out higher, but their engine versions and game logs were not recorded, so no claim rests on them. What each match
+does and does not prove is set out in [How strong is it?](#how-strong-is-it).
 
 **Fresh matches against pinned current versions** (October 2026, CSW24, one thread each,
 200 deal pairs per match, versions recorded in every log): against MAGPIE `375ad95`,
@@ -642,7 +636,8 @@ What this shows, and what it does not:
   The referee sends positions, not game histories, so Tilefish never infers the
   opponent's rack from their last play in these matches (MAGPIE's move picker has no
   such inference).
-* **On one core Tilefish is ahead, up to 20 s a move.** Each match on its own is
+* **On one core Tilefish of that time was ahead of MAGPIE of that time, up to 20 s a move** (unlogged matches, see above).
+  Each match on its own is
   borderline, with intervals of ±8–11%. Pooled over the six CSW24 matches at 1–5 s
   (560 games), Tilefish won 57.5% ± 3.7 and averaged +19.9 ± 7.2 points a game. At
   10 and 20 s a move it won 56.0% ± 5.6 of 200 games (+15.2 ± 11.5 points), and over
@@ -879,7 +874,7 @@ Here is where Tilefish stands on each requirement:
 | Standard formats | GCG game records (read, write, review), CGP positions, KLV/KLV2 leave files. |
 | Machine interface for broadcasts and GUIs | `--quiet` mode with one-line JSON analyses (win %, spread, every candidate). |
 | Post-game analysis | `review`: every move vs the engine, with win % lost and a win-probability timeline. |
-| Proven playing strength | **Partly.** Against MAGPIE: 57.1% ± 3.1 on one core at 1–20 s a move (760 CSW24 games), 68.5% ± 8.9 on NWL23 (100 games), 51.5% ± 6.4 with four threads each at 5 s a move (200 games). Against Macondo with BestBot's settings at 20 s a move: level on wins, 49.9% of 400 games and 52.3% of 400 more (October 2026; an earlier 55.0% of 100 games did not reproduce). With four threads each at 60 s a move: level within the interval, 48.6% (45.8% to 51.4%) of 832 games. |
+| Proven playing strength | **Partly.** December 2026, one thread, CSW24, every game logged: stronger than Macondo 1.0.8 (51.89%, 51.29 to 52.50) and than MAGPIE (50.61% and 50.45%, both intervals above 50%) at 0.1 s a move, level with both at 1 s, nothing proven at 0.3 s; stronger than Quackle, Wolges and Crab at all three times. October 2026: level with Macondo at BestBot's settings at 20 s (800 games) and, with four threads each, at 60 s a move (832 games). Older matches against MAGPIE were won by more, but were not logged. |
 
 Known limitation: concurrent endgame search threads share transposition tables through
 non-atomic reads and writes, with checksums to detect inconsistent entries; these
