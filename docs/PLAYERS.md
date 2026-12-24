@@ -164,6 +164,10 @@ best: 13G Qu(E)RIST  (50)   [pre-endgame]
 QUERIST for 50 wins with four of the eight tiles, and nothing else shown wins at all. `peg 30` lists more plays; those from
 the seventh on are looked at less deeply.
 
+**Two or three tiles in the bag.** With a second or more `go` takes the 36 or 120 sets of tiles that the bag may hold one after the
+other, and searches the endgames that follow the leading plays. The last column says with how many of the sets it did so: a play
+that soon looked worse got fewer, and its numbers are rougher. All of them are estimates, given without a margin of error.
+
 **The end of the game.** With the bag empty, `endgame 30` solves it. `exact` means that the best play is proven;
 otherwise it is the best found in the time. A value counts the points gained from here on, yours minus the
 opponent's, and for the other plays it is an upper limit:

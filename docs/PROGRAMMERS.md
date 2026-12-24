@@ -51,7 +51,7 @@ number of scoreless turns so far. Macondo and MAGPIE read the same format. **Mov
 | `static` | points plus the value of the tiles kept, before any search |
 | `value` | what the mover's lead is expected to gain, in points, after search; `null` if the play was not searched |
 | `win` | the mover's chance to win, 0 to 1, or `null` |
-| `iterations` | in a simulation, how many times the play was tried (0: not searched); otherwise -1 |
+| `iterations` | in a simulation, how many times the play was tried (0: not searched); otherwise -1. With 2 or 3 tiles in the bag `pre-endgame` gives estimates, without margins |
 | `pruned` | dropped before the end, as it looked weaker |
 | `valueMargin`, `winMargin` | simulations: the 95% margins of error of `value` and `win` |
 | `gapMargin` | simulations: the margin of the difference in `win` from the first play. It is smaller than `winMargin` suggests, as the plays are tried on the same draws |
