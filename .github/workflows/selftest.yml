@@ -79,6 +79,15 @@ jobs:
         run: |
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest
           /tmp/venv/bin/python -m pytest -q tools/test_positions.py tools/test_exactpeg.py tools/test_latebias.py tools/test_screen.py
+      - name: Tilefish as an engine of other programs (SIU, docs/SIU.md)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            python -m pip install --quiet pytest && TILEFISH=./tilefish.exe python -m pytest -q tools/test_siu.py
+          else
+            TILEFISH=./tilefish /tmp/venv/bin/python -m pytest -q tools/test_siu.py
+          fi
       - name: Hostile input (tools/test_robust.py; the sanitizers job runs it too)
         if: runner.os == 'Linux'
         run: TILEFISH=./tilefish /tmp/venv/bin/python -m pytest -q tools/test_robust.py
