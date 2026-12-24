@@ -4887,6 +4887,7 @@ class Simulator {
     int score[2] = {0, 0};    // the player to move's, then the other's
     int bag = 0, opp_n = 0, zeros = 0;
     float win = 0;            // the win model's estimate for the player to move
+    float leave[2] = {0.f, 0.f};  // the leaves it counts: the player to move's, then the other's
     bool over = false;        // the game had ended: nothing left to judge
   };
   // Expected score (0..1) for the player to move; called from several threads at once.
@@ -5201,6 +5202,8 @@ class Simulator {
       leaf->opp_n = rk[1 - side].n;
       leaf->zeros = zeros;
       leaf->win = w;
+      leaf->leave[0] = last_leave[side];
+      leaf->leave[1] = last_leave[1 - side];
     }
     return played;
   }

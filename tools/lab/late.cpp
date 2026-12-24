@@ -25,7 +25,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"cands", 30}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -250,7 +250,7 @@ struct Table {  // one position
   }
 
   struct Mean {
-    double win = 0, points = 0;
+    double win = 0, points = 0, soft = 0;  // soft: the win, as if the final spread were off by 15 points
     double all() const { return win + 0.0008 * points; }  // what the engine goes by
   };
   Mean mean(int judge, int c, int from, int n) {
@@ -259,6 +259,7 @@ struct Table {  // one position
       const int s = spread(judge, c, k);
       V.win += won(s) / n;
       V.points += (double)s / n;
+      V.soft += 0.5 * std::erfc(-s / (15 * std::sqrt(2.0))) / n;
     }
     return V;
   }
@@ -547,7 +548,7 @@ struct Pick {
   std::vector<Move> moves;  // 1 s, 0.3 s, long, then the variants
 };
 
-std::vector<Pick> picks_of(Tools& T, u64 seed, int k) {
+std::vector<Pick> picks_of(Tools& T, u64 seed, int k, bool every = false) {  // every: all the turns with 8 to 20 tiles in the bag
   Rng rng(mix64(seed) ^ mix64(0x70686173ULL + (u64)k * 0x9E3779B97F4A7C15ULL));
   Game g;
   g.reset(rng);
@@ -577,6 +578,7 @@ std::vector<Pick> picks_of(Tools& T, u64 seed, int k) {
     }
     g.apply(T.app.lex, m, rng);
   }
+  if (every) return all[2];
   std::vector<Pick> out;
   for (int f = 0; f < 6; ++f)
     if (f != 3 && !all[f].empty() && (opt["only"] < 0 || f == (int)opt["only"])) {
@@ -698,6 +700,163 @@ void phases(const App& app, u64 seed, int first, int games, int step, int thread
   }
 }
 
+// --- 8 to 20 tiles in the bag --------------------------------------------------------------------------------------------------
+// `mid`: a random such turn of each game as a line of the bench's file, its moves without values: what the engine plays at 1 s
+// and at 0.3 s, and the best by static play to the end.
+void mid(const App& app, u64 seed, int first, int games, int step, int threads, double secs) {
+  std::vector<std::unique_ptr<Engine>> engine;
+  std::vector<std::unique_ptr<Tools>> tools;
+  for (int t = 0; t < threads; ++t) {
+    engine.emplace_back(new Engine(&app.lex, &app.leaves, &app.wm));
+    tools.emplace_back(new Tools(app));
+  }
+  opt["only"] = 2;
+  std::vector<EngineConfig> ask(2);
+  std::string err;
+  EngineConfig::parse("champion:time=1", ask[0], err);
+  EngineConfig::parse("champion:time=0.3", ask[1], err);
+  const double t0 = now_s();
+  for (int from = first; from < games && now_s() - t0 < secs; from += 32 * step) {
+    std::vector<std::vector<Pick>> all(32);
+    parallel(32, threads, [&](size_t i, int t) {
+      if (from + (int)i * step < games) all[i] = picks_of(*tools[(size_t)t], seed, from + (int)i * step);
+    });
+    parallel(32, std::max(1, threads / 2), [&](size_t i, int t) {
+      for (Pick& x : all[i])
+        for (const auto& a : ask) x.moves.push_back(engine[(size_t)t]->choose(x.P, a).move);
+    });
+    std::vector<std::string> out(32);
+    parallel(32, threads, [&](size_t i, int t) {
+      for (const Pick& x : all[i]) {
+        const auto value = [](const SimCandidate& c) { return c.mean_win() + 0.0008 * c.mean_eq(); };
+        std::vector<Move> list = tools[(size_t)t]->sim.candidates(x.P, 100);
+        const int steps[3][2] = {{64, 24}, {300, 6}, {1500, 1}};
+        for (int q = 0; q < 3 && list.size() > 1; ++q) {
+          SimParams sp = champion(steps[q][0], mix64(seed ^ (u64)(10 * x.game + q)));
+          sp.halve = false;
+          sp.min_iterations = 1 << 30;
+          sp.plies = 1000;
+          std::vector<SimCandidate> r = tools[(size_t)t]->sim.run(x.P, list, sp).cands;
+          std::stable_sort(r.begin(), r.end(), [&](const SimCandidate& a, const SimCandidate& b) { return value(a) > value(b); });
+          list.clear();
+          for (int k = 0; k < steps[q][1] && k < (int)r.size(); ++k) list.push_back(r[(size_t)k].move);
+        }
+        std::vector<Move> v;
+        int at[3];
+        const Move three[3] = {list[0], x.moves[0], x.moves[1]};
+        for (int q = 0; q < 3; ++q) {
+          at[q] = -1;
+          for (size_t k = 0; k < v.size(); ++k)
+            if (v[k].same_as(three[q])) at[q] = (int)k;
+          if (at[q] < 0) {
+            at[q] = (int)v.size();
+            v.push_back(three[q]);
+          }
+        }
+        std::string text;
+        for (const Move& m : v) text += (text.empty() ? "" : "|") + move_str(x.P.board, m) + ":-:-:-";
+        out[i] = fmt("%d\t%d\t%d\t%d\t%.2f\t%s\t%d\t%d\t%d\t%d\t%s", (int)seed, x.game, x.P.bag_n, x.P.spread(), x.turns, x.cgp.c_str(), at[0], at[1],
+                     at[2], (int)opt["jdeals"], text.c_str());
+      }
+    });
+    for (const std::string& x : out)
+      if (!x.empty()) std::printf("%s\n", x.c_str());
+    std::fflush(stdout);
+  }
+}
+
+// `leaves`: for the turns with 8 to 20 tiles in the bag, the engine's candidates on the same deals: where a play-out stands
+// after 2, 3 and 4 more turns, and how it ends (tools/lab/leaffit.py reads the notes).
+#pragma pack(push, 1)
+struct LeafNote {
+  u8 over, bag, n[2], face[2], tiles[2];  // the player to move, then the other; tiles: blanks, 4 * S, 32 * Q
+  int16_t spread, leave[2];
+};
+struct PlayNote {
+  int32_t pos;
+  u8 cand, deal;
+  int16_t end;
+  LeafNote at[3];
+};
+#pragma pack(pop)
+void leaves(const App& app, u64 seed, int first, int games, int step, int threads, double secs) {
+  std::vector<std::unique_ptr<Tools>> tools;
+  for (int t = 0; t < threads; ++t) tools.emplace_back(new Tools(app));
+  FILE* f = std::fopen("leaves.bin", "wb");
+  FILE* g = std::fopen("leaves.txt", "w");
+  std::mutex mu;
+  int pos = 0;
+  const double t0 = now_s();
+  const int K = (int)opt["deals"], C = (int)opt["cands"];
+  double spent[4] = {0, 0, 0, 0};
+  parallel((size_t)((games - first + step - 1) / step), threads, [&](size_t i, int t) {
+    if (now_s() - t0 > secs) return;
+    Tools& T = *tools[(size_t)t];
+    for (const Pick& x : picks_of(T, seed, first + (int)i * step, true)) {
+      const std::vector<Move> c = T.sim.candidates(x.P, C);
+      if (c.size() < 2) continue;
+      std::vector<PlayNote> notes;
+      std::vector<std::string> text;
+      double sp[4] = {0, 0, 0, 0};
+      const u64 s = mix64(seed ^ (u64)(100 * x.game + x.P.bag_n));
+      for (size_t q = 0; q < c.size(); ++q) {
+        Board b = x.P.board;
+        if (c[q].type == MT_PLACE) b.place(app.lex, c[q]);
+        Rack kept = x.P.rack;
+        kept.sub_all(c[q].used());
+        text.push_back(fmt("%d %d %d %d %d %d %.2f %.2f %d", x.game, (int)q, x.P.bag_n, x.P.spread(), (int)c[q].type,
+                           c[q].type == MT_PLACE ? (int)c[q].ntiles : 0, c[q].equity, app.leaves.value(kept), (int)c[q].score));
+        for (int k = 0; k < K; ++k) {
+          Simulator::Deal D;
+          Simulator::make_deal(x.P, s, k, nullptr, nullptr, D);
+          PlayNote N;
+          std::memset(&N, 0, sizeof N);
+          N.cand = (u8)q;
+          N.deal = (u8)k;
+          float e, w;
+          for (int h = 0; h < 4; ++h) {
+            Simulator::Leaf l;
+            const double t1 = now_s();
+            T.sim.simulate(x.P, b, D, c[q], T.gen, h == 3 ? 1000 : 2 + h, s ^ (u64)k, e, w, 0, h == 3 ? nullptr : &l);
+            sp[h] += now_s() - t1;
+            if (h == 3) {
+              N.end = (int16_t)(e + x.P.spread());
+              continue;
+            }
+            LeafNote& L = N.at[h];
+            L.over = l.over;
+            if (l.over) continue;
+            L.bag = (u8)l.bag;
+            L.n[0] = (u8)l.rack.n;
+            L.n[1] = (u8)l.opp_n;
+            const auto kinds = [](const Rack& r) {
+              return (u8)(std::min<int>(3, r.c[BLANK]) + 4 * std::min<int>(7, r.c['S' - 'A' + 1]) + 32 * std::min<int>(1, r.c['Q' - 'A' + 1]));
+            };
+            L.face[0] = (u8)l.rack.face();
+            L.tiles[0] = kinds(l.rack);
+            L.face[1] = (u8)(l.bag == 0 ? l.unseen.face() : 0);
+            L.tiles[1] = l.bag == 0 ? kinds(l.unseen) : 0;
+            L.spread = (int16_t)(l.score[0] - l.score[1]);
+            for (int j = 0; j < 2; ++j) L.leave[j] = (int16_t)std::lround(100 * l.leave[j]);
+          }
+          notes.push_back(N);
+        }
+      }
+      std::lock_guard<std::mutex> lock(mu);
+      for (PlayNote& N : notes) N.pos = pos;
+      std::fwrite(notes.data(), sizeof(PlayNote), notes.size(), f);
+      for (const std::string& l : text) std::fprintf(g, "%d %s\n", pos, l.c_str());
+      for (int h = 0; h < 4; ++h) spent[h] += sp[h] / (double)notes.size();
+      ++pos;
+    }
+  });
+  std::fclose(f);
+  std::fclose(g);
+  app.wm.save("wm.txt");
+  std::fprintf(stderr, "%d positions in %.0f s; microseconds a play-out: 2 plies %.1f, 3 %.1f, 4 %.1f, to the end %.1f\n", pos, now_s() - t0,
+               1e6 * spent[0] / pos, 1e6 * spent[1] / pos, 1e6 * spent[2] / pos, 1e6 * spent[3] / pos);
+}
+
 // --- The bench: players on turns that were judged before (tools/lab/bank.tsv.gz, from the studies 740010 to 740050) -----------
 // Each player is asked for its move; a move the judge has valued before costs nothing, a new one is valued by judge 1 on the
 // same deals.  One turn in 25 a known value is worked out again (`check`), which must agree.
@@ -710,7 +869,7 @@ struct Banked {
     Move m;
     std::string text;
     bool known = false;
-    double win = 0, points = 0;
+    double win = 0, points = 0, soft = 0;
   };
   std::vector<Value> v;
   std::vector<Move> picks;
@@ -750,13 +909,14 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     bool fine = B.P.bag_n == B.bag;
     for (std::string x; std::getline(ms, x, '|');) {
       Banked::Value v;
-      const size_t c1 = x.find(':'), c2 = x.find(':', c1 + 1);
+      const size_t c1 = x.find(':'), c2 = x.find(':', c1 + 1), c3 = x.find(':', c2 + 1);
       v.text = x.substr(0, c1);
       fine &= parse_move(B.P.board, v.text, v.m, err);
       if (v.m.type == MT_PLACE) v.m.score = score_move(B.P.board, v.m);
       v.known = x[c1 + 1] != '-';
       v.win = std::atof(x.c_str() + c1 + 1);
       v.points = std::atof(x.c_str() + c2 + 1);
+      if (c3 != std::string::npos) v.soft = std::atof(x.c_str() + c3 + 1);
       B.v.push_back(v);
     }
     if (!fine) {
@@ -815,9 +975,10 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
           const Table::Mean x = value(v.m);
           v.win = x.win;
           v.points = x.points;
+          v.soft = x.soft;
           v.known = true;
         }
-    const auto show = [&](int k) { return fmt("[\"%s\",%.5f,%.2f]", B.v[(size_t)k].text.c_str(), B.v[(size_t)k].win, B.v[(size_t)k].points); };
+    const auto show = [&](int k) { return fmt("[\"%s\",%.5f,%.2f,%.5f]", B.v[(size_t)k].text.c_str(), B.v[(size_t)k].win, B.v[(size_t)k].points, B.v[(size_t)k].soft); };
     std::string list;
     for (size_t a = 0; a < at.size(); ++a) list += fmt("%s[%s,%.0f]", a ? "," : "", show(at[a]).c_str(), B.ms[a]);
     std::string out = fmt("{\"s\":%d,\"i\":%d,\"bag\":%d,\"w\":%.4f", (int)B.seed, B.id, B.bag, B.weight);
@@ -825,6 +986,11 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     if (B.v.size() > 1 && mix64((u64)B.id) % 25 == 0) {
       const Table::Mean x = value(B.v[(size_t)B.best].m);
       out += fmt(",\"check\":[%.5f,%.2f]", x.win, x.points);
+    }
+    if (B.bag > 7) {
+      out += ",\"all\":[";
+      for (size_t k = 0; k < B.v.size(); ++k) out += (k ? "," : "") + show((int)k);
+      out += "]";
     }
     out += "}\n";
     std::lock_guard<std::mutex> lock(mu);
@@ -862,6 +1028,10 @@ int main(int argc, char** argv) {
       names.push_back(w);
       ask.push_back(cfg);
     }
+    for (int a = 8; a < argc; ++a) {
+      const std::string s = argv[a];
+      opt[s.substr(0, s.find('='))] = std::atof(s.c_str() + s.find('=') + 1);
+    }
     return bank(app, argv[3], std::atoi(argv[4]), std::atoi(argv[5]), std::atoi(argv[6]), names, ask);
   }
   const u64 seed = std::strtoull(argv[3], nullptr, 10);
@@ -874,6 +1044,14 @@ int main(int argc, char** argv) {
   for (int a = 10; a < argc; ++a) {
     const std::string s = argv[a];
     opt[s.substr(0, s.find('='))] = std::atof(s.c_str() + s.find('=') + 1);
+  }
+  if (mode == "mid") {
+    mid(app, seed, piece, games, pieces, threads, secs);
+    return 0;
+  }
+  if (mode == "leaves") {
+    leaves(app, seed, piece, games, pieces, threads, secs);
+    return 0;
   }
   if (mode == "fit") {
     fit(app, seed, piece, games, pieces, threads, secs);
