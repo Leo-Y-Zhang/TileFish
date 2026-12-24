@@ -6769,7 +6769,7 @@ struct LateParams {
   double share = 0.35;   // of the time for the static play-outs
   int first = 800;       // moves played out, at most
   double cut = 0.5;      // share of them that goes on after each round
-  int leaders = 48;      // moves that may be solved
+  int leaders = 24;      // moves that may be solved
   int look_k = 10;       // replies the opponent chooses from ...
   int look_n = 8;        // ... by so many play-outs of the last ones
   double look_gap = 30;  // ... if they are within so many points of the best by static equity
