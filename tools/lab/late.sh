@@ -2,6 +2,7 @@
 # Lab: the study of the turns with 2 to 7 tiles in the bag (tools/lab/late.cpp).
 #   late.sh check | probe SEED GAMES
 #   late.sh phases SEED GAMES PIECES SECS [jfrac=3 jdeals=200 roll=10000 only=-1]
+#   late.sh bank "SPEC;SPEC..." [SEEDS]      players on the turns judged before, of these studies only (tools/lab/bank.py adds up)
 #   late.sh fit SEED GAMES PIECES SECS [deals=40 each=5]
 #   late.sh run SEED GAMES PIECES SECS STRONG [KEY=VALUE...]      job JOB judges piece JOB + FROM
 set -e
@@ -21,6 +22,10 @@ open("/tmp/engine.cpp", "w", encoding="utf-8").write(s)
 PY
 g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
+if [ "$mode" = bank ]; then
+  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > bank.tsv
+  ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
+fi
 if [ "$mode" = phases ]; then ./late phases "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/phases-$JOB.jsonl; wc -l out/phases-$JOB.jsonl; exit; fi
 if [ "$mode" = fit ]; then ./late fit "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/fit-$JOB.jsonl; wc -l out/fit-$JOB.jsonl; exit; fi
 if [ "$mode" != run ]; then ./late $mode "$LEXFILE" "$@" | tee out/$mode.txt; exit; fi

@@ -17,6 +17,7 @@
 #include ENGINE
 #undef main
 #include <cstdio>
+#include <mutex>
 #include <unordered_map>
 
 using namespace tf;
@@ -697,6 +698,146 @@ void phases(const App& app, u64 seed, int first, int games, int step, int thread
   }
 }
 
+// --- The bench: players on turns that were judged before (tools/lab/bank.tsv.gz, from the studies 740010 to 740050) -----------
+// Each player is asked for its move; a move the judge has valued before costs nothing, a new one is valued by judge 1 on the
+// same deals.  One turn in 25 a known value is worked out again (`check`), which must agree.
+struct Banked {
+  u64 seed = 0;
+  int id = 0, bag = 0, best = 0, base = 0, base3 = 0, n = 0;
+  double weight = 1;
+  Position P;
+  struct Value {
+    Move m;
+    std::string text;
+    bool known = false;
+    double win = 0, points = 0;
+  };
+  std::vector<Value> v;
+  std::vector<Move> picks;
+  std::vector<double> ms;
+};
+
+int bank(const App& app, const char* file, int piece, int pieces, int threads, const std::vector<std::string>& names,
+         const std::vector<EngineConfig>& ask) {
+  std::vector<Banked> all;
+  std::ifstream in(file);
+  Rng rng(1);
+  int line = 0, bad = 0;
+  for (std::string l; std::getline(in, l); ++line) {
+    if (line % pieces != piece) continue;
+    std::vector<std::string> f;
+    std::istringstream is(l);
+    for (std::string x; std::getline(is, x, '\t');) f.push_back(x);
+    Banked B;
+    std::string err;
+    Game g;
+    if (f.size() != 11 || !from_cgp(f[5], app.lex, g, rng, err)) {
+      std::fprintf(stderr, "line %d: %s\n", line, err.c_str());
+      ++bad;
+      continue;
+    }
+    B.seed = std::strtoull(f[0].c_str(), nullptr, 10);
+    B.id = std::atoi(f[1].c_str());
+    B.bag = std::atoi(f[2].c_str());
+    B.weight = std::atof(f[4].c_str());
+    B.best = std::atoi(f[6].c_str());
+    B.base = std::atoi(f[7].c_str());
+    B.base3 = std::atoi(f[8].c_str());
+    B.n = std::atoi(f[9].c_str());
+    B.P = Position::from_game(g);
+    B.P.has_opp_last = false;
+    std::istringstream ms(f[10]);
+    bool fine = B.P.bag_n == B.bag;
+    for (std::string x; std::getline(ms, x, '|');) {
+      Banked::Value v;
+      const size_t c1 = x.find(':'), c2 = x.find(':', c1 + 1);
+      v.text = x.substr(0, c1);
+      fine &= parse_move(B.P.board, v.text, v.m, err);
+      if (v.m.type == MT_PLACE) v.m.score = score_move(B.P.board, v.m);
+      v.known = x[c1 + 1] != '-';
+      v.win = std::atof(x.c_str() + c1 + 1);
+      v.points = std::atof(x.c_str() + c2 + 1);
+      B.v.push_back(v);
+    }
+    if (!fine) {
+      std::fprintf(stderr, "line %d: bag %d of %d, %s\n", line, B.P.bag_n, B.bag, err.c_str());
+      ++bad;
+      continue;
+    }
+    all.push_back(B);
+  }
+  std::fprintf(stderr, "%d turns, %d not read\n", (int)all.size(), bad);
+  std::vector<std::unique_ptr<Engine>> engine;
+  std::vector<std::unique_ptr<Tools>> tools;
+  for (int t = 0; t < threads; ++t) {
+    engine.emplace_back(new Engine(&app.lex, &app.leaves, &app.wm));
+    tools.emplace_back(new Tools(app));
+  }
+  const double t0 = now_s();
+  for (int q = 0; q < 2; ++q)  // up to 1.5 s a move on a quiet machine, a thread a core; longer searches on all
+    parallel(all.size(), q ? threads : std::max(1, threads / 2), [&](size_t i, int t) {
+      all[i].picks.resize(ask.size());
+      all[i].ms.resize(ask.size());
+      for (size_t a = 0; a < ask.size(); ++a)
+        if ((ask[a].sim.time_limit > 1.5) == (q == 1)) {
+          const double t1 = now_s();
+          all[i].picks[a] = engine[(size_t)t]->choose(all[i].P, ask[a]).move;
+          all[i].ms[a] = 1000 * (now_s() - t1);
+        }
+    });
+  std::fprintf(stderr, "asked in %.0f s\n", now_s() - t0);
+  std::atomic<int> fresh{0};
+  std::mutex mu;
+  parallel(all.size(), threads, [&](size_t i, int t) {
+    Banked& B = all[i];
+    Table G(*tools[(size_t)t], B.P, mix64(B.seed ^ (u64)B.id * 0x9E3779B97F4A7C15ULL));
+    const auto value = [&](const Move& m) {
+      ++fresh;
+      return G.mean(1, G.add(m), B0, G.deals(B.n));
+    };
+    std::vector<int> at;
+    for (const Move& m : B.picks) {
+      int k = -1;
+      for (size_t j = 0; j < B.v.size() && k < 0; ++j)
+        if (B.v[j].m.same_as(m)) k = (int)j;
+      if (k < 0) {
+        Banked::Value v;
+        v.m = m;
+        v.text = move_str(B.P.board, m);
+        k = (int)B.v.size();
+        B.v.push_back(v);
+      }
+      at.push_back(k);
+    }
+    if (B.v.size() > 1)  // with one move only nothing is lost and nothing needs a value
+      for (auto& v : B.v)
+        if (!v.known) {
+          const Table::Mean x = value(v.m);
+          v.win = x.win;
+          v.points = x.points;
+          v.known = true;
+        }
+    const auto show = [&](int k) { return fmt("[\"%s\",%.5f,%.2f]", B.v[(size_t)k].text.c_str(), B.v[(size_t)k].win, B.v[(size_t)k].points); };
+    std::string list;
+    for (size_t a = 0; a < at.size(); ++a) list += fmt("%s[%s,%.0f]", a ? "," : "", show(at[a]).c_str(), B.ms[a]);
+    std::string out = fmt("{\"s\":%d,\"i\":%d,\"bag\":%d,\"w\":%.4f", (int)B.seed, B.id, B.bag, B.weight);
+    out += ",\"best\":" + show(B.best) + ",\"base\":" + show(B.base) + ",\"base3\":" + show(B.base3) + ",\"picks\":[" + list + "]";
+    if (B.v.size() > 1 && mix64((u64)B.id) % 25 == 0) {
+      const Table::Mean x = value(B.v[(size_t)B.best].m);
+      out += fmt(",\"check\":[%.5f,%.2f]", x.win, x.points);
+    }
+    out += "}\n";
+    std::lock_guard<std::mutex> lock(mu);
+    std::fputs(out.c_str(), stdout);
+    std::fflush(stdout);
+  });
+  std::printf("{\"names\":[");
+  for (size_t a = 0; a < names.size(); ++a) std::printf("%s\"%s\"", a ? "," : "", names[a].c_str());
+  std::printf("]}\n");
+  std::fprintf(stderr, "%d moves valued; done after %.0f s\n", (int)fresh, now_s() - t0);
+  return bad ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -706,6 +847,23 @@ int main(int argc, char** argv) {
   std::streambuf* const buf = std::cout.rdbuf(nullptr);
   if (!app.load_lexicon(argv[2], true)) return 1;
   std::cout.rdbuf(buf);
+  if (mode == "bank") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..."
+    if (argc < 8) return 2;
+    std::vector<std::string> names;
+    std::vector<EngineConfig> ask;
+    std::istringstream is(argv[7]);
+    for (std::string w; std::getline(is, w, ';');) {
+      EngineConfig cfg;
+      std::string err;
+      if (!EngineConfig::parse(w, cfg, err)) {
+        std::fprintf(stderr, "%s: %s\n", w.c_str(), err.c_str());
+        return 2;
+      }
+      names.push_back(w);
+      ask.push_back(cfg);
+    }
+    return bank(app, argv[3], std::atoi(argv[4]), std::atoi(argv[5]), std::atoi(argv[6]), names, ask);
+  }
   const u64 seed = std::strtoull(argv[3], nullptr, 10);
   const int games = std::atoi(argv[4]);
   if (mode == "check") return check(app, seed, games);
