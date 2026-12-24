@@ -538,7 +538,7 @@ sizes fixed before any game. Tilefish's score, with its 95% interval:
 
 | Engine | 0.1 s a move | 0.3 s | 1 s |
 |---|---|---|---|
-| Macondo 1.0.8 | **51.89%** (51.29 to 52.50) | 50.33% (49.77 to 50.90), Macondo thinking its full time | 49.99% (49.47 to 50.51) |
+| Macondo 1.0.8 | **51.89%** (51.29 to 52.50) | 50.33% (49.77 to 50.90), Macondo stopping early only by its strictest rule | 49.99% (49.47 to 50.51) |
 | MAGPIE, 22 December | **50.61%** (50.02 to 51.21), and in a second match **50.45%** (50.02 to 50.87) | not played | 49.85% (49.30 to 50.41) |
 
 At 0.1 s a move Tilefish is **stronger than both**: than Macondo by almost two points in a hundred, than MAGPIE by

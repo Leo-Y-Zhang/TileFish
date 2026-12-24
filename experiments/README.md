@@ -1853,7 +1853,7 @@ Six of the nine registered matches are complete: 140,000 games without an illega
 | [`def-macondo-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51455918546) | 20,000 | **51.89%** (51.29 to 52.50) | +5.3 (+4.2 to +6.4) | 99.86%, 99.79% |
 | [`def-magpie-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51455913127) | 20,000 | **50.61%** (50.02 to 51.21) | +2.1 (+0.9 to +3.2) | 99.93%, 99.83% |
 | [`def-magpie-0.1s-again`](https://github.com/TilefishDev/TileFish/actions/runs/51512190120) | 40,000 | **50.45%** (50.02 to 50.87) | +1.9 (+1.1 to +2.7) | 99.92%, 99.85% |
-| [`def-macondo-0.3s-full`](https://github.com/TilefishDev/TileFish/actions/runs/51465121578), Macondo thinks to the end of its time | 20,000 | 50.33% (49.77 to 50.90) | +3.1 (+2.0 to +4.1) | 99.96%, 99.98% |
+| [`def-macondo-0.3s-full`](https://github.com/TilefishDev/TileFish/actions/runs/51465121578), Macondo with `stopcondition=99.9` | 20,000 | 50.33% (49.77 to 50.90) | +3.1 (+2.0 to +4.1) | 99.96%, 99.98% |
 | [`def-macondo-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51465132583) | 20,000 | 49.99% (49.47 to 50.51) | +1.8 (+0.9 to +2.7) | 99.99%, 99.99% |
 | [`def-magpie-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51465126858) | 20,000 | 49.85% (49.30 to 50.41) | +1.3 (+0.3 to +2.3) | 99.99%, 100.00% |
 
@@ -1864,7 +1864,9 @@ Rule 3 is met in all six: at most 0.3% of an engine's moves were fallbacks to a 
 - **At 0.1 s a move Tilefish of 23 December (`ed41f81`), `champion`, is stronger than Macondo 1.0.8 and than MAGPIE of 22 December, on one thread with CSW24.** Against Macondo by almost two points of score in a hundred. Against MAGPIE by
   about half a point: 50.61% and, in the match registered to check it, 50.45%. Both lower ends are 50.02%, so it is proven, and it is small.
 - At 1 s it is level with both within half a point. Macondo used 0.59 s of its second on average, because it stops when its own rule calls the best move settled.
-- At 0.3 s nothing is claimed. "Stronger than Macondo" needed two matches, and the one in which Macondo thinks to the end of its time has 50% inside its interval.
+- At 0.3 s nothing is claimed. "Stronger than Macondo" needed two matches, and the one with `stopcondition=99.9` has 50% inside its interval.
+- *Corrected on 24 December 2026, 20:20:* the two lines above said that Macondo thinks to the end of its time with `stopcondition=99.9`. It does not: that is the strictest value of its rule for stopping, and it still
+  stops when even that calls the best move settled. In `def-macondo-0.3s-full` it took 0.242 s a move on average, over all its moves.
 - In all six Tilefish gains more points than it loses, by 1.3 to 5.3 a game. Wins decide here, not points.
 
 **What was expected and what came.** The forecasts from single turns were +1.5 against Macondo and +0.4 against MAGPIE at 0.1 s, before the new endgame solver, and the matches gave +1.89 and +0.61 and +0.45. At 1 s they were +0.5 and
