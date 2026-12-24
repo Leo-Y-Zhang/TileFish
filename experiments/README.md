@@ -1992,6 +1992,42 @@ from recorded positions, and it does not turn into wins. A number from the turns
 **What stays open.** On all fresh turns together (2,800 games) the engine as it is loses 1.42 points of winning chance (1.29 to 1.55) a game and player with 2 to 7 tiles in the bag, at 1 s and at 0.3 s alike.
 An order of the plays by what they leave in the bag does not recover it.
 
+## 25. Play-outs from 20 tiles in the bag, for searches of 1 to 3 seconds (registered 24 December 2026, 12:26, before any game)
+
+**Why.** Two studies on positions (`tools/lab/late.cpp` on the branch `late-moves`) looked for the turns in which the engine loses winning chance. With 8 to 20 tiles in the bag it
+loses 0.68 points a game and player at 1 s (0.55 to 0.81; 3,552 games, seed 740061), and as much at 0.3 s; its long search (6 s and 100 plays; from 3 s on it looks four plies ahead and plays out
+from 13 tiles) loses 0.09. Its choice was compared with that of a slow judge, both valued on 400 fresh deals with both sides simulating at every turn.
+
+Then settings were compared on other games. At 1 s a move, playing out to the end of the game from 20 tiles in the bag instead of 7 gains **0.40 points** of winning chance a game (0.30 to 0.50; 3,592
+games, seed 740063) and, on new games again, **0.32** (0.20 to 0.46; 1,976 games, seed 740064). The second number was not used to choose the setting. Four plies on top, 30 tiles instead of 20,
+or more plays gain nothing more. At 0.3 s and at 0.1 s nothing gains.
+
+**What speaks against it.** Section 21 tried play-outs from 13 tiles with four plies: 50.21% (49.89 to 50.53) at 1 s where such a study had promised +0.77. The judge here is another one, but the promise is to be read as an upper limit.
+
+**The change.** The champion's searches for a move to play of 1 s and more of one thread's time, up to 3 s, play out to the end from 20 tiles in the bag. Shorter and longer ones, hints, reviews and the other players are as before.
+
+**Runs.** A is the engine at the commit that adds this section, B the one it is built on (`d833117`, on the page since this morning); both `champion`, CSW24, one thread each, no history, no interim looks.
+In all but the last a static Tilefish plays both seats until 20 tiles are left in the bag, as in section 21. At 0.3 s nothing is played, because nothing changes there.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `late-out-1s-a` | 20 tiles in the bag | 1 s | 40,000 | 9864 |
+| `late-out-1s-b` | 20 tiles in the bag | 1 s | 40,000 | 9865 |
+| `late-out-2s` | 20 tiles in the bag | 2 s | 10,000 | 9866 |
+| `late-out-games-1s` | the first move | 1 s | 6,000 | 9867 |
+
+The first two are one match in two halves, so that the machines can be shared with other work: they are counted together, and the first is not looked at before the second has ended.
+The other two are played after them, and only if condition 1 is met.
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the change becomes the default if
+
+1. the interval of the two halves of `late-out-1s` together lies entirely above 50%;
+2. the lower end of `late-out-2s` is above 49.7%, and the lower end of `late-out-games-1s` is above 49.3%;
+3. in none of the matches it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+Condition 2 asks for no harm, not for proof. If only 2 s fails, the change is made for searches of 1 s to less than 2 s, and the text says so. Otherwise nothing is changed. Whatever is played is reported. A gain of 0.2 points in a
+hundred shows in the first condition with a chance of about 97 in 100, one of 0.15 with 83 in 100, one of 0.1 with 49 in 100.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
