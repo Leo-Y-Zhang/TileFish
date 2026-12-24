@@ -11345,9 +11345,9 @@ inline void App::cmd_selftest(bool quick) {
               long_ones, idle, err.c_str()));
   }
   // 7h. With 2 to 7 tiles in the bag the choice is among all legal moves (wide).  The deals are as even as they say; every
-  //     legal move begins; the threads make no difference; what is chosen is no worse than the choice among the 30 moves of
-  //     highest static equity, and among its ten best there are others than these; a search that names its moves goes the other
-  //     way; and with no time at all, or told to stop, it still names a legal move.
+  //     legal move is tried on all of them if there is time; the threads make no difference; what is chosen is no worse than the
+  //     choice among the 30 moves of highest static equity; a search that names its moves goes the other way; and with no time at
+  //     all, or told to stop, it still names a legal move.
   {
     std::vector<Position> late;  // one position for each number of tiles, from games by static play
     for (u64 seed = 1; seed < 40 && late.size() < 6; ++seed) {
@@ -11390,7 +11390,7 @@ inline void App::cmd_selftest(bool quick) {
     std::string err;
     bool ok = EngineConfig::parse("champion:time=600,iters=16,seed=5,inf=0", wide, err) &&
               EngineConfig::parse("champion:time=600,iters=120,seed=5,inf=0,wide=0", narrow, err) && late.size() == 6;
-    int began = 0, same = 0, outside = 0, other = 0, legal_in_time = 0;
+    int began = 0, tried = 0, same = 0, other = 0, legal_in_time = 0;
     double gained = 0;
     for (size_t i = 0; ok && i < late.size(); ++i) {
       const Position& P = late[i];
@@ -11404,10 +11404,9 @@ inline void App::cmd_selftest(bool quick) {
       same += eng().choose(P, wide).move.same_as(D.move);
       const Decision S = eng().choose(P, narrow);
       const std::vector<Move> thirty = eng().simulator().candidates(P, 30);
-      int others = 0;  // of its ten best
-      for (size_t r = 0; r < std::min<size_t>(10, D.rows.size()); ++r)
-        others += std::none_of(thirty.begin(), thirty.end(), [&](const Move& x) { return x.same_as(D.rows[r].move); });
-      outside += others > 0;
+      const SimResult every = eng().simulator().widen(P, wide.sim, nullptr, legal.size());
+      tried += every.cands.size() == std::min<size_t>(5000, legal.size()) && every.cands[0].move.same_as(D.move) &&
+               std::all_of(every.cands.begin(), every.cands.end(), [&](const SimCandidate& c) { return c.n == wide.sim.max_iterations && is_legal(c.move); });
       if (!S.move.same_as(D.move)) {
         double win[2], spread[2];
         const Move* two[2] = {&D.move, &S.move};
@@ -11427,10 +11426,10 @@ inline void App::cmd_selftest(bool quick) {
       g_stopped = 0;
     }
     const int m = (int)late.size();
-    check(ok && !uneven && began == m && same == m && other == m && legal_in_time == 2 * m && outside >= 3 && gained > -0.03 * m,
-          fmt("2 to 7 tiles in the bag: all legal moves tried in %d of %d, the same on three threads in %d, others than the first 30 among the best in %d, "
+    check(ok && !uneven && began == m && tried == m && same == m && other == m && legal_in_time == 2 * m && gained > -0.03 * m,
+          fmt("2 to 7 tiles in the bag: all legal moves begin in %d of %d, each on every deal in %d, the same on three threads in %d, "
               "%+.3f a move by other deals; %d uneven deals, %d other searches as before, %d of %d in no time%s",
-              began, m, same, outside, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
+              began, m, tried, same, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
   }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
