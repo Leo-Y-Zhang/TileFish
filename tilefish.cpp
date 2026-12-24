@@ -11346,8 +11346,8 @@ inline void App::cmd_selftest(bool quick) {
   }
   // 7h. With 2 to 7 tiles in the bag the choice is among all legal moves (wide).  The deals are as even as they say; every
   //     legal move begins; the threads make no difference; what is chosen is no worse than the choice among the 30 moves of
-  //     highest static equity, and sometimes is none of these; a search that names its moves goes the other way; and with no
-  //     time at all, or told to stop, it still names a legal move.
+  //     highest static equity, and among its ten best there are others than these; a search that names its moves goes the other
+  //     way; and with no time at all, or told to stop, it still names a legal move.
   {
     std::vector<Position> late;  // one position for each number of tiles, from games by static play
     for (u64 seed = 1; seed < 40 && late.size() < 6; ++seed) {
@@ -11404,7 +11404,10 @@ inline void App::cmd_selftest(bool quick) {
       same += eng().choose(P, wide).move.same_as(D.move);
       const Decision S = eng().choose(P, narrow);
       const std::vector<Move> thirty = eng().simulator().candidates(P, 30);
-      outside += std::none_of(thirty.begin(), thirty.end(), [&](const Move& x) { return x.same_as(D.move); });
+      int others = 0;  // of its ten best
+      for (size_t r = 0; r < std::min<size_t>(10, D.rows.size()); ++r)
+        others += std::none_of(thirty.begin(), thirty.end(), [&](const Move& x) { return x.same_as(D.rows[r].move); });
+      outside += others > 0;
       if (!S.move.same_as(D.move)) {
         double win[2], spread[2];
         const Move* two[2] = {&D.move, &S.move};
@@ -11424,8 +11427,8 @@ inline void App::cmd_selftest(bool quick) {
       g_stopped = 0;
     }
     const int m = (int)late.size();
-    check(ok && !uneven && began == m && same == m && other == m && legal_in_time == 2 * m && outside >= 1 && gained > -0.03 * m,
-          fmt("2 to 7 tiles in the bag: all legal moves tried in %d of %d, the same on three threads in %d, %d choices from outside the first 30, "
+    check(ok && !uneven && began == m && same == m && other == m && legal_in_time == 2 * m && outside >= 3 && gained > -0.03 * m,
+          fmt("2 to 7 tiles in the bag: all legal moves tried in %d of %d, the same on three threads in %d, others than the first 30 among the best in %d, "
               "%+.3f a move by other deals; %d uneven deals, %d other searches as before, %d of %d in no time%s",
               began, m, same, outside, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
   }
