@@ -1,6 +1,7 @@
 #!/bin/bash
 # Lab: the study of the turns with 2 to 7 tiles in the bag (tools/lab/late.cpp).
 #   late.sh check | probe SEED GAMES
+#   late.sh fit SEED GAMES PIECES SECS [deals=40 each=5]
 #   late.sh run SEED GAMES PIECES SECS STRONG [KEY=VALUE...]      job JOB judges piece JOB + FROM
 set -e
 # The engine as it is, but its endgame solver takes a budget in nodes together with a table shared by the solves of one
@@ -19,6 +20,7 @@ open("/tmp/engine.cpp", "w", encoding="utf-8").write(s)
 PY
 g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
+if [ "$mode" = fit ]; then ./late fit "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/fit-$JOB.jsonl; wc -l out/fit-$JOB.jsonl; exit; fi
 if [ "$mode" != run ]; then ./late $mode "$LEXFILE" "$@" | tee out/$mode.txt; exit; fi
 piece=$((JOB + ${FROM:-0}))
 ./late run "$LEXFILE" $1 $2 $piece $3 4 $4 $5 ${@:6} > out/late-$piece.jsonl

@@ -24,7 +24,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -489,6 +489,41 @@ int probe(const App& app, u64 seed, int games) {
   return 0;
 }
 
+// What static equity misses, by the tiles a play leaves in the bag: every turn's better moves by static play to the end of
+// the bag and exact endgames, all on the same deals.  One line a turn: bag, spread, then [tiles played (0: exchange or
+// pass), static equity, points, share won] for every move.
+void fit(const App& app, u64 seed, int first, int games, int step, int threads, double secs) {
+  std::vector<std::unique_ptr<Tools>> tools;
+  for (int t = 0; t < threads; ++t) tools.emplace_back(new Tools(app));
+  std::mutex mu;
+  const double t0 = now_s();
+  std::atomic<int> next{0};
+  std::vector<std::thread> pool;
+  for (int t = 0; t < threads; ++t)
+    pool.emplace_back([&, t]() {
+      for (int k = next.fetch_add(1); first + k * step < games && now_s() - t0 < secs; k = next.fetch_add(1))
+        for (const Turn& T : turns(app, seed, first + k * step, first + k * step + 1, 1)) {
+          if (T.P.has_opp_last || std::abs(T.P.spread()) > 150) continue;
+          Table G(*tools[(size_t)t], T.P, mix64(seed ^ (u64)T.id * 0x9E3779B97F4A7C15ULL));
+          std::vector<Move> c = tools[(size_t)t]->sim.candidates(T.P, 1000000);
+          const int n = (int)opt["deals"];
+          std::string out = fmt("{\"i\":%d,\"bag\":%d,\"spread\":%d,\"moves\":[", T.id, T.P.bag_n, T.P.spread());
+          std::map<int, int> with;  // the best few of every number of tiles, for all numbers must be seen
+          int put = 0;
+          for (size_t i = 0; i < c.size(); ++i) {
+            const int tiles = c[i].type == MT_PLACE ? c[i].ntiles : 0;
+            if (with[tiles]++ >= (int)opt["each"] || c[0].equity - c[i].equity > 40) continue;
+            const Table::Mean m = G.mean(0, G.add(c[i]), 0, n);
+            out += fmt("%s[%d,%.2f,%.2f,%.4f]", put++ ? "," : "", tiles, c[i].equity, m.points - T.P.spread(), m.win);
+          }
+          std::lock_guard<std::mutex> lock(mu);
+          std::printf("%s]}\n", out.c_str());
+          std::fflush(stdout);
+        }
+    });
+  for (auto& x : pool) x.join();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -508,6 +543,10 @@ int main(int argc, char** argv) {
   for (int a = 10; a < argc; ++a) {
     const std::string s = argv[a];
     opt[s.substr(0, s.find('='))] = std::atof(s.c_str() + s.find('=') + 1);
+  }
+  if (mode == "fit") {
+    fit(app, seed, piece, games, pieces, threads, secs);
+    return 0;
   }
   const auto config = [](const std::string& spec) {
     EngineConfig cfg;
