@@ -24,6 +24,15 @@ if [ "$1" = times ]; then
     ./new "$LEXFILE" time champion:time=1 $t 1 5 game,blanks_opp,blanks_me 2,3,4,6 > out/t$t.txt 2>&1; echo "=== $t threads"; cut -c1-300 out/t$t.txt
   done
 elif [ "$1" = memory ]; then
+  b -O2 /tmp/new.cpp -o tf_new & b -O2 /tmp/old.cpp -o tf_old & b -O2 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new & wait
+  for v in old new; do echo "=== siu, stopped early: $v"; python3 -X utf8 tools/lab/rev88_cli.py ./tf_$v siu 100 | grep -A6 "no iterations\|searches stopped" | cut -c1-200; done
+  ./new ENABLE.txt list champion 1 7000 12 blanks_me 4,6 | cut -d' ' -f3- > out/blanks.txt
+  for v in old new; do for s in 0.001 0.03 0.1; do
+    n=0; k=0; while read -r at; do k=$((k + 1)); ./tf_$v --quiet --lexicon ENABLE.txt "cgp $at" "go $s" > out/one.txt 2>&1
+      grep -q "on 0 draws\|^simulated 0 " out/one.txt && { n=$((n + 1)); cp out/one.txt out/zero-$v-$s.txt; }; done < out/blanks.txt
+    echo "=== $v, go $s, both blanks on the rack: $n of $k with 0 draws"
+  done; done
+  for f in out/zero-new-*.txt; do echo "$f"; grep -A7 "legal plays" $f | cut -c1-160; done
   b -O3 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new & b -O3 -DENGINE='"/tmp/old.cpp"' tools/lab/rev88.cpp -o old & wait
   free -m | head -2
   for t in 1 8 32 64 128 256; do
