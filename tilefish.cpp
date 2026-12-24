@@ -7622,7 +7622,7 @@ struct LookParams {
   int fast = 0;         // the end only says who wins (as LateSolver's): so many plies of search at most (0: as `nodes` says)
   long work = 600;      // ... so many nodes
   double sure = 3;      // ... and no more once it is decided at so many standard deviations
-  double tau1 = 7;      // how far off widen's value is about a difference of two moves, in per cent of a win
+  double tau1 = 10;     // how far off widen's value is about a difference of two moves, in per cent of a win
   double off = 3;       // and the better play-outs, however many
   bool say = false;     // lab: what is known of every move that went on, as Decision::info
   bool brief = true;    // the settings of `in_brief` for searches of less than half a second (no `x...` option was given)
@@ -7630,6 +7630,7 @@ struct LookParams {
     LookParams p = *this;
     p.exact = std::min(exact, 6);
     p.join = std::min(join, 6);
+    if (join > 0) p.options = 3;
     p.looks = 4;
     p.clear = 40;
     p.wide = 0.5;
@@ -8547,7 +8548,10 @@ struct EngineConfig {
       else if (k == "xtau") c.look.tau = clampd(v, 0.01, 1000);
       else if (k == "xprior") c.look.prior = clampd(v, 0.01, 1000);
       else if (k == "xlegal") c.look.legal = (int)clampd(v, 2, 100000);
-      else if (k == "join") c.look.join = (int)clampd(v, 0, 100);
+      else if (k == "join") {
+        c.look.join = (int)clampd(v, 0, 100);
+        c.look.fast = 2;
+      }
       else if (k == "xpart") c.look.part = clampd(v, 0, 1);
       else if (k == "xsoft") c.look.soft = clampd(v, 0, 1);
       else if (k == "xsblur") c.look.soft_blur = clampd(v, 0.1, 1000);
