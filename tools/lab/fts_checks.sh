@@ -24,6 +24,7 @@ if [ "$1" = mutants ]; then
    mut 5 "if (s < least) {" "if (least == 1 << 30) {"
    mut 6 "cfg.opp_has.n == 0 && cfg.sim.time_limit" "cfg.sim.time_limit") > out/mutants2.txt 2>&1 &
   (mut 7 "lead += side ? -points : points;" "lead += points;"
+   mut 9 "fill(0, b - C.left);" "fill(0, b);"
    mut 8 "if (!lr.rows.empty()) {" "if (!lr.rows.empty() || g_stopped > 0) {") > out/mutants3.txt 2>&1 &
   wait
   cat out/mutants?.txt
