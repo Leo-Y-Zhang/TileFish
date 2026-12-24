@@ -34,6 +34,8 @@
 //                              above that (default 4, its most)
 //            book              open with the best play of MAGPIE's opening book, as
 //                              autoplay's -book does (data/books/LEXICON.obk)
+//            census            the census steers the simulations wherever it pays: the same rollouts, faster.
+//                              MAGPIE's sim command does so, its chooser does not; the build script adds it
 //            infer             before a simulation, infer from the opponent's last play what
 //                              they kept, as autoplay's -sinfer does, without its steering
 //                              (too slow for one thread); its time is part of the move's
@@ -229,7 +231,7 @@ int main(int argc, char **argv) {
   const char *mode = argc > 4 ? argv[4] : "full";
   int plies = 0, cands = 0, pegbag = 4;  // 0: the chooser's defaults
   double reserve_ms = 2;
-  bool use_book = false, infer = false;
+  bool use_book = false, infer = false, census = false;
   char set[2048], settings[1024] = "";
   for (int i = 5; i < argc; i++) {
     if (!strncmp(argv[i], "plies=", 6)) {
@@ -242,6 +244,8 @@ int main(int argc, char **argv) {
       reserve_ms = atof(argv[i] + 8);
     } else if (!strcmp(argv[i], "book")) {
       use_book = true;
+    } else if (!strcmp(argv[i], "census")) {
+      census = true;
     } else if (!strcmp(argv[i], "infer")) {
       infer = true;
     } else {
@@ -320,8 +324,8 @@ int main(int argc, char **argv) {
       }
       printf("win percentages: %s\n", win_pct_get_name(config_get_win_pcts(config)));
       printf("opening book: %s\n", book ? opening_book_get_name(book) : "none");
-      printf("mode: %s, plies %d, candidates %d, solver up to %d in the bag, %s, reserve %g ms, settings:%s\n", mode,
-             plies ? plies : 2, cands ? cands : 15, pegbag, infer ? "inference" : "no inference", reserve_ms,
+      printf("mode: %s, plies %d, candidates %d, solver up to %d in the bag, %s%s, reserve %g ms, settings:%s\n", mode,
+             plies ? plies : 2, cands ? cands : 15, pegbag, infer ? "inference" : "no inference", census ? ", census" : "", reserve_ms,
              settings[0] ? settings : " MAGPIE's defaults");
       printf("described\n");
       continue;

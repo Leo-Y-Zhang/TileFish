@@ -1,0 +1,56 @@
+--- a/src/impl/play_chooser.c
++++ b/src/impl/play_chooser.c
+@@ -779,6 +779,8 @@
+   sim_args.pat_rollout_exact = strategy->pat_rollout_exact;
+   sim_args.bag_cycle = strategy->sim_bag_cycle;
+   sim_args.finish_endgame = strategy->sim_finish_endgame;
++  sim_args.use_census_rollout = true;
++  sim_args.census_rollout_auto = true;
+   if (strategy->sim_lamc_args.enabled) {
+     sim_args.lamc_args = strategy->sim_lamc_args;
+   }
+--- a/src/impl/random_variable.c
++++ b/src/impl/random_variable.c
+@@ -1187,10 +1187,18 @@
+     simmer->census_rollout = census_rollout_create(simmer->num_threads);
+   }
+   if (sim_args->census_rollout_auto) {
++    // The rollouts the time is good for, as simmer_min_thread_generations
++    // counts them: a sim of the play chooser has no other limit.
++    uint64_t rollouts = simmer_min_rollouts(sim_args);
++    const double timed_rollouts = sim_args->bai_options.time_limit_seconds *
++                                  SIMMER_PLIES_PER_SECOND *
++                                  sim_args->num_threads / sim_args->num_plies;
++    if (timed_rollouts > 0 && timed_rollouts < (double)rollouts) {
++      rollouts = (uint64_t)timed_rollouts;
++    }
+     simmer->use_census_rollout = census_rollout_prepare_if_it_pays(
+         simmer->census_rollout, simmer_get_census_game(simmer, sim_args),
+-        sim_args->move_list, simmer_min_rollouts(sim_args),
+-        sim_args->num_plies);
++        sim_args->move_list, rollouts, sim_args->num_plies);
+   } else {
+     census_rollout_prepare(simmer->census_rollout,
+                            simmer_get_census_game(simmer, sim_args),
+--- a/src/impl/simmer.c
++++ b/src/impl/simmer.c
+@@ -400,10 +400,19 @@
+       .results_known_opp_rack = sim_args->known_opp_rack,
+   };
+ 
++  Timer prepare_timer;
++  ctimer_start(&prepare_timer);
+   if ((*sim_ctx)->rvs) {
+     rvs_reset((*sim_ctx)->rvs, &rv_sim_args);
+   } else {
+     (*sim_ctx)->rvs = rvs_create(&rv_sim_args);
++  }
++  // The census is built in the sim's own time.
++  if (sim_args->bai_options.time_limit_seconds > 0) {
++    const double time_left = sim_args->bai_options.time_limit_seconds -
++                             ctimer_elapsed_seconds(&prepare_timer);
++    sim_args->bai_options.time_limit_seconds =
++        time_left > 0.001 ? time_left : 0.001;
+   }
+ 
+   if (!sim_args->resume_results) {

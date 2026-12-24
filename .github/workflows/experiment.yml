@@ -124,7 +124,8 @@ jobs:
             V=$(clang --version | sed -n '1s/.*version \([0-9]*\).*/\1/p') # its release build needs the llvm-profdata of its clang
             command -v llvm-profdata "llvm-profdata-$V" > /dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq "llvm-$V" > /dev/null; }
             case " $B_SPEC " in *" book "*) BOOK=book ;; *) BOOK="" ;; esac
-            sh tools/build_magpie_bot_02.sh "$M" "$LEX" $BOOK
+            case " $B_SPEC " in *" census "*) CENSUS=census ;; *) CENSUS="" ;; esac
+            sh tools/build_magpie_bot_02.sh "$M" "$LEX" $BOOK $CENSUS
             { cat "$M/bin/magpie_bot.provenance"; echo describe | (cd "$M" && ./bin/magpie_bot "$LEX" "$THREADS" ./data $B_SPEC) | grep -v '^described'; echo "$CPU_LINE"; } > b.info
             cat b.info
             echo "B_CMD=proto:cd $M && ./bin/magpie_bot $LEX $THREADS ./data $B_SPEC" >> "$GITHUB_ENV"

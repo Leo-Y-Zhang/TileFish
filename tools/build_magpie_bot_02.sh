@@ -1,14 +1,17 @@
 #!/bin/sh
 # Builds magpie_bot inside a clean checkout of MAGPIE 0.2 or later (December 2026):
-#   tools/build_magpie_bot_02.sh /path/to/MAGPIE [CSW24|NWL23] [book]
+#   tools/build_magpie_bot_02.sh /path/to/MAGPIE [CSW24|NWL23] [book] [census]
 # (tools/build_magpie_bot.sh is for the October pin 375ad953e20d.)  It follows MAGPIE's own
 # setup.sh: its data, its word maps and `make release`, the profile-guided build its authors
 # recommend, with the bot in place of MAGPIE's command line.  "book" also fetches its opening
-# book (CSW24 only, 632 MB).  Needs clang 15 or newer with llvm-profdata, make and curl.
+# book (CSW24 only, 632 MB).  "census" (24 December and later) steers the chooser's simulations with
+# its census, as its sim command does and its chooser does not (magpie_bot_02_census.patch).
+# Needs clang 15 or newer with llvm-profdata, make and curl.
 set -e
 M=${1:?usage: build_magpie_bot_02.sh MAGPIE_DIR [LEXICON] [book]}
 LEX=${2:-CSW24}
 HERE=$(cd "$(dirname "$0")" && pwd)
+EXTRA=" $3 $4 "
 cd "$M"
 
 # Its data, from the commit of MAGPIE-DATA that this version of MAGPIE pins, checked here.
@@ -29,7 +32,7 @@ e698ce0b93e025daccd3390107a914d74581c4603de38df65131768b1c6f9102  data/letterdis
 c1a81c35a7730f64abcca23c8c56cc872e892a68f95289a4189b373c8cc5a01f  data/layouts/standard15.txt
 EOF
 sha256sum --quiet -c /tmp/magpie-data.sha256
-if [ "$3" = book ]; then ./download_data.sh --book > /dev/null 2>&1; fi # checks its own SHA-256 sums
+case "$EXTRA" in *" book "*) ./download_data.sh --book > /dev/null 2>&1 ;; esac # checks its own SHA-256 sums
 
 # The word maps its fast move generation needs; the release build trains on CSW24's.
 make magpie BUILD=no_pgo_release > build.log 2>&1 || { tail -40 build.log; exit 1; }
@@ -42,6 +45,7 @@ done
 P=magpie_bot_02.patch
 if grep -q "^play_chooser_get_endgame_tt(PlayChooser \*play_chooser) {" src/impl/play_chooser.c; then P=magpie_bot_02_24dec.patch; fi
 patch -p1 < "$HERE/$P"
+case "$EXTRA" in *" census "*) patch -p1 < "$HERE/magpie_bot_02_census.patch"; P="$P, magpie_bot_02_census.patch" ;; esac
 cp "${BOT:-$HERE/magpie_bot_02.c}" cmd/magpie.c # BOT: another program in its place (tools/race)
 make release > build.log 2>&1 || { tail -40 build.log; exit 1; }
 ls -d obj/pgo_use-* > /dev/null # without clang `make release` quietly builds without the profile
