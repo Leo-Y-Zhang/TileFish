@@ -2281,7 +2281,7 @@ async function findPuzzle(base) {
 // positions are solved, and their values, are the same everywhere; the choice rests on
 // those values alone.  Once chosen it is kept on the device (DAILY_EG_VERSION names the
 // rule, so a puzzle chosen by an older one is not mixed with a newer one's).
-const DAILY_EG_TILES = 10, DAILY_EG_NODES = 100000, DAILY_EG_VERSION = 1;
+const DAILY_EG_TILES = 10, DAILY_EG_NODES = 100000, DAILY_EG_VERSION = 2;
 // A day's endgame as kept here (its seed, the moves to its position, the solver's answer),
 // checked as a game file is: anything else is chosen again.
 function savedDailyEndgame(lex, day) {

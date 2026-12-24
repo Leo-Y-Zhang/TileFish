@@ -806,10 +806,20 @@ The last row is the whole job. The plan, in order of expected payoff:
    of working it out for every position (how: [docs/HANDOVER.md](docs/HANDOVER.md)). Where its
    time now goes: looking up words for the choices of tiles, about a third; bounding the
    spans of a line, a fifth; listing the spans of lines not seen before, a twelfth.
-4. **Endgame.** 2.0 generates each side's plays once and filters them, and plays out
-   greedily at the depth limit. Next: a lexicon pruned to the words the remaining tiles
-   can make (fast move generation in the endgame), better move ordering, and handling
-   stuck tiles.
+4. **Endgame.** Rewritten in December 2026: plays are listed once for a row or column and the tiles
+   left, and hopeless moves are ruled out by a play-out on the plays listed. On 2,290 endgames of
+   games between static players, one core, against the exact best move:
+
+   | Time | Points lost a turn, before | now | MAGPIE (22 December) | Winning chance lost a turn, before | now | MAGPIE |
+   |---|---|---|---|---|---|---|
+   | 0.1 s | 0.84 | 0.04 | 0.24 | 0.42% | 0.04% | 0.04% |
+   | 0.3 s | 0.26 | 0.02 | 0.10 | 0.22% | 0.04% | 0.04% |
+   | 1 s | 0.07 | 0.003 | 0.04 | 0.09% | 0.00% | 0.00% |
+
+   (`tools/lab/egrace.sh`; one of the 2,290 positions is 0.04% of winning chance. Both solvers prove 2,001 of them
+   within 8 s and agree on every one. MAGPIE's moves were made
+   on another machine of the same kind.) Next: stuck tiles, and starting from a lexicon pruned to the words
+   the remaining tiles can make.
 5. **Train on the real lexicon.** For CSW24, MAGPIE's leave values are used as is. For
    other lexicons, `train` with at least 500,000 games. On ENABLE, learned leaves were
    worth +39 points a game over no leave knowledge.
@@ -877,6 +887,11 @@ and `benchendgame` measure speed on fixed positions.
   halves, looks four plies ahead instead of two, and plays out to the end of the game from 13 tiles in the
   bag instead of 7. Against the search before it, it scored 50.8% (50.1 to 51.4) at 3 s a move over 16,000
   games and 50.9% (49.9 to 51.9) at 10 s over 6,000 ([section 18](experiments/README.md)).
+* **The endgame is played nearly without a mistake.** With the bag empty Tilefish now loses 0.04 points a turn at
+  0.1 s instead of 0.84. In matches of nothing but endgames it beats the solver before it: 50.35% (50.26 to 50.45) at
+  0.1 s a move, 50.11% (50.06 to 50.16) at 0.3 s and 50.04% (50.01 to 50.08) at 1 s. Over whole games that is one point
+  of score more a game, close to the limit of what shows in games won: 50.10% (49.63 to 50.56) over 32,000 and 50.77%
+  (50.11 to 51.42) over another 16,000 ([section 20](experiments/README.md)). It also keeps its time better than before.
 * **Timed searches keep to their time.** At 0.1 s a move the old search took 19 ms too long, or
   more, on one move in twenty. No batch is now planned to take more than half of the time left.
 * **Windows builds have 8 MB of stack**, as on Linux and macOS. The self-test, which has grown,

@@ -1579,6 +1579,132 @@ searches of 3 s and more of one thread's time. The gain is small, about three qu
 of the game: with 1 to 7 tiles in the bag it makes 1.6 points a game more, with 8 to 19 it gives up 0.9 of them. At 10 s alone
 it is not proven (the interval holds 50%); there the rule asked only that it does no harm.
 
+## 19. What the faster search is worth in games (registered 23 December 2026, before any game)
+
+**Why.** The search for the best play was rewritten in December 2026 (pull request #79): the same plays, found 2.6 to 3.8 times
+as fast. With a fixed amount of work nothing changes, so nothing here decides whether it is used; with a fixed time the
+engine now sees more deals, and this measures what they are worth.
+
+**What development positions say.** In 19,915 positions of 900 games between static players (`tools/duels.cpp`, seed 720001, no match
+games) the moves of both versions were valued on the same deals. If the gains of a game's turns simply add up, the
+faster search wins this many points of a hundred more (95%): **+1.45 ± 0.26 at 0.1 s a move, +0.62 ± 0.22 at 0.3 s and
++0.27 ± 0.15 at 1 s.** These are the predictions that the matches test.
+
+**Runs.** A is the engine at the commit that adds this section, B is `main` at `921c24e`, the version before; both `champion`,
+CSW24, one thread each, no history, played to full size, no interim looks.
+
+| Run | Time a move | Pairs | Seed |
+|---|---|---|---|
+| `faster-0.1s` | 0.1 s | 8,000 | 9824 |
+| `faster-0.3s` | 0.3 s | 8,000 | 9825 |
+| `faster-1s` | 1 s | 4,000 | 9826 |
+
+With a pair-score SD of 0.30 the 95% intervals are ±0.7, ±0.7 and ±0.9 points of score.
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`):
+the faster search is called stronger at a time a move only if the whole interval lies above 50%, and otherwise the result is
+"not told apart at this time". At 1 s the predicted gain is smaller than the interval, so that match can hardly
+prove it. All three are reported whatever they show.
+
+### Results of section 19 (23 December 2026): stronger at 0.1 and 0.3 s, not told apart at 1 s
+
+All three matches were played to full size, 40,000 games and 914,584 moves, without an illegal move, a crash or a fallback. The longest move
+passed 105% of its time in 1,017 games at 0.1 s, 205 at 0.3 s and 12 at 1 s, about as often for either side. Logs without the moves of the games: `faster-0.1s.jsonl.gz`, `faster-0.3s.jsonl.gz`,
+`faster-1s.jsonl.gz`. The match at 1 s was started once before and stopped before its first game, to free machines.
+
+| Run | Games | Score (95%) | Predicted | Points a game (95%) |
+|---|---|---|---|---|
+| [`faster-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51407279648) | 16,000 | **51.07%** (50.38 to 51.74) | 51.45 | +1.5 (+0.2 to +2.8) |
+| [`faster-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51407287713) | 16,000 | **50.71%** (50.07 to 51.35) | 50.62 | +1.4 (+0.2 to +2.6) |
+| [`faster-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51410920579) | 8,000 | 49.80% (49.01 to 50.58) | 50.27 | -0.4 (-1.9 to +1.0) |
+
+By the rule fixed beforehand the faster search is stronger at 0.1 and 0.3 s a move, and at 1 s the two are not told apart. Every
+prediction lies inside its interval.
+
+## 20. The new endgame solver (registered 23 December 2026, before any game)
+
+**Why.** The endgame solver was rewritten (`docs/HANDOVER.md`). On 2,290 endgames of games between static players, against the
+exact best move, it gives away 0.04 points a turn at 0.1 s instead of 0.84, and 0.04% of winning chance instead of 0.42%. With
+1.27 turns a player and game after the bag is empty, that predicts **+0.5 points of score in a hundred at 0.1 s, +0.2 at 0.3 s and
++0.1 at 1 s** in whole games.
+
+**Runs.** A is the engine at the commit that adds this section, B is the same engine with the solver before (`9c1702e`, pull
+request #79); both `champion`, CSW24, one thread each, no history, no interim looks. So small a gain drowns in the
+luck of a whole game, so in three of the four matches a static Tilefish plays both seats until the bag is empty and the engines
+play the endgame only, each from both sides.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `endgame-only-0.1s` | bag empty | 0.1 s | 8,000 | 9827 |
+| `endgame-only-0.3s` | bag empty | 0.3 s | 8,000 | 9828 |
+| `endgame-only-1s` | bag empty | 1 s | 4,000 | 9829 |
+| `endgame-games-0.1s` | the first move | 0.1 s | 16,000 | 9830 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`):
+the new solver becomes the default if the intervals of `endgame-only-0.1s` and `endgame-only-0.3s` both lie entirely above 50% and the
+lower ends of `endgame-only-1s` and `endgame-games-0.1s` are above 49.5%. Otherwise the old one stays. All four are
+reported whatever they show.
+
+### Added at 21:05 on 23 December 2026, before any game of it: `endgame-only-0.1s` again, with the time limit kept
+
+In the first three matches to end, two of the new solver's 40,000 games had a move far over its time, 0.87 and 0.64 s on a limit of
+0.1 s. In both the side to move held both blanks and had tens of thousands of plays, and the estimate of each one went through
+them all. The solver now finds plays in such a list by their tiles, which gives the same ones, and reads the clock after so much
+work instead of after so many steps. On 338 endgames with both blanks from those games it was at most 14 ms late, before up to 1,050 ms.
+
+Without a clock both choose the same moves, so the matches above stand for it. As one more check the first is played again: A is the engine
+at the commit that adds this text, B `9c1702e`, 8,000 pairs from an empty bag at 0.1 s, seed 9831. **Rule, fixed now:** the
+interval lies entirely above 50%, and no move of A takes more than 0.2 s. If not, the solver does not become the default yet.
+
+### Results of section 20 (23 December 2026): the new solver becomes the default
+
+All five matches were played to full size, 88,000 games, without an illegal move or a crash. Logs without the moves of the games:
+`endgame-only-0.1s.jsonl.gz`, `endgame-only-0.3s.jsonl.gz`, `endgame-only-1s.jsonl.gz`, `endgame-games-0.1s.jsonl.gz`, `endgame-again-0.1s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Longest move of A |
+|---|---|---|---|---|
+| [`endgame-only-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51432963100) | 16,000 | **50.35%** (50.26 to 50.45) | +0.9 (+0.8 to +1.0) | 0.87 s |
+| [`endgame-only-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51432969078) | 16,000 | **50.11%** (50.06 to 50.16) | +0.4 (+0.3 to +0.4) | 0.53 s |
+| [`endgame-only-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51432974603) | 8,000 | **50.04%** (50.01 to 50.08) | +0.1 (+0.1 to +0.1) | 1.65 s |
+| [`endgame-games-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51432979855) | 32,000 | 50.10% (49.63 to 50.56) | +1.0 (+0.2 to +1.9) | 1.04 s |
+| [`endgame-again-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51437560727), time limit kept | 16,000 | **50.38%** (50.29 to 50.48) | +0.9 (+0.9 to +1.0) | 0.12 s |
+
+The gains in the endgame-only matches are smaller than predicted: +0.35, +0.11 and +0.04 points of score instead of +0.5, +0.2 and +0.1.
+Why was not looked into.
+
+Six of the new solver's moves took more than twice their 0.1 s, two in the first match and four in the whole games, all from an empty bag; they are
+the fault described above, and the match with the time limit kept has none. Both rules are met.
+
+### Added at 21:50 on 23 December 2026, before any game of them: is the new solver on time everywhere?
+
+"Slow" above means more than half a second over. Counted more strictly, as moves later than 1.2 times the limit and 20 ms more, the new solver
+was late in 94 of the 32,000 whole games at 0.1 s and the one before in 6. All 95 late moves had a blank that was not on the board yet: 58 with the
+bag empty and 37 with one tile in it, where the pre-endgame solver calls the same endgame solver. So it is one cause in two places, and the
+repair is in the shared solver; but whole games, and endgames at 0.3 and 1 s, have not been played with it. They are now, with the engine that is to be merged
+(`tilefish.cpp` as at `782f87a`) against `9c1702e`, CSW24, one thread, no history, no interim looks:
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `endgame-ontime-games-0.1s` | the first move | 0.1 s | 8,000 | 9844 |
+| `endgame-ontime-0.3s` | bag empty | 0.3 s | 2,000 | 9845 |
+| `endgame-ontime-1s` | bag empty | 1 s | 2,000 | 9846 |
+
+**Rule, fixed now:** the solver is merged only if in each of the three it is late, by the stricter count, in no more games than the solver before
+plus 3 (a machine can stall under either), and no interval of its score lies entirely below 50%.
+
+**Results (23 December 2026): the rule is met in all three.** 24,000 games, no illegal move or crash. Logs without the moves of the games:
+`endgame-ontime-games-0.1s.jsonl.gz`, `endgame-ontime-0.3s.jsonl.gz`, `endgame-ontime-1s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before | Longest move, new and before |
+|---|---|---|---|---|---|
+| [`endgame-ontime-games-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51446149501) | 16,000 | 50.77% (50.11 to 51.42) | +1.4 (+0.2 to +2.6) | 1 and 1 | 0.14 and 0.16 s |
+| [`endgame-ontime-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51446156607) | 4,000 | 50.24% (50.10 to 50.39) | +0.6 (+0.5 to +0.7) | 0 and 0 | 0.32 and 0.37 s |
+| [`endgame-ontime-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51446163767) | 4,000 | 50.02% (50.00 to 50.06) | +0.2 (+0.1 to +0.2) | 0 and 0 | 1.01 and 1.05 s |
+
+The one late move of the new engine was in a simulation with 64 tiles in the bag. The 95 late positions, replayed five times at 0.1, 0.3 and 1 s
+([run](https://github.com/TilefishDev/TileFish/actions/runs/51446142797)), had 194 late moves in 1,425 with the solver as it was first played, none with the repaired one and none with the one before.
+These matches were made to look at the time, not to prove the score: the 32,000 whole games above gave 50.10%, these 16,000 give 50.77%.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
