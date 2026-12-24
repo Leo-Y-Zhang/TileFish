@@ -4585,11 +4585,11 @@ struct SimParams {
   // With 8 to `mid` tiles in the bag the search has two stages (Simulator::stages; 0: off).
   int mid = 0;
   int mid_plies = 2;        // turns after the move where the first stage stops and estimates the chance of winning
-  int mid_ride = 0;         // ... but goes on to the end of the game when so few tiles are left in the bag there (-1: never)
-  int mid_fit = 1;          // the estimate: 1 fitted to play-outs with so many tiles in the bag, 0 the win model
-  double mid_share = 0.3;   // the first stage's share of the time
+  int mid_ride = -1;        // ... but goes on to the end of the game when so few tiles are left in the bag there (-1: never)
+  int mid_on = 100;         // the second stage goes on to the end when no more than so many are left there, or stops too
+  double mid_share = 0.35;  // the first stage's share of the time
   int mid_go = 8;           // moves that go on to the second
-  double mid_tau = 0.015;   // how far off the estimate usually is, for one move
+  double mid_tau = 0.021;   // how far off the first stage's estimate usually is, for one move
   double mid_blur = 15;     // points by which a final spread is taken to be uncertain
   double mid_prior = 4;     // points by which static equity usually is off (0: it does not count)
   bool mid_even = true;     // deals in blocks that give every tile every place once
@@ -4883,7 +4883,8 @@ class Simulator {
 
   // The search with 8 to `mid` tiles in the bag, in two stages.  The first stops every play-out after a few turns and
   // estimates the chance of winning there: little luck in it, but the estimate errs by about mid_tau, differently for every move.
-  // The moves that do best go on to the second, which plays to the end, on the same deals: what the end says beyond the
+  // The moves that do best go on to the second, which plays to the end (or, with midon=N, only where N tiles or fewer are left
+  // in the bag at that point), on the same deals: what the end says beyond the
   // estimate (`corr`) is counted by how sure it is.  In both the better half goes on after a round.  Best first.
   SimResult stages(const Position& P, const std::vector<Move>& moves, const SimParams& sp, const OppModel* opp) const {
     SimResult R;
@@ -4940,8 +4941,7 @@ class Simulator {
             Mark m;
             m.plies = sp.mid_plies;
             m.ride = sp.mid_ride;
-            m.on = full;
-            m.fit = sp.mid_fit;
+            m.on = full ? sp.mid_on : -1;
             positions.fetch_add(simulate(P, starts[i], deal, moves[i], *gens[(size_t)tid], 1000, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w, 0,
                                          nullptr, 1000, sp.mid_blur, nullptr, &m),
                                 std::memory_order_relaxed);
@@ -5341,35 +5341,13 @@ class Simulator {
     }
   }
 
-  // Where the first stage of `stages` stops: how the play-out stands then, if it had to stop there, and what is to be known of it.
+  // Where a play-out of `stages` stops, after `plies` turns of the two sides, unless few enough tiles are in the bag then.
   struct Mark {
-    int plies = 2, ride = 0;  // the turns after the move; with `ride` tiles or fewer in the bag then, the game is played to the end
-    bool on = false;          // the others too, but with the estimate noted on the way
-    int fit = 1;
-    float win = 0, eq = 0;    // the estimate, for the player the search is for
+    int plies = 2;
+    int ride = -1;          // with so many tiles or fewer the end of the game is the estimate
+    int on = -1;            // with so many or fewer it is played to the end as well, for the result; with more the result is the estimate
+    float win = 0, eq = 0;  // the estimate, for the player the search is for
   };
-
-  // The chance of winning of the player to move after 2, 3 or 4 turns of a play-out, with bag tiles left: a logistic in the
-  // spread and in what the racks of both kept (`mine`, `theirs`), fitted for each number of tiles to 5,000 and more play-outs to
-  // the end (tools/lab/leaffit.py).  The win model has one weight for spread and leaves, and does not know that a leave is worth
-  // less, or more, with the bag nearly empty.
-  float stop_worth(int turns, int bag, float spread, float mine, float theirs, int unseen) const {
-    static constexpr float FIT[3][21][4] = {
-       {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
-        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
-        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
-       {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
-        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
-        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
-       {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
-        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, 
-        {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}};
-    if (bag >= 1 && bag <= 20) {
-      const float* f = FIT[std::max(0, std::min(2, turns - 2))][bag];
-      if (f[1] > 0) return 1.f / (1.f + std::exp(-(f[0] + f[1] * spread + f[2] * mine + f[3] * theirs)));
-    }
-    return wm_->win(spread + mine - theirs, unseen);
-  }
 
   // Returns the number of plies played (including the candidate).
   // `start` is P.board with the candidate already placed on it.  With `leaf`, the position
@@ -5448,11 +5426,14 @@ class Simulator {
         ridden = false;
         const int spread = sc[0] - sc[1], o = 1 - side;
         const float mine = side == 0 ? (float)spread : (float)-spread;
-        const float w = mark->fit ? stop_worth(mark->plies, bn - bp, mine, last_leave[side], last_leave[o], bn - bp + rk[o].n)
-                                  : wm_->win(mine + last_leave[side] - last_leave[o], bn - bp + rk[o].n);
+        const float w = wm_->win(mine + last_leave[side] - last_leave[o], bn - bp + rk[o].n);
         mark->win = side == 0 ? w : 1.f - w;
         mark->eq = (float)(spread - P.spread()) + last_leave[0] - last_leave[1];
-        if (!mark->on) return played;
+        if (bn - bp > mark->on) {
+          out_win = mark->win;
+          out_eq = mark->eq;
+          return played;
+        }
       }
       EvalCtx ctx;
       ctx.bag = bn - bp;
@@ -5461,7 +5442,7 @@ class Simulator {
       ctx.late = late;
       const Move m = egk > 0 && ctx.bag == 0 && eg_plies-- > 0 ? endgame_pick(b, rk[side], rk[1 - side], zeros, gen, egk)
                                              : gen.generate_best(b, rk[side], ctx);
-      const bool last = ply + 1 >= plies || (mark && !mark->on && ply + 1 == mark->plies && bn - bp - (m.type == MT_PLACE ? m.ntiles : 0) > mark->ride);
+      const bool last = ply + 1 >= plies || (mark && ply + 1 == mark->plies && bn - bp - (m.type == MT_PLACE ? m.ntiles : 0) > std::max(mark->ride, mark->on));
       play(side, m, !last || leaf, gen.rest());
       side = 1 - side;
     }
@@ -7244,7 +7225,7 @@ struct EngineConfig {
       else if (k == "mid") c.sim.mid = (int)clampd(v, 0, 100);
       else if (k == "midplies") c.sim.mid_plies = (int)clampd(v, 1, 40);
       else if (k == "midride") c.sim.mid_ride = (int)clampd(v, -1, 100);
-      else if (k == "midfit") c.sim.mid_fit = (int)clampd(v, 0, 1);
+      else if (k == "midon") c.sim.mid_on = (int)clampd(v, -1, 100);
       else if (k == "midshare") c.sim.mid_share = clampd(v, 0.01, 1);
       else if (k == "midgo") c.sim.mid_go = (int)clampd(v, 2, 1000);
       else if (k == "midtau") c.sim.mid_tau = clampd(v, 0.0001, 10);
