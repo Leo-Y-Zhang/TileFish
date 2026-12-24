@@ -228,7 +228,9 @@ jobs:
           grep -q "checksum 349.2837" sim.txt
           printf '%s\n' "position cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0" "go movetime 1000" quit |
             "$@" ./tilefish --quiet --threads 2 | tee move.txt
-          grep -q "^bestmove E5 AN" move.txt
+          # Three bingos there score the same and are worth the same to within a fifth of a per cent: a short
+          # search, on the emulated old processors above all, may choose any of them.
+          grep -qE "^bestmove E5 (ANTSIER|ANESTRI|RETSINA)" move.txt
           EOF
           cd "$PKG" && bash ../try.sh
       - name: The Intel half on Apple silicon, through Rosetta
@@ -262,7 +264,7 @@ jobs:
           tr -d '\r' < docs/PROGRAMMERS.md | awk '/^```python/{p=1; next} /^```/{p=0} p' > example.py
           if [ -f tilefish.exe ]; then sed -i 's|"./tilefish"|"tilefish.exe"|' example.py; python=python; else python=python3; fi
           $python example.py | tr -d '\r' | tee said.txt
-          grep -q "^simulation best: E5 AN" said.txt
+          grep -qE "^simulation best: E5 (ANTSIER|ANESTRI|RETSINA)" said.txt
           for i in 1 2; do # one thread, a fixed amount of work and a seed: the same answer every time
             printf '%s\n' "player champion:iters=2000,time=1000,seed=7" "cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0" "go json" quit |
               ./tilefish --quiet --threads 1 | grep '^{' | sed 's/"seconds":[0-9.]*//' > "same$i.txt"
