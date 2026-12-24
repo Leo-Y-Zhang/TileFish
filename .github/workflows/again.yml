@@ -1,0 +1,36 @@
+name: again
+# Starts a run again whose only trouble was that GitHub had no machine for a job. In December 2026 that ended 28 of 30
+# failed jobs of the self-test and the release, all on macOS: after about 15 minutes GitHub gives such a job up and notes
+# "The job was not acquired by Runner of type hosted even after multiple attempts". A job that failed by itself, or that
+# somebody cancelled, is left as it is. It starts a run again twice at most.
+on:
+  workflow_run:
+    workflows: [selftest, release, nightly]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start it again if only machines were missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -eu
+          R="repos/$GITHUB_REPOSITORY"
+          bad=$(gh api "$R/actions/runs/$RUN/jobs?filter=latest&per_page=100" --jq '.jobs[]|select(.conclusion!="success" and .conclusion!="skipped")|.id')
+          [ -n "$bad" ] || { echo "no job to start again"; exit 0; }
+          for job in $bad; do
+            if gh api "$R/check-runs/$job/annotations" --jq '.[].message' | grep -q "was not acquired by Runner"; then
+              echo "job $job: no machine"
+            else
+              echo "job $job ended for another reason; the run is left as it is"; exit 0
+            fi
+          done
+          gh api -X POST "$R/actions/runs/$RUN/rerun-failed-jobs"
+          echo "started again"
