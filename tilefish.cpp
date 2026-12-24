@@ -6768,15 +6768,16 @@ struct LateParams {
   double time_limit = 1;
   double share = 0.35;   // of the time for the static play-outs
   int first = 800;       // moves played out, at most
+  double cut = 0.5;      // share of them that goes on after each round
   int leaders = 48;      // moves that may be solved
   int look_k = 10;       // replies the opponent chooses from ...
   int look_n = 8;        // ... by so many play-outs of the last ones
   double look_gap = 30;  // ... if they are within so many points of the best by static equity
-  bool plain = false;    // ... without LATE_WORTH
+  bool plain = true;     // ... without LATE_WORTH
   double soft = 10;      // a final spread of a static play-out is off by so many points (one standard deviation)
   double off = 0.17;     // the static play-outs' share of wins is off by so much where it says a half
-  double part = 1;       // of what they say about the sets not solved, less the solved ones
-  double noise = 0.15;   // variance of what the solver says of a set, less that part
+  double part = 0.3;     // of what they say about the sets not solved, less the solved ones
+  double noise = 0.06;   // variance of what the solver says of a set, less that part
   double clear = 3;      // an endgame is decided at so many standard deviations
   int depth = 2;         // plies of an endgame's search, at most
   long work = 600;       // and its nodes
@@ -6848,7 +6849,7 @@ class LateSolver {
     // 1. Static play-outs.
     const double t1 = now_s(), s_end = t1 + lp.share * std::max(0.0, end_ - t1);
     int ns = 0, rounds = 1;
-    while (((int)in.size() >> rounds) > lp.leaders) ++rounds;
+    for (double x = lp.cut * (double)in.size(); x > lp.leaders; x *= lp.cut) ++rounds;
     if (lp.all) rounds = 1;
     for (int r = 0; r < rounds; ++r) {
       const double begin = now_s(), until = begin + (s_end - begin) / (rounds - r);
@@ -6868,7 +6869,7 @@ class LateSolver {
       for (int c : in) C[(size_t)c].ns = ns;
       if (r == 0) R.tried = (int)in.size();
       rank_static(C, in);
-      if (!lp.all) in.resize(std::min(in.size(), std::max((size_t)lp.leaders, (in.size() + 1) / 2)));
+      if (!lp.all) in.resize(std::min(in.size(), std::max((size_t)lp.leaders, (size_t)std::ceil(lp.cut * (double)in.size()))));
     }
     if (!lp.all) in.resize(std::min(in.size(), (size_t)lp.leaders));
     R.t_static = now_s() - t1;
@@ -7628,6 +7629,7 @@ struct EngineConfig {
       else if (k == "preplain") c.late.plain = v != 0;
       else if (k == "preoff") c.late.off = clampd(v, 0.001, 1);
       else if (k == "prepart") c.late.part = clampd(v, 0, 1);
+      else if (k == "precut") c.late.cut = clampd(v, 0.05, 0.95);
       else if (k == "prenoise") c.late.noise = clampd(v, 0.001, 1);
       else if (k == "preclear") c.late.clear = clampd(v, 0.1, 100);
       else if (k == "predepth") c.late.depth = (int)clampd(v, 0, 40);
