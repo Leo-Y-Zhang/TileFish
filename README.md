@@ -139,7 +139,7 @@ it, otherwise ENABLE, a free list that comes with it. For British English in Oxf
 `tilefish --lexicon OXENDICT.txt` or type `lexicon OXENDICT.txt` at the prompt; that list
 comes with Tilefish ([below](#british-english-in-oxford-spelling-oxendict)), and so does the
 Common English Lexicon (`--lexicon CEL.txt`, [below](#common-english-cel)). The ready-made
-programs run on any 64-bit processor.
+programs run on any 64-bit processor (v2.2.3 for Linux needs one from 2013 or later).
 
 **One page each:** [for players](docs/PLAYERS.md) (your word list, analysing a position or a whole
 game, reading the output) and [for programmers](docs/PROGRAMMERS.md) (building, the command
@@ -150,8 +150,8 @@ SmartScreen's warning has a "Run anyway" button (under "More info"); on a Mac, "
 System Settings, Privacy & Security. **Smart App Control** (Windows 11, on some new installations)
 may block the program outright, with no override; whether it does is decided file by file. On one
 such laptop the v2.2 program ran and v2.2.1, built from the same source, was blocked. If that
-happens, use the browser version above, which needs no download. What stands in for a
-signature is GitHub's build attestation, which shows that GitHub built the file from this source
+happens, use the browser version above, which needs no download. From the release
+after v2.2.3 on, GitHub's build attestation stands in for a signature: it shows that GitHub built the file from this source
 ([how to check it](docs/PLAYERS.md#check-the-download); on signing: [docs/windows.md](docs/windows.md)).
 
 ## What's in this folder
@@ -176,6 +176,7 @@ signature is GitHub's build attestation, which shows that GitHub built the file 
 | `tools/make_oxendict.py` | Rebuilds `OXENDICT.txt` from a pinned version of the English Speller Database. |
 | `tools/make_cel.py` | Rebuilds `CEL.txt` from a pinned version of the Common English Lexicon. |
 | `docs/PLAYERS.md`, `docs/PROGRAMMERS.md` | One page each: analysing games with Tilefish, and driving it from another program. `docs/example.gcg` is the game they use. |
+| `docs/SIU.md` | Tilefish as the engine of Macondo and of other programs that speak SIU. |
 | `docs/DISTRIBUTING.md` | What may be shared freely, what needs permission, and how to obtain it. |
 | `tools/referee.py` | Neutral referee for engine-vs-engine matches (its own rules code, paired games, parallel play). |
 | `tools/analyze.py` | Statistics for the referee's raw logs: wins, draws, losses, Elo and spread with intervals over deal pairs, and match lengths. |
