@@ -12,7 +12,7 @@ for d in sys.argv[1:]:
         n, ms = f.replace("\\", "/").split("/")[-1][6:].rsplit("-", 2)[:2]
         for l in open(f, encoding="utf-8"):
             i, m, s, dep, nodes, secs, pts = l.rstrip("\n").split("\t")
-            P[int(ms), n][int(i)] = (m, int(s), int(dep), int(nodes), float(secs), float(pts))
+            P[int(ms), n][int(i)] = (m, int(s), int(dep), int(nodes), max(float(secs), 1e-6), float(pts))
 best = {}
 for (i, m), v in val.items(): best[i] = max(best.get(i, -1e9), v[1])
 top = max(k[0] for k in P)
