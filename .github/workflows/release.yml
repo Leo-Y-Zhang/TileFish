@@ -43,6 +43,9 @@ jobs:
           fi
           pattern="^v${version//./\\.}([.-][0-9a-z.]+)?\$"
           [[ $TAG =~ $pattern ]] || { echo "the tag must be v$version or v$version.N, not '$TAG'"; exit 1; }
+          if [ "$PUBLISH" = true ] && [ -n "$(git ls-remote origin "refs/tags/$TAG")" ]; then
+            echo "$TAG exists already: a release is never made twice"; exit 1
+          fi
           echo "name=tilefish-$TAG" >> "$GITHUB_OUTPUT"
 
   build:
