@@ -2046,6 +2046,52 @@ the deals of the play-outs are then drawn from that guess and are not even, whic
 If only 0.1 s fails, the change is made for searches of 0.3 s and more, and the text says so. Otherwise nothing is changed. All three are reported whatever they show.
 Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100, one of 0.2 with 75 in 100.
 
+## 27. Two to seven tiles in the bag at 1 s and more: with a solver (registered 24 December 2026, 21:26, before any game)
+
+**Why.** Section 26 tries a choice among all legal moves with 2 to 7 tiles in the bag, and decides it for searches of less than a second. With more time there is a better way for the smallest bags. With 2, 3 or 4 tiles in the bag
+there are only 36, 120 or 330 sets of tiles that it can hold, few enough to ask the endgame solver who wins after each. At 1 s a lab version of both, the solver with 2 and 3 tiles, scored **50.62%** (50.41 to 50.83) against the engine of
+today in 20,000 trial games (seed 8603); on the same positions the choice among all moves alone scored 50.31% (50.11 to 50.51), so the solver adds 0.31 (0.11 to 0.50). At 0.3 s the solver added nothing (50.38%, 50.15 to 50.61, against
+50.41%, 50.20 to 50.63, without it).
+
+**The change** (`LateSolver`, the option `pre`). In a search for a move to play of a second or more, with 2 or 3 tiles in the bag, and with 4 if there are 3 seconds of one thread's time: every legal move is played out by static play for a few
+of the sets of tiles that the bag can hold, the better half for more, down to 24. For these the endgame solver says who wins once the bag is empty; after a move that leaves tiles in the bag the opponent first replies, seeing neither our rack
+nor the bag, with the best of up to ten plays by play-outs over the tiles it does not see. The next set always goes to a move for which the choice is still open, and the best few are searched deeper in the end. With more tiles, up to 7, the
+choice is that of section 26, and so it is where the solver has nothing to say. Hints, reviews, named moves, searches with a fixed number of iterations and positions with 8 tiles or more are as in section 26.
+
+**What the bench says.** The judged turns of section 26 with 2 to 4 tiles in the bag, points of winning chance lost a turn, one thread:
+
+| | 2 | 3 | 4 |
+|---|---|---|---|
+| 1 s, v2.2.4 | 2.77 | 2.45 | 2.18 |
+| 1 s, all moves (section 26) | 1.50 | 1.32 | 1.03 |
+| 1 s, the solver with 2 and 3 tiles | 0.42 | 0.72 | |
+| 3 s, v2.2.4 | 2.77 | 2.49 | 2.15 |
+| 3 s, all moves (section 26) | 1.50 | 1.35 | 0.92 |
+| 3 s, the solver with 2, 3 and 4 tiles | 0.36 | 0.44 | 0.51 |
+
+([run](https://github.com/TilefishDev/TileFish/actions/runs/51664668753), and [that of section 26](https://github.com/TilefishDev/TileFish/actions/runs/51635695786); with 2 and 3 tiles the solver was asked twice, the mean is given.) With 4 tiles the solver was set against the choice among all moves on the same turns, in
+[two](https://github.com/TilefishDev/TileFish/actions/runs/51657865890) [runs](https://github.com/TilefishDev/TileFish/actions/runs/51664668753): at 3 s it loses 0.45 less a turn (0.18 to 0.74) in the one and 0.49 (0.25 to 0.78) in the other, at 1 s 0.20 (-0.05 to 0.46) and 0.18 (-0.05 to 0.43). So with 4 tiles it waits for 3 seconds.
+All these turns also served to make the solver, so the numbers are hopes, not proof; the matches decide.
+The choice with 5 to 7 tiles is that of section 26, whose bench stands there.
+
+**Runs.** A is the engine at the commit that adds this section, B the one before both sections (`2b52c09`, whose engine is that of v2.2.4), so these matches measure the solver and the choice among all moves together. The play-outs from 20
+tiles of section 25 are in A too, but act only with 8 tiles or more in the bag, which no position here has. `champion`, CSW24, one thread each, no history, no interim looks. The positions are those of section 26,
+`experiments/positions-2-to-7.jsonl`; nothing about this change was chosen from games that begin there.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `solver-1s` | 2 to 7 tiles in the bag | 1 s | 19,952 | 9870 |
+| `solver-3s` | 2 to 7 tiles in the bag | 3 s | 10,000 | 9871 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the solver and the choice among all moves become the default for searches of a second and more if
+
+1. the interval of `solver-1s` lies entirely above 50%;
+2. the lower end of `solver-3s` is above 49.8%;
+3. in neither of the two it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+If only 3 s fails, the change is made for searches from 1 s to less than 3 s, and the text says so. Otherwise nothing is changed for searches of a second and more. Both are reported whatever they show.
+Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
