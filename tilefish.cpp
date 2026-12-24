@@ -5058,7 +5058,15 @@ class Simulator {
     return R;
   }
 
-  static double missed_worth(const Position&, const Move&, float) { return 0; }
+  // What a simulation of two plies misses of a move with 8 to 20 tiles in the bag, in units of the chance of winning in a level
+  // game: it thinks too much of the tiles kept.  Fitted to 1,700 moves of 400 turns that a slow judge has valued
+  // (tools/lab/midfit.py); tiles played, tiles left in the bag and static equity showed nothing sure.
+  double missed_worth(const Position& P, const Move& m, float best_equity) const {
+    Rack kept = P.rack;
+    kept.sub_all(m.used());
+    const int played = m.type == MT_PLACE ? m.ntiles : 0;
+    return -0.0011 * played - 0.00030 * (m.equity - best_equity) - 0.00181 * lt_->value(kept) + (played == 0 ? 0.0445 : 0);
+  }
 
   // The iterations to run before the clock is looked at again.  Batches (and pruning checks) grow with the
   // iterations done, so that their overhead stays small.  None is planned to take more than half of the time left:
