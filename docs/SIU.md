@@ -42,6 +42,8 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 - `go auto` picks the search for the position: simulation, one to three tiles in the bag, or endgame. `movetime` is a maximum. Without
   it the clocks in the position decide (CGP's `-tmr 600000/540000 -ti 5000`, milliseconds; the protocol itself has no
   clocks), and without those the level's own time, 12 seconds.
+- Of `movetime` 3% and 3 ms are kept back. What the engine does only with a second or with three of one thread's time (play-outs
+  to the end from 20 tiles in the bag; four plies ahead) therefore begins, with one thread, at `movetime 1035` and `3100`.
 - `go sim` takes `depth`, `iterations`, `candidates`, `top`, `movetime`, `only`, `also`, `useinference`, `seed` and
   `threads`; without a limit it runs until `stop`.
 - A word list is loaded before the position that needs it is answered, not during a search: `movetime` starts at `go`.

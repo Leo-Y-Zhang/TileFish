@@ -6639,8 +6639,8 @@ class EndgameSolver {
         }
       }
       if (!finished) {
-        // A move that beat the previous best in the unfinished iteration is trusted.
-        if (it_best > 0) {
+        // A move that beat the previous best in the unfinished iteration is trusted, unless all that is known is that both lose.
+        if (it_best > 0 && (!who || it_val > -p.lead - p.decided[1] - 1)) {
           best = root[(size_t)it_best];
           best_val = it_val;
         }
@@ -7252,7 +7252,7 @@ class LateSolver {
             const Cand& x = C[(size_t)in[i]];
             bool sure = false;
             win[i] = x.win[id];
-            if (!x.sure[id] && !verdict(h, x, (int)id, DEEP, win[i], sure)) return;
+            if (!x.sure[id] && (!verdict(h, x, (int)id, DEEP, win[i], sure) || now_s() >= end_)) return;  // cut short: not as deep as the others
           }
           for (size_t i = 0; i < few; ++i) C[(size_t)in[i]].win[id] = (float)win[i];  // for all of them, or for none
         }
@@ -7267,7 +7267,7 @@ class LateSolver {
     }
     for (size_t i = 0; i < in.size(); ++i) {
       const Cand& x = C[(size_t)in[i]];
-      if (!x.nw) continue;  // only static play has looked at it
+      if (!x.ns || (i && !x.nw)) continue;  // only static play has looked at it; the best is named all the same
       LateResult::Row w;
       w.move = x.m;
       w.sets = x.nw;
@@ -8324,8 +8324,8 @@ class Engine {
             }
           return D;
         }
-        D.report.push_back(fmt("simulated %d iterations, %d plies, %.1fs:", result.iterations,
-                               deep ? sp.deep_plies : sp.plies, result.seconds));
+        const std::string far = P.bag_n <= sp.playout_bag ? "played out to the end" : fmt("%d plies", deep ? sp.deep_plies : sp.plies);
+        D.report.push_back(fmt("simulated %d iterations, %s, %.1fs:", result.iterations, far.c_str(), result.seconds));
         return D;
       }
       if (cands.size() == 1) {
