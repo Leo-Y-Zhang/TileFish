@@ -24,7 +24,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -95,7 +95,7 @@ struct Table {  // one position
     return (int)C.size() - 1;
   }
 
-  int deals(int n) const { return P.bag_n == 2 ? 72 : n; }
+  int deals(int n) const { return P.bag_n == 2 ? 72 : P.bag_n == 1 ? 8 : P.bag_n == 0 ? 1 : n; }
 
   Deal deal(int k) const {
     std::vector<u8> t = pool;
@@ -103,7 +103,9 @@ struct Table {  // one position
       k = (k >= B0 ? k - B0 : k) % 72;
       std::swap(t[8], t[(size_t)(k / 8)]);
       std::swap(t[7], t[(size_t)(k % 8)]);
-    } else {
+    } else if (P.bag_n == 1) {
+      std::swap(t[7], t[(size_t)(k % 8)]);
+    } else if (P.bag_n > 2) {
       Rng rng(mix64(seed) ^ mix64((u64)k * 0x9E3779B97F4A7C15ULL + 77));
       for (size_t i = t.size() - 1; i > 0; --i) std::swap(t[i], t[rng.below((u32)i + 1)]);
     }
@@ -171,7 +173,7 @@ struct Table {  // one position
 
   // The final spread after C[c] on deal k.
   int spread(int judge, int c, int k) {
-    if (P.bag_n == 2 && k >= B0) k -= B0;
+    if (P.bag_n <= 2 && k >= B0) k -= B0;
     auto& mem = known[{judge, c}];
     const auto it = mem.find(k);
     if (it != mem.end()) return it->second;
@@ -528,6 +530,173 @@ void fit(const App& app, u64 seed, int first, int games, int step, int threads, 
   for (auto& x : pool) x.join();
 }
 
+// --- Where winning chance is lost, by phase: one random turn of every phase of a game ---------------------------------
+//  0: 70 tiles or more in the bag   1: 21 to 69   2: 8 to 20   (3: 2 to 7, `run` above)   4: one   5: none
+// The engine's move at 1 s and at 0.3 s, a search of `long` seconds with 100 plays, and a judge's choice.  With 8 tiles or more
+// the judge plays static moves to the end: 200 plays, the better ones on more and more deals; all four are then valued on
+// `roll` fresh deals, and in one turn of `jfrac` also on `jdeals` deals with both sides simulating (judge 1).  With one tile or
+// none every play is solved for every draw.
+int phase_of(int bag) { return bag >= 70 ? 0 : bag >= 21 ? 1 : bag >= 8 ? 2 : bag >= 2 ? 3 : bag == 1 ? 4 : 5; }
+
+struct Pick {
+  int game = 0, phase = 0;
+  double turns = 0;  // of this phase in the game, for each player
+  Position P;
+  std::string cgp;
+  std::vector<Move> moves;  // 1 s, 0.3 s, long
+};
+
+std::vector<Pick> picks_of(Tools& T, u64 seed, int k) {
+  Rng rng(mix64(seed) ^ mix64(0x70686173ULL + (u64)k * 0x9E3779B97F4A7C15ULL));
+  Game g;
+  g.reset(rng);
+  std::vector<Pick> all[6];
+  for (int turn = 0; !g.over && turn < 100; ++turn) {
+    Position P = Position::from_game(g);
+    P.has_opp_last = false;
+    Pick x;
+    x.game = k;
+    x.phase = phase_of(P.bag_n);
+    x.P = P;
+    x.cgp = to_cgp(g, "", true);
+    all[x.phase].push_back(x);
+    Move m;
+    if (P.bag_n == 0) {
+      EndgameParams ep;
+      ep.time_limit = 1e9;
+      ep.max_nodes = 3000;
+      ep.tt_bits = 18;
+      m = T.eg.solve(P.board, P.rack, P.unseen, P.zeros, ep).best;
+    } else if (P.bag_n == 1) {
+      const PegResult R = T.peg.solve(P, 16, 0.2, 1);
+      if (!R.rows.empty()) m = R.rows[0].move;
+    } else {
+      const std::vector<Move> c = T.sim.candidates(P, 10);
+      if (!c.empty()) m = T.sim.run(P, c, champion(60, mix64(seed ^ (u64)(100 * k + turn)))).cands[0].move;
+    }
+    g.apply(T.app.lex, m, rng);
+  }
+  std::vector<Pick> out;
+  for (int f = 0; f < 6; ++f)
+    if (f != 3 && !all[f].empty()) {
+      Pick x = all[f][rng.below((u32)all[f].size())];
+      x.turns = all[f].size() / 2.0;
+      out.push_back(x);
+    }
+  return out;
+}
+
+std::string judge_pick(Tools& T, const Pick& x, u64 seed) {
+  const Position& P = x.P;
+  const double t0 = now_s();
+  Table G(T, P, mix64(seed ^ (u64)(10 * x.game + x.phase) * 0x9E3779B97F4A7C15ULL));
+  const auto put = [](std::vector<Move>& v, const Move& m) {
+    for (const Move& y : v)
+      if (y.same_as(m)) return;
+    v.push_back(m);
+  };
+  const auto static_ends = [&](std::vector<Move> v, int deals, int part) {  // both sides static to the end, on the same deals
+    if (v.size() == 1) v.push_back(v[0]);
+    SimParams sp = champion(deals, G.seed + 1000 * (u64)part);
+    sp.halve = false;
+    sp.min_iterations = 1 << 30;
+    sp.plies = 1000;
+    return T.sim.run(P, v, sp).cands;
+  };
+  const auto value = [](const SimCandidate& c) { return c.mean_win() + 0.0008 * c.mean_eq(); };
+  std::string v, j;
+  if (P.bag_n >= 8) {
+    std::vector<Move> list = T.sim.candidates(P, 200);
+    for (const Move& m : x.moves) put(list, m);
+    const int steps[3][2] = {{64, 40}, {300, 10}, {2500, 1}};
+    for (int q = 0; q < 3; ++q) {
+      std::vector<SimCandidate> r = static_ends(list, steps[q][0], q + 1);
+      std::stable_sort(r.begin(), r.end(), [&](const SimCandidate& a, const SimCandidate& b) { return value(a) > value(b); });
+      list.clear();
+      for (int i = 0; i < steps[q][1] && i < (int)r.size(); ++i) list.push_back(r[(size_t)i].move);
+      if (q < 2)
+        for (const Move& m : x.moves) put(list, m);
+    }
+    std::vector<Move> four = x.moves, once;
+    four.push_back(list[0]);
+    for (const Move& m : four) put(once, m);
+    const std::vector<SimCandidate> r = static_ends(once, (int)opt["roll"], 9);
+    const bool deep = once.size() > 1 && mix64((u64)x.game * 7 + (u64)x.phase) % (u64)opt["jfrac"] == 0;
+    for (const Move& m : four) {
+      for (const auto& c : r)
+        if (c.move.same_as(m)) {
+          v += fmt("%s[%.5f,%.2f]", v.empty() ? "" : ",", c.mean_win(), c.mean_eq());
+          break;
+        }
+      if (deep) {
+        const Table::Mean a = G.mean(1, G.add(m), B0, (int)opt["jdeals"]);
+        j += fmt("%s[%.5f,%.2f]", j.empty() ? "" : ",", a.win, a.points - P.spread());
+      }
+    }
+    if (once.size() == 1) j = "\"same\"";
+  } else {
+    std::vector<Move> list = T.sim.candidates(P, 1500);
+    if (P.bag_n == 1) {  // the better ones by static play to the end, and those the solver likes with ten seconds
+      std::vector<SimCandidate> r = static_ends(list, 64, 1);
+      std::stable_sort(r.begin(), r.end(), [&](const SimCandidate& a, const SimCandidate& b) { return value(a) > value(b); });
+      list.clear();
+      for (size_t i = 0; i < r.size() && i < 25; ++i) list.push_back(r[i].move);
+      const PegResult R = T.peg.solve(P, 200, 10, 1);
+      for (size_t i = 0; i < R.rows.size() && i < 8; ++i) put(list, R.rows[i].move);
+    } else {
+      EndgameParams ep;  // the solver's own best with a hundred times the nodes
+      ep.time_limit = 1e9;
+      ep.max_nodes = 400000;
+      ep.tt_bits = 18;
+      list = {T.eg.solve(P.board, P.rack, P.unseen, P.zeros, ep).best};
+    }
+    for (const Move& m : x.moves) put(list, m);
+    std::vector<Table::Mean> w;
+    int best = 0;
+    opt["nodes2"];  // (15000)
+    for (size_t i = 0; i < list.size(); ++i) {
+      w.push_back(G.mean(2, G.add(list[i]), 0, G.deals(1)));
+      if (w[i].all() > w[(size_t)best].all()) best = (int)i;
+    }
+    for (int q = 0; q < 4; ++q)
+      for (size_t i = 0; i < list.size(); ++i)
+        if (q < 3 ? list[i].same_as(x.moves[(size_t)q]) : (int)i == best) {
+          v += fmt("%s[%.5f,%.2f]", v.empty() ? "" : ",", w[i].win, w[i].points - P.spread());
+          break;
+        }
+  }
+  return fmt("{\"g\":%d,\"phase\":%d,\"turns\":%.1f,\"bag\":%d,\"spread\":%d,\"cgp\":\"%s\",\"v\":[%s],\"j1\":[%s],\"secs\":%.1f}", x.game, x.phase, x.turns,
+             P.bag_n, P.spread(), x.cgp.c_str(), v.c_str(), j.c_str(), now_s() - t0);
+}
+
+void phases(const App& app, u64 seed, int first, int games, int step, int threads, double secs, const std::vector<EngineConfig>& ask) {
+  std::vector<std::unique_ptr<Engine>> engine;
+  std::vector<std::unique_ptr<Tools>> tools;
+  for (int t = 0; t < threads; ++t) {
+    engine.emplace_back(new Engine(&app.lex, &app.leaves, &app.wm));
+    tools.emplace_back(new Tools(app));
+  }
+  const double t0 = now_s();
+  for (int from = first; from < games && now_s() - t0 < secs; from += 8 * step) {
+    std::vector<std::vector<Pick>> by(8);
+    parallel(8, threads, [&](size_t i, int t) { by[i] = picks_of(*tools[(size_t)t], seed, from + (int)i * step); });
+    std::vector<Pick> all;
+    for (auto& v : by) all.insert(all.end(), v.begin(), v.end());
+    for (int q = 0; q < 2; ++q)  // its own moves on a quiet machine, a thread a core; then the long search on all
+      parallel(all.size(), q ? threads : std::max(1, threads / 2), [&](size_t i, int t) {
+        const auto play = [&](size_t a) { all[i].moves.push_back(engine[(size_t)t]->choose(all[i].P, ask[a]).move); };
+        if (q) play(2);
+        else play(0), play(1);
+      });
+    std::stable_sort(all.begin(), all.end(), [](const Pick& a, const Pick& b) { return a.phase < b.phase; });
+    std::vector<std::string> out(all.size());
+    parallel(all.size(), threads, [&](size_t i, int t) { out[i] = judge_pick(*tools[(size_t)t], all[i], seed); });
+    for (const std::string& x : out) std::printf("%s\n", x.c_str());
+    std::fflush(stdout);
+    std::fprintf(stderr, "games from %d done after %.0f s\n", from, now_s() - t0);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -558,6 +727,11 @@ int main(int argc, char** argv) {
     EngineConfig::parse(spec, cfg, err);
     return cfg;
   };
+  if (mode == "phases") {
+    phases(app, seed, piece, games, pieces, threads, secs,
+           {config("champion:time=1"), config("champion:time=0.3"), config("champion:cands=100,time=" + std::to_string(opt["long"]))});
+    return 0;
+  }
   std::vector<EngineConfig> ask = {config("champion:time=1"), config("champion:time=1"), config("champion:time=0.3"),
                                config("champion:cands=100,time=" + std::to_string(opt["long"]))};
   if (const char* v = std::getenv("VARIANTS")) {  // more players, by their settings, with ";" between
