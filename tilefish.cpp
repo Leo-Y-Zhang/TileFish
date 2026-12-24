@@ -2805,7 +2805,15 @@ struct EvalCtx {
   const float* late = nullptr;
 };
 // What leaving 0 to 7 tiles in the bag is worth beside the leave value, in points.
-inline float LATE_WORTH[EvalCtx::LATE] = {0, 0, 0, 0, 0, 0, 0, 0};
+struct LateWorth {
+  float of[EvalCtx::LATE];
+  LateWorth times(double share) const {
+    LateWorth w = *this;
+    for (float& x : w.of) x *= (float)share;
+    return w;
+  }
+};
+constexpr LateWorth LATE_WORTH = {{-11.f, 10.f, 10.5f, 7.f, 1.5f, -2.f, -5.f, -1.f}};
 
 // Tunable static-evaluation constants.
 struct StaticParams {
@@ -4555,6 +4563,7 @@ struct SimParams {
   // With playout_bag tiles or fewer in the bag static equity adds LATE_WORTH: 1 when it chooses the candidates, 2 in the
   // play-outs, 3 in both.
   int late_worth = 0;
+  double late_share = 1;  // ... times this
   // A second judge of the finalists (docs/NEURAL.md, `nnblend`): the evaluation net looks at the
   // positions where their play-outs stop, beside the win model.  With more than playout_bag
   // tiles in the bag only.
@@ -4762,7 +4771,8 @@ class Simulator {
     const int plies = P.bag_n <= sp.playout_bag ? std::max(sp.plies, 40) : sp.plies;
     const int egk = P.bag_n <= sp.playout_bag ? sp.eg_k : 0;
     const double blur = P.bag_n <= sp.playout_bag ? sp.end_blur : 0;
-    const float* const late = P.bag_n <= sp.playout_bag && (sp.late_worth & 2) ? LATE_WORTH : nullptr;
+    const LateWorth worth = LATE_WORTH.times(sp.late_share);
+    const float* const late = P.bag_n <= sp.playout_bag && (sp.late_worth & 2) ? worth.of : nullptr;
     RackPrior prior;
     const RackPrior* kp = nullptr;
     if (keep_active(P, sp, opp)) {
@@ -6937,6 +6947,7 @@ struct EngineConfig {
       else if (k == "egplies") c.sim.eg_plies = (int)clampd(v, 0, 1000);
       else if (k == "blur") c.sim.end_blur = clampd(v, 0, 1000);
       else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
+      else if (k == "lateshare") c.sim.late_share = clampd(v, -10, 10);
       else if (k == "win") c.sim.win_objective = v != 0;
       else if (k == "eg") c.endgame = v != 0;
       else if (k == "egtime") c.endgame_time = v;
@@ -7174,7 +7185,8 @@ class Engine {
       // Near the end the static ranking is a weaker guide, so more candidates may be kept.
       const int ncand = P.bag_n <= cfg.sim.playout_bag && cfg.sim.late_candidates > 0 ? cfg.sim.late_candidates
                                                                                      : cfg.sim.max_candidates;
-      const float* const late = P.bag_n <= cfg.sim.playout_bag && (cfg.sim.late_worth & 1) ? LATE_WORTH : nullptr;
+      const LateWorth worth = LATE_WORTH.times(cfg.sim.late_share);
+      const float* const late = P.bag_n <= cfg.sim.playout_bag && (cfg.sim.late_worth & 1) ? worth.of : nullptr;
       std::vector<Move> cands = cfg.cands.empty() ? sim_.candidates(P, ncand, &generated, has_keep ? &keep : nullptr, late) : cfg.cands;
       const double t_gen = now_s() - t_start;
       if (cands.size() > 1) {

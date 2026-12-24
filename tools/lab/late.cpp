@@ -24,7 +24,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -141,7 +141,11 @@ struct Table {  // one position
     Q.opp_score = theirs;
     Q.zeros = zeros;
     Q.derive();
-    if (judge == 0 || judge == 3) return T.gen.generate_best(b, me, Simulator::ctx_for(Q));
+    if (judge == 0 || judge == 3) {
+      EvalCtx ctx = Simulator::ctx_for(Q);
+      if (opt["table"] > 0) ctx.late = LATE_WORTH.of;  // `fit` again, with players who know the table
+      return T.gen.generate_best(b, me, ctx);
+    }
     const u64 key = mix64(h ^ rack_hash(me) ^ (u64)judge);
     const auto it = plans.find(key);
     if (it != plans.end()) return it->second;
