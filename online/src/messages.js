@@ -43,6 +43,15 @@ export function read(data, kinds) {
   return out;
 }
 
+// The number of a message that was refused, if it has one, so that the page knows which.
+export function idOf(data) {
+  if (typeof data !== "string" || data.length > LONGEST) return undefined;
+  try {
+    const { id } = JSON.parse(data);
+    return whole(0, 1e9)(id) ? id : undefined;
+  } catch { return undefined; }
+}
+
 const SAY = {
   bad_message: "That message made no sense to the server.",
   old_page: "This page is out of date: please reload it.",

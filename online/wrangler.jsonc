@@ -1,0 +1,19 @@
+// Settings of the server on Cloudflare (Workers free plan).  See README.md.
+{
+  "name": "tilefish-online",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "build": { "command": "node tools/make-lists.js" },
+  "rules": [{ "type": "Data", "globs": ["**/*.dawg"], "fallthrough": false }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "LOBBY", "class_name": "LobbyObject" },
+      { "name": "GAMES", "class_name": "GameObject" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["LobbyObject", "GameObject"] }],
+  "ratelimits": [{ "name": "CONNECTIONS", "namespace_id": "2701", "simple": { "limit": 60, "period": 60 } }],
+  // Nothing about visitors is logged.
+  "observability": { "enabled": false }
+}

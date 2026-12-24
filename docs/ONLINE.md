@@ -109,6 +109,7 @@ never sent to any server log.
   live game here, offer to go back to it: its clock is running.
 - `{"t":"offers","add":[OFFER],"gone":[ID],"online":7}`: changes to the list.
 - `{"t":"start","game":ID,"opponent":PLAYER,"clock","rated","lexicon"}`: open the game socket now.
+  It is the answer (with `id`) to the `seek`, `accept` or `join` that made the game.
   A daily game whose maker is away waits for them under `games`.
 - `{"t":"turn","game":ID,"yourTurn":true,"deadline":DATE}`: a daily game moved on.
 - `{"t":"over","game":ID}`: one of your games ended (seen from the lobby).
@@ -231,4 +232,5 @@ hour for each player.
 ## 8. Trying it on one machine
 
 `node online/dev/server.js` (Node 24 or later, nothing to install) runs the same lobby and game
-code on `ws://localhost:8788`, with everything in memory. `--fast` shortens the waits.
+code on `ws://localhost:8788`, with everything in memory: two browser windows, one of them private,
+are two players.

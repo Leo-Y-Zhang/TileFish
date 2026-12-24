@@ -1,7 +1,7 @@
 // Glicko-2 (Mark Glickman, "Example of the Glicko-2 system", 2022), with every game a rating
 // period of its own.  A rating is {r, rd, v, at}: the rating, its deviation, the volatility and
 // when it was last updated.  The deviation grows again while a player does not play.
-const SCALE = 173.7178, TAU = 0.5, PERIOD = 4.7 * 86400000;  // about five weeks from 50 to 65
+const SCALE = 173.7178, TAU = 0.5, PERIOD = 4.7 * 86400000;  // (a year without games takes a deviation of 50 to about 105)
 export const NEW = { r: 1500, rd: 350, v: 0.06, at: 0 };
 const MIN_R = 400, MIN_RD = 45, MAX_RD = 350, PROVISIONAL = 110;
 
