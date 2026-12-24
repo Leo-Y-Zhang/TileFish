@@ -172,6 +172,28 @@ Macondo on the `fresh-9200` deals (needs ≥ 52.25%: met, +1.88 points over the 
 same deals, −4.25 to +8.12). The play-outs changed the choice in about 21% of middle-game
 moves, but no effect shows either way. The default stays.
 
+## Downloads and releases
+**A rehearsal costs nothing and publishes nothing:** `gh workflow run release.yml --ref BRANCH` builds the
+four archives, writes `SHA256SUMS` and the software list, and unpacks and runs each archive on other
+machines than the one that built it: checksum, self-test, the fixed-work checksum, a player's own list, and
+every command of `docs/PLAYERS.md` and the Python example of `docs/PROGRAMMERS.md` as written there. A
+release is the same run from `main` with `publish=true` and a tag, and only the owner starts it. It also makes
+GitHub's build attestation, which no rehearsal can try, as it goes into a public log; it is made and checked before
+the release, so a failure there publishes nothing.
+
+**Why the Linux archives are built on Ubuntu 24.04 with `-march=x86-64`.** `ubuntu-latest` became Ubuntu 26.04, whose
+compiler and C library are for processors from 2013 on (x86-64-v3); a static program takes that library
+along, so v2.2.3 for Linux stops with an illegal instruction on anything older (Ivy Bridge, 2012). The
+rehearsal runs the archive as an AMD Opteron of 2003 and an ARM Cortex-A53, emulated. A build for newer
+processors was measured and dropped: x86-64-v3 gives 4% more positions a second (81,510 against 78,480 on
+one core, best of six), and one more file to choose wrongly.
+
+**What `go`, `sim` and `review` say** is held by `tools/test_output.py`. The margin of the difference between two plays
+(`SimCandidate::se_between`) counts the draws they share, so it is smaller than their own margins suggest. A
+play that looks weaker early on gets few tries, which left 4 points of win% of doubt about a move
+someone had really played: `go SECS include MOVE` and `review` therefore try that move and the best one alone,
+equally often (`App::duel`). The search for a move to play is untouched, as is the browser version's review.
+
 ## Defaults
 Since 22 December 2026 a search for a move to play that may take up to a second of one thread's
 time is shared out by halves (`halve`; section 15: 52.38% at 0.1 s, 51.28% at 0.3 s, 49.99% at 1 s

@@ -4625,6 +4625,27 @@ struct SimCandidate {
   double se_eq() const { return se(eq); }
   double se_win() const { return se(win); }
   double objective(bool win_obj, double tb) const { return win_obj ? mean_win() + tb * mean_eq() : mean_eq(); }
+  // Standard error of the difference between two candidates' mean win.  They share the draws they were both tried
+  // on, so that part of the luck cancels; the one tried more often has the rest of its draws to itself.
+  static double se_between(const SimCandidate& a, const SimCandidate& b) {
+    if (a.n < b.n) return se_between(b, a);
+    if (b.n < 2) return NAN;
+    const double w = (double)b.n / a.n;
+    double s = 0, s2 = 0, r = 0, r2 = 0;
+    for (int i = 0; i < b.n; ++i) {
+      const double d = w * a.win[i] - b.win[i];
+      s += d;
+      s2 += d * d;
+    }
+    for (int i = b.n; i < a.n; ++i) {
+      r += a.win[i];
+      r2 += (double)a.win[i] * a.win[i];
+    }
+    const int rest = a.n - b.n;
+    double var = std::max(0.0, s2 / b.n - s / b.n * (s / b.n)) / (b.n - 1);
+    if (rest > 1) var += (1 - w) * (1 - w) * std::max(0.0, r2 / rest - r / rest * (r / rest)) / (rest - 1);
+    return std::sqrt(var);
+  }
 
  private:
   double se(const std::vector<float>& v) const {
@@ -6767,6 +6788,7 @@ struct EngineConfig {
   std::string leaves_file;  // optional per-player data (matches between trained sets)
   std::string win_file;
   std::string include;      // analysis only: this move is simulated too, even if the cut drops it
+  bool margins = false;     // analysis only: the rows carry margins of error
   std::vector<Move> cands;  // these candidates only, when the caller names them (SIU)
   Rack opp_has;             // tiles the opponent is known to hold: dealt instead of inferred ones (SIU)
   int endgame_bits = 20;    // EndgameParams::tt_bits
@@ -6850,6 +6872,7 @@ struct EngineConfig {
         c.halve_up_to = 0;
       }
       else if (k == "threads") c.threads = (int)clampd(v, 1, MAX_THREADS);
+      else if (k == "seed") c.sim.seed = std::strtoull(kv.second.c_str(), nullptr, 10);  // the same draws every time (0: other ones)
       else if (k == "z") c.sim.prune_z = v;
       else if (k == "tau") c.sim.shrink_tau = clampd(v, 0, 1e9);
       else if (k == "keep") c.sim.keep = clampd(v, 0, 1);
@@ -6879,10 +6902,33 @@ struct DecisionRow {
   double static_eq = NAN;  // static equity
   double value = NAN;      // simulated spread gain / exact endgame value / expected pre-endgame spread
   double win = NAN;        // win probability (0..1)
-  double win_se = NAN, eq_se = NAN;  // standard errors of a simulation's `win` and `value`
-  int iterations = -1;     // simulation iterations spent on this move
+  int iterations = -1;     // simulation iterations spent on this move (0: not searched, value and win are NaN)
   bool pruned = false;
+  // With EngineConfig::margins, 95% margins of error of `value`, of `win`, and of win minus the first row's win.
+  double value_err = NAN, win_err = NAN, gap_err = NAN;
 };
+// A simulation's candidates as rows, best first.
+inline std::vector<DecisionRow> sim_rows(const SimResult& R, bool margins) {
+  std::vector<DecisionRow> rows;
+  for (const auto& c : R.cands) {
+    DecisionRow row;
+    row.move = c.move;
+    row.static_eq = c.static_eq;
+    row.iterations = c.n;
+    row.pruned = !c.active;
+    if (c.n > 0) {
+      row.value = c.mean_eq();
+      row.win = c.mean_win();
+    }
+    if (margins && c.n > 1) {
+      row.value_err = 1.96 * c.se_eq();
+      row.win_err = 1.96 * c.se_win();
+      if (&c != &R.cands[0]) row.gap_err = 1.96 * SimCandidate::se_between(R.cands[0], c);
+    }
+    rows.push_back(row);
+  }
+  return rows;
+}
 
 struct Decision {
   Move move;
@@ -6903,6 +6949,12 @@ inline std::string jnum(double v, int prec = 4) {
   std::ostringstream o;
   o << std::setprecision(prec) << v;
   return o.str();
+}
+
+// Above a pre-endgame's table, for a reader.
+inline std::string peg_heading(const Position& P) {
+  return fmt("each play tried with each of the %d tiles the bag may hold (win: with how many it wins; spread: points gained, on average):",
+             P.unseen.n);
 }
 
 // Analysis of a given move in a solved or searched endgame: its value among the root moves.
@@ -7008,9 +7060,12 @@ class Engine {
       }
       return D;
     }
+    Move keep;
+    std::string keep_err;
+    const bool has_keep = !cfg.include.empty() && parse_move(P.board, cfg.include, keep, keep_err);
     // 2. Pre-endgame with one tile in the bag.
     if (P.bag_n == 1 && cfg.preendgame) {
-      const PegResult pr = peg_.solve(P, cfg.peg_candidates, cfg.peg_time, cfg.threads, verbose);
+      const PegResult pr = peg_.solve(P, cfg.peg_candidates, cfg.peg_time, cfg.threads, verbose, has_keep ? &keep : nullptr);
       if (pr.rows.empty()) {  // not even one candidate solved in time: static play
         D.move = gen.generate_best(P.board, P.rack, ctx);
         D.method = "static (pre-endgame out of time)";
@@ -7046,6 +7101,7 @@ class Engine {
           row.static_eq = r.move.equity;
           D.rows.push_back(row);
         }
+        D.report.push_back(peg_heading(P));
         for (size_t i = 0; i < std::min<size_t>(5, pr.rows.size()); ++i)
           D.report.push_back(fmt("  %-24s win %5.1f%%  spread %+6.1f", move_str(P.board, pr.rows[i].move).c_str(),
                                  100 * pr.rows[i].win, pr.rows[i].spread));
@@ -7056,9 +7112,6 @@ class Engine {
     // 3. Simulation.
     if (cfg.simulate) {
       int generated = 0;
-      Move keep;
-      std::string keep_err;
-      const bool has_keep = !cfg.include.empty() && parse_move(P.board, cfg.include, keep, keep_err);
       // Near the end the static ranking is a weaker guide, so more candidates may be kept.
       const int ncand = P.bag_n <= cfg.sim.playout_bag && cfg.sim.late_candidates > 0 ? cfg.sim.late_candidates
                                                                                      : cfg.sim.max_candidates;
@@ -7235,26 +7288,9 @@ class Engine {
             << ",\"total\":" << jnum(now_s() - t_start) << "}}";
           D.info = o.str();
         }
-        for (const auto& c : result.cands) {
-          DecisionRow row;
-          row.move = c.move;
-          row.static_eq = c.static_eq;
-          row.value = c.mean_eq();
-          row.win = c.mean_win();
-          row.win_se = c.se_win();
-          row.eq_se = c.se_eq();
-          row.iterations = c.n;
-          row.pruned = !c.active;
-          D.rows.push_back(row);
-        }
+        D.rows = sim_rows(result, cfg.margins);
         D.report.push_back(fmt("simulated %d iterations, %d plies, %.1fs:", result.iterations,
                                deep ? sp.deep_plies : sp.plies, result.seconds));
-        for (size_t i = 0; i < std::min<size_t>(8, result.cands.size()); ++i) {
-          const auto& c = result.cands[i];
-          D.report.push_back(fmt("  %-24s static %6.1f  sim %+6.1f  win %5.1f%%  (%d it)%s",
-                                 move_str(P.board, c.move).c_str(), c.static_eq, c.mean_eq(), 100 * c.mean_win(), c.n,
-                                 c.active ? "" : " pruned"));
-        }
         return D;
       }
       if (cands.size() == 1) {
@@ -8330,6 +8366,7 @@ struct App {
   Analysis (the current position)
     new                   new random game             board      show the position
     cgp CGP               set a position (see README) showcgp    print it as CGP
+                          (showcgp all: with both racks, also what the player to move cannot know)
     gcg FILE [N]          load a game record (Woogles/Quackle .gcg); N = before move N
     savegcg FILE          save the current game (e.g. after `play`) as .gcg
     review FILE [SECS]    game review: every move vs the engine's choice (win% and spread lost)
@@ -8339,7 +8376,8 @@ struct App {
     sim [SECS]            Monte-Carlo simulation of the top candidates
     endgame [SECS]        solve the endgame (bag must be empty)
     peg [SECS]            pre-endgame solver (1 tile in the bag)
-    go [SECS] [json]      what the engine would play here, with its analysis
+    go [SECS] [include MOVE]   what the engine would play here, with its analysis, and what it thinks of MOVE
+    go [SECS] json [include MOVE]
                           (json: one machine-readable line, for GUIs and broadcasts)
     position cgp CGP      engine protocol: set a position ...
     go movetime MS        ... and answer "bestmove <move>" (see tools/referee.py)
@@ -8366,7 +8404,7 @@ struct App {
     quit
 Player SPECs: static (no search), static+ (static + endgame solvers), sim (fast search),
 champion (full strength).  Options: time=S iters=N plies=N cands=N threads=N win=0|1
-eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,plies=3
+eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N seed=N   e.g.  champion:time=30,plies=3
 )";
   }
 
@@ -8481,22 +8519,32 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
   }
 
   // One-line JSON description of an analysis (for GUIs, broadcast overlays, scripts).
-  std::string decision_json(const Position& P, const Decision& D) {
+  std::string rows_json(const Position& P, const std::vector<DecisionRow>& rows) {
     std::ostringstream o;
-    o << "{\"position\":" << json_str(to_cgp(game, lex.name, true)) << ",\"method\":" << json_str(D.method)
-      << ",\"exact\":" << (D.exact ? "true" : "false") << ",\"seconds\":" << json_num(D.seconds, 2)
-      << ",\"best\":" << json_str(move_str(P.board, D.move)) << ",\"moves\":[";
-    for (size_t i = 0; i < D.rows.size(); ++i) {
-      const auto& r = D.rows[i];
+    o << '[';
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const auto& r = rows[i];
       Rack leave = P.rack;
       if (r.move.type != MT_PASS) leave.sub_all(r.move.used());
       if (i) o << ',';
       o << "{\"move\":" << json_str(move_str(P.board, r.move)) << ",\"score\":" << (r.move.type == MT_PLACE ? r.move.score : 0)
         << ",\"leave\":" << json_str(leave.str()) << ",\"static\":" << json_num(r.static_eq, 2)
         << ",\"value\":" << json_num(r.value, 2) << ",\"win\":" << json_num(r.win, 4)
-        << ",\"iterations\":" << r.iterations << ",\"pruned\":" << (r.pruned ? "true" : "false") << '}';
+        << ",\"iterations\":" << r.iterations << ",\"pruned\":" << (r.pruned ? "true" : "false");
+      if (!std::isnan(r.win_err)) o << ",\"valueMargin\":" << json_num(r.value_err, 2) << ",\"winMargin\":" << json_num(r.win_err, 4);
+      if (!std::isnan(r.gap_err)) o << ",\"gapMargin\":" << json_num(r.gap_err, 4);
+      o << '}';
     }
     o << ']';
+    return o.str();
+  }
+  // `versus`: the best play and one that was asked about (`go 10 json include MOVE`).
+  std::string decision_json(const Position& P, const Decision& D, const std::vector<DecisionRow>& versus = {}) {
+    std::ostringstream o;
+    o << "{\"position\":" << json_str(to_cgp(game, lex.name, true)) << ",\"method\":" << json_str(D.method)
+      << ",\"exact\":" << (D.exact ? "true" : "false") << ",\"seconds\":" << json_num(D.seconds, 2)
+      << ",\"best\":" << json_str(move_str(P.board, D.move)) << ",\"moves\":" << rows_json(P, D.rows);
+    if (!versus.empty()) o << ",\"include\":" << rows_json(P, versus);
     if (!D.line.empty()) {
       o << ",\"line\":[";
       for (size_t i = 0; i < D.line.size(); ++i) o << (i ? "," : "") << json_str(D.line[i]);
@@ -8506,14 +8554,75 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     return o.str();
   }
 
-  void cmd_go(double secs, bool verbose, bool json = false) {
+  // The first `most` candidates of a simulation, for a reader.
+  static void print_sim(const Position& P, const std::vector<DecisionRow>& rows, size_t most) {
+    std::cout << "  #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters\n";
+    std::string close;
+    bool dropped = false;
+    for (size_t i = 0; i < std::min(most, rows.size()); ++i) {
+      const DecisionRow& r = rows[i];
+      dropped |= r.pruned && r.iterations > 0;
+      Rack keeps = P.rack;
+      if (r.move.type != MT_PASS) keeps.sub_all(r.move.used());
+      std::cout << fmt("%3zu  %-24s %4d  %-7s %7.1f", i + 1, move_str(P.board, r.move).c_str(),
+                       r.move.type == MT_PLACE ? r.move.score : 0, keeps.str().c_str(), r.static_eq);
+      if (r.iterations < 1) {
+        std::cout << "   not searched\n";
+        continue;
+      }
+      const double gap = r.win - rows[0].win;
+      const auto margin = [](double e) { return std::isnan(e) ? std::string(" (  ? )") : fmt(" (%4.1f)", e); };
+      std::cout << fmt("   %5.1f", 100 * r.win) << margin(100 * r.win_err)
+                << (i ? fmt("   %+5.1f", 100 * gap) + margin(100 * r.gap_err) : std::string(15, ' '))
+                << fmt("   %+6.1f", r.value) << margin(r.value_err) << fmt("  %6d%s\n", r.iterations, r.pruned ? "  dropped" : "");
+      if (i && gap >= -r.gap_err) close += (close.empty() ? "" : ", ") + std::to_string(i + 1);
+    }
+    std::cout << "(+/-) is the 95% margin of error."
+              << (dropped ? " dropped = looked weaker early on, so got less of the time.\n" : "\n");
+    if (!close.empty()) std::cout << "Not settled against #1, within the margin: " << close << ".\n";
+  }
+
+  // `a` against `b`, both to the end of the time: rows for `a` and `b`.  In a search for the best play one that
+  // looks weaker soon gets no more tries, which leaves a wide margin on how much weaker it is.  `infer`: guess the
+  // opponent's rack from their last play, as Engine::choose does and a review does not.
+  std::vector<DecisionRow> duel(const Position& P, const Move& a, Move b, double secs, bool infer) {
+    const double t0 = now_s();
+    OppModel opp;
+    if (infer && cfg.inference) {
+      InferenceParams ip = cfg.inf;
+      ip.time_limit = std::min(ip.time_limit, 0.25 * secs);
+      opp = eng().inference().infer(P, ip);
+    }
+    SimParams sp = cfg.sim;
+    sp.threads = threads;
+    sp.time_limit = std::max(0.02, secs - (now_s() - t0));
+    sp.prune_z = 1e9;
+    if (cfg.deep_from > 0 && secs * threads >= cfg.deep_from - 1e-9) {  // as far ahead as Engine::choose looks then
+      sp.plies = 4;
+      sp.playout_bag = 13;
+    }
+    b.equity = MoveGen(&lex, &leaves).equity_of(b, P.rack, Simulator::ctx_for(P));
+    SimResult R = eng().simulator().run(P, {a, b}, sp, opp.empty() ? nullptr : &opp);
+    if (!R.cands[0].move.same_as(a)) std::swap(R.cands[0], R.cands[1]);
+    return sim_rows(R, true);
+  }
+
+  void cmd_go(double secs, bool verbose, bool json = false, const std::string& include = "") {
     if (!need_lex()) return;
     if (game.over) {
       std::cout << "The game is over.\n";
       return;
     }
+    Move asked;
+    std::string err;
+    if (!include.empty() && !human_move_ok(include, asked, err)) {
+      std::cout << "error: " << err << "\n";
+      return;
+    }
     Position P = Position::from_game(game);
     EngineConfig c = cfg;
+    c.margins = true;
+    if (P.bag_n == 1) c.include = include;
     c.threads = threads;
     c.sim.threads = threads;
     if (secs > 0) {
@@ -8521,14 +8630,50 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       c.endgame_time = secs;
       c.peg_time = secs;
     }
-    Decision D = eng().choose(P, c, verbose && !json);
+    if (!include.empty()) c.sim.time_limit /= 2;  // the other half is for the comparison
+    Decision D = eng().choose(P, c, verbose && !json && P.bag_n != 1);
+    // The move asked about: beside the best play, by the same means.
+    std::vector<DecisionRow> versus;
+    if (!include.empty() && !D.rows.empty()) {
+      DecisionRow row;
+      row.move = asked;
+      const auto at = std::find_if(D.rows.begin(), D.rows.end(), [&](const DecisionRow& r) { return r.move.same_as(asked); });
+      int value;
+      if (D.move.same_as(asked)) {
+        row = D.rows[0];
+      } else if (P.bag_n == 0) {  // its row holds only a bound
+        if (endgame_value_after(P, asked, c.endgame_time, value)) {
+          row.value = value;
+          row.win = P.spread() + value > 0 ? 1.0 : P.spread() + value == 0 ? 0.5 : 0.0;
+        }
+      } else if (P.bag_n == 1) {
+        if (at != D.rows.end()) row = *at;
+      } else {
+        versus = duel(P, D.move, asked, c.sim.time_limit, true);
+      }
+      if (versus.empty()) versus = {D.rows[0], row};
+    }
     if (json) {
-      std::cout << decision_json(P, D) << std::endl;
+      std::cout << decision_json(P, D, versus) << std::endl;
       return;
     }
     for (const auto& line : D.report) std::cout << line << "\n";
+    if (D.method == "simulation") print_sim(P, D.rows, 8);
     std::cout << "best: " << move_str(P.board, D.move) << (D.move.type == MT_PLACE ? fmt("  (%d)", D.move.score) : "")
               << "   [" << D.method << "]\n";
+    if (versus.empty()) return;
+    const std::string mine = move_str(P.board, asked);
+    if (D.move.same_as(asked)) {
+      std::cout << "Your move " << mine << " is its choice too.\n";
+    } else if (versus[1].iterations > 0) {
+      std::cout << "Your move " << mine << " against it, " << versus[1].iterations << " iterations each:\n";
+      print_sim(P, versus, 2);
+    } else if (std::isnan(versus[1].value)) {
+      std::cout << "Your move " << mine << " was not solved in the time.\n";
+    } else {
+      std::cout << fmt("Your move %s: win %.1f%%, value %+.1f; its choice: win %.1f%%, value %+.1f\n", mine.c_str(), 100 * versus[1].win,
+                       versus[1].value, 100 * versus[0].win, versus[0].value);
+    }
   }
 
   // Engine protocol: answers "bestmove <move>" (see tools/referee.py).
@@ -8600,13 +8745,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     const SimResult R = sim.run(P, cands, sp, opp.empty() ? nullptr : &opp);
     std::cout << fmt("%d iterations, %d plies, %.1fs, %.0f positions/s\n", R.iterations, sp.plies, R.seconds,
                      R.positions / std::max(1e-9, R.seconds));
-    std::cout << "   move                        static   sim-eq (+/-)     win%  (+/-)   iters\n";
-    for (size_t i = 0; i < R.cands.size(); ++i) {
-      const auto& c = R.cands[i];
-      std::cout << fmt("%2zu. %-26s %6.1f  %+7.1f (%4.1f)  %5.1f%% (%4.1f)  %5d%s\n", i + 1, move_str(P.board, c.move).c_str(),
-                       c.static_eq, c.mean_eq(), 1.96 * c.se_eq(), 100 * c.mean_win(), 196 * c.se_win(), c.n,
-                       c.active ? "" : "  x");
-    }
+    print_sim(P, sim_rows(R, true), R.cands.size());
   }
 
   void cmd_endgame(double secs) {
@@ -8647,6 +8786,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       return;
     }
     const PegResult R = eng().preendgame().solve(P, cfg.peg_candidates, secs > 0 ? secs : cfg.peg_time, threads, false);
+    std::cout << peg_heading(P) << "\n";
     for (size_t i = 0; i < std::min<size_t>(12, R.rows.size()); ++i)
       std::cout << fmt("%2zu. %-26s win %5.1f%%  spread %+6.1f%s\n", i + 1, move_str(P.board, R.rows[i].move).c_str(),
                        100 * R.rows[i].win, R.rows[i].spread, R.rows[i].exact ? "" : "  (depth-limited)");
@@ -9397,10 +9537,12 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     std::string move;
     int score;
     double win, value;
+    bool settled = true;  // false: dropped early by a simulation, so its numbers are rough
   };
   struct ReviewVerdict {
     Move best;
     double win_loss = 0, eq_loss = 0, best_win = 0.5;
+    double win_err = NAN;  // a simulation's 95% margin of error of win_loss
     std::string method;
     bool exact = false;
     std::vector<ReviewAlt> alts;
@@ -9578,10 +9720,11 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       v.method = "simulation";
       for (size_t r = 0; r < sr.cands.size() && r < 5; ++r)
         v.alts.push_back({move_str(P.board, sr.cands[r].move), sr.cands[r].move.type == MT_PLACE ? sr.cands[r].move.score : 0,
-                          sr.cands[r].mean_win(), sr.cands[r].mean_eq()});
+                          sr.cands[r].mean_win(), sr.cands[r].mean_eq(), sr.cands[r].active});
       for (const auto& c : sr.cands) {
         if (c.move.same_as(actual)) {
           win_loss = std::max(0.0, sr.cands[0].mean_win() - c.mean_win());
+          if (&c != &sr.cands[0]) v.win_err = 1.96 * SimCandidate::se_between(sr.cands[0], c);
           eq_loss = std::max(0.0, sr.cands[0].mean_eq() - c.mean_eq());
           v.played_win = c.mean_win();
           v.played_value = c.mean_eq();
@@ -9607,7 +9750,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
     o << "{\"ok\":true,\"n\":" << n << ",\"rack\":" << json_str(P.rack.str())
       << ",\"played\":" << json_str(move_str(P.board, actual)) << ",\"best\":" << json_str(move_str(P.board, v.best))
       << ",\"same\":" << (same ? "true" : "false") << ",\"winLoss\":" << json_num(v.win_loss, 4)
-      << ",\"valueLoss\":" << json_num(v.eq_loss, 2) << ",\"bestWin\":" << json_num(v.best_win, 4)
+      << (std::isnan(v.win_err) ? "" : ",\"winMargin\":" + json_num(v.win_err, 4)) << ",\"valueLoss\":" << json_num(v.eq_loss, 2)
+      << ",\"bestWin\":" << json_num(v.best_win, 4)
       << ",\"method\":" << json_str(v.method) << ",\"exact\":" << (v.exact ? "true" : "false")
       << ",\"bestScore\":" << (v.best.type == MT_PLACE ? v.best.score : 0)
       << ",\"playedScore\":" << (actual.type == MT_PLACE ? actual.score : 0)
@@ -9646,7 +9790,13 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       return;
     }
     std::cout << fmt("Reviewing %s: %zu lines, %.1fs per move, %d thread(s)\n", path.c_str(), ev.size(), secs, threads);
-    std::cout << "  #  P  rack      played                     score  engine prefers              win% lost  spread lost  P1 win%\n";
+    std::cout << "  #  P  rack      played                     score  engine prefers              win% lost (+/-)  spread lost  P1 win%\n";
+    // The moves that cost most, beyond the margin of error: what a player will want to look at again.
+    struct Costly {
+      double loss;
+      std::string text;
+    };
+    std::vector<Costly> costly;
     double lost_win[2] = {0, 0}, lost_eq[2] = {0, 0};
     int moves[2] = {0, 0}, best_count[2] = {0, 0};
     for (size_t k = 0; k < ev.size(); ++k) {
@@ -9675,6 +9825,12 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       ReviewVerdict v;
       if (!review_position(P, actual, secs, v)) continue;
       const Move best = v.best;
+      if (v.method == "simulation" && !best.same_as(actual)) {
+        const std::vector<DecisionRow> r = duel(P, best, actual, secs, false);
+        v.win_loss = std::max(0.0, r[0].win - r[1].win);
+        v.eq_loss = std::max(0.0, r[0].value - r[1].value);
+        v.win_err = r[1].gap_err;
+      }
       double win_loss = v.win_loss, eq_loss = v.eq_loss;
       const double best_win = v.best_win;
       const int p = e.player;
@@ -9686,17 +9842,32 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       lost_win[p] += win_loss;
       lost_eq[p] += eq_loss;
       const double p1_win = p == 0 ? best_win : 1.0 - best_win;
-      std::cout << fmt("%3zu  %d  %-8s  %-26s %4d   %-26s %6.1f  %8.1f    %5.1f%s\n", k + 1, p + 1, P.rack.str().c_str(),
+      const bool sure = std::isnan(v.win_err) || win_loss > v.win_err;
+      std::cout << fmt("%3zu  %d  %-8s  %-26s %4d   %-26s %6.1f %-7s  %8.1f    %5.1f%s\n", k + 1, p + 1, P.rack.str().c_str(),
                        move_str(P.board, actual).c_str(), actual.type == MT_PLACE ? actual.score : 0,
-                       best.same_as(actual) ? "=" : move_str(P.board, best).c_str(), 100 * win_loss, eq_loss, 100 * p1_win,
-                       win_loss >= 0.05 ? "  ??" : (win_loss >= 0.02 ? "  ?" : ""))
+                       best.same_as(actual) ? "=" : move_str(P.board, best).c_str(), 100 * win_loss,
+                       std::isnan(v.win_err) ? "" : fmt("(%4.1f)", 100 * v.win_err).c_str(), eq_loss, 100 * p1_win,
+                       win_loss < 0.02 ? "" : (!sure ? "  (?)" : (win_loss >= 0.05 ? "  ??" : "  ?")))
                 << std::flush;
+      if (win_loss >= 0.02 && sure) {
+        std::string text = fmt("%3zu  player %d with %s played %s for %d: %.1f%% to win. Stronger:\n", k + 1, p + 1, P.rack.str().c_str(),
+                               move_str(P.board, actual).c_str(), actual.type == MT_PLACE ? actual.score : 0, 100 * (best_win - win_loss));
+        for (size_t i = 0; i < v.alts.size() && i < 3; ++i)
+          if (v.alts[i].settled && v.alts[i].win > best_win - win_loss && v.alts[i].move != move_str(P.board, actual))
+            text += fmt("       %-26s %4d   %5.1f%%   %+.1f points\n", v.alts[i].move.c_str(), v.alts[i].score, 100 * v.alts[i].win, v.alts[i].value);
+        costly.push_back({win_loss, text});
+      }
     }
     for (int p = 0; p < 2; ++p)
       if (moves[p])
         std::cout << fmt("Player %d: %d moves, engine's choice %d times, total win%% lost %.1f, spread lost %.1f (%.1f per move)\n",
                          p + 1, moves[p], best_count[p], 100 * lost_win[p], lost_eq[p], lost_eq[p] / moves[p]);
-    std::cout << "(? = cost 2-5% win probability, ?? = more than 5%)\n";
+    std::cout << "(? = cost 2-5% win probability, ?? = more than 5%, (?) = that much, but within the margin of error)\n";
+    std::stable_sort(costly.begin(), costly.end(), [](const Costly& x, const Costly& y) { return x.loss > y.loss; });
+    if (costly.size() > 5) costly.resize(5);
+    std::cout << (costly.empty() ? "\nNo move cost 2% or more beyond the margin of error.\n" : "\nThe moves that cost most:\n");
+    for (const Costly& c : costly) std::cout << c.text;
+    if (!costly.empty()) std::cout << "To look at one again: gcg " << path << " N, then go 30 include MOVE.\n";
   }
 
   void cmd_selftest(bool quick);
@@ -9815,7 +9986,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
       if (args.empty()) std::cout << "usage: savegcg FILE\n";
       else std::cout << (save_gcg(game, args[0], lex.name) ? "saved " + args[0] + "\n" : "error: cannot write\n");
     } else if (cmd == "showcgp") {
-      std::cout << to_cgp(game, lex.name) << "\n";
+      // While tiles are in the bag the other rack is unknown (this program dealt it itself), so it is left out.
+      std::cout << to_cgp(game, lex.name, game.bag.n > 0 && to_lower(rest) != "all") << "\n";
     } else if (cmd == "rack") {
       Rack r;
       std::string err;
@@ -9861,7 +10033,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N   e.g.  champion:time=30,
         } else secs = to_num(args[i]);
       }
       if (protocol) cmd_go_protocol(secs, include);
-      else cmd_go(secs, true, json);
+      else cmd_go(secs, true, json, include);
     } else if (cmd == "auto") {
       if (!need_lex()) return true;
       const int n = args.empty() ? 1 : std::max(1, to_int(args[0]));
@@ -10489,6 +10661,34 @@ inline void App::cmd_selftest(bool quick) {
       }
     }
     check(wrong == 0 && tested == 3, fmt("two-stage simulation: legal finalist chosen, other rows pruned (%d positions)", tested));
+  }
+  // 7a. The margin of error between two plays is the spread that repeated searches show: plays tried equally often and
+  //     not, on draws that decide much of both results.
+  {
+    Rng rr(99);
+    double worst = 1;
+    for (const int n : {400, 100}) {
+      double s = 0, s2 = 0, said = 0;
+      const int times = 3000;
+      for (int t = 0; t < times; ++t) {
+        SimCandidate a, b;
+        a.n = 400;
+        b.n = n;
+        for (int i = 0; i < a.n; ++i) {
+          const double luck = rr.uniform();
+          a.win.push_back(0.7 * luck + 0.3 * rr.uniform() > 0.45);
+          if (i < n) b.win.push_back(0.7 * luck + 0.3 * rr.uniform() > 0.5);
+        }
+        const double d = a.mean_win() - b.mean_win();
+        s += d;
+        s2 += d * d;
+        said += SimCandidate::se_between(t % 2 ? a : b, t % 2 ? b : a);
+      }
+      const double seen = std::sqrt(s2 / times - s / times * (s / times));
+      const double ratio = said / times / seen;
+      if (std::abs(ratio - 1) > std::abs(worst - 1) || n == 400) worst = ratio;
+    }
+    check(std::abs(worst - 1) < 0.06, fmt("margin of error between two plays: %.2f of the spread seen in 3,000 repeats", worst));
   }
   // 7b. A second judge of the finalists (nnblend) sees whole positions, changes nothing when it
   //     agrees with the win model, and brings a finalist it prefers to the top, by its weight.
@@ -11644,6 +11844,7 @@ class Siu {
     c.sim.halve = sim && s.seconds > 0 && !iterations && s.only.empty() && s.also.empty();
     c.sim.threads = c.threads;
     c.endgame_bits = hash_bits_;
+    c.margins = true;
     c.opp_has = known_;
     if (known_.n > 0) c.preendgame = false;  // the simulation deals the tiles that are known
     c.cands = s.only;
@@ -11667,6 +11868,8 @@ class Siu {
     return keep.n ? keep.str() : "-";
   }
   std::string sim_line(const Move& m, double win, double win_se, double eq, double eq_se, int iters, bool pruned) const {
+    for (double* x : {&win, &win_se, &eq, &eq_se})
+      if (!std::isfinite(*x)) *x = 0;  // not tried, or only once
     return "info sim move " + write_move(P_.board, m) + " score " + std::to_string(m.score) + " leave " + tail(m) +
            fmt(" wp %.2f wpse %.2f eq %.2f eqse %.2f iters %d%s", 100 * win, 100 * win_se, eq, eq_se, iters, pruned ? " pruned 1" : "");
   }
@@ -11751,7 +11954,7 @@ class Siu {
       std::vector<std::pair<Move, std::string>> rows;
       for (const DecisionRow& r : D.rows) {
         iters = std::max(iters, r.iterations);
-        rows.push_back({r.move, sim_line(r.move, r.win, r.win_se, r.value, r.eq_se, r.iterations, r.pruned)});
+        rows.push_back({r.move, sim_line(r.move, r.win, r.win_err / 1.96, r.value, r.value_err / 1.96, r.iterations, r.pruned)});
       }
       const char* why = g_stopped > 0 ? "stop" : iters >= c.sim.max_iterations || c.sim.time_limit > 9e4 ? "iterations" : "movetime";
       say(fmt("info sim status %s iters %d time %ld threads %d", why, iters, ms(), c.threads));

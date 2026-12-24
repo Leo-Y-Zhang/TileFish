@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""What the analysis commands tell a reader: python3 tools/test_output.py ./tilefish
+
+Run in the repository's folder.  It reads docs/example.gcg with ENABLE.txt and takes about 15 seconds.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+
+BIN = sys.argv.pop(1) if len(sys.argv) > 1 else "./tilefish"
+if os.name == "nt" and not BIN.endswith(".exe"):
+    BIN = os.path.abspath(BIN) + ".exe"
+GAME = "docs/example.gcg"
+
+
+def run(*commands):
+    done = subprocess.run([BIN, "--quiet", "--threads", "2", "--lexicon", "ENABLE.txt"], text=True, check=True,
+                          input="\n".join(commands + ("quit",)), stdout=subprocess.PIPE, timeout=300)
+    return done.stdout
+
+
+def rows_of(text):
+    """The table of `go` and `sim`: number -> the rest of its line."""
+    return {int(m[1]): m[2] for m in re.finditer(r"^ *(\d+)  ((?:\d+[A-O]|[A-O]\d+|exch|pass).*)$", text, re.M)}
+
+
+class Output(unittest.TestCase):
+    def test_plays_never_searched_have_no_numbers(self):
+        seen = 0
+        for move in (1, 3, 5, 7):
+            analysis = json.loads(run(f"gcg {GAME} {move}", "go 0.2 json").split("\n")[1])
+            for i, m in enumerate(analysis["moves"]):
+                if m["iterations"] == 0:
+                    seen += 1
+                    self.assertIsNone(m["win"], m)
+                    self.assertIsNone(m["value"], m)
+                elif m["iterations"] > 1:
+                    self.assertGreaterEqual(m["winMargin"], 0)
+                    self.assertGreater(m["valueMargin"], 0)
+                    self.assertEqual("gapMargin" in m, i > 0)
+        self.assertGreater(seen, 0, "no such play, so nothing was tested")
+
+    def test_table_of_go(self):
+        rows = rows_of(run(f"gcg {GAME} 3", "go 0.2"))
+        self.assertEqual(list(rows), [1, 2, 3, 4, 5, 6, 7, 8])
+        for row in rows.values():
+            self.assertRegex(row, r"not searched$|\d \( *\d+\.\d\) +\+?-?\d+\.\d \( *\d+\.\d\) +\d+(  dropped)?$|\? \)")
+
+    def test_and_my_move(self):
+        text = run(f"gcg {GAME} 3", "go 2 include exch E")
+        self.assertRegex(text, r"\nYour move exch E against it, \d+ iterations each:\n")
+        best, mine = rows_of(text.split("Your move")[1]).values()
+        self.assertTrue(mine.startswith("exch E "), mine)
+        self.assertEqual(best.split()[-1], mine.split()[-1], text)  # neither was dropped, so both were tried equally often
+        self.assertIn("2L NO is its choice too", run(f"gcg {GAME} 23", "go 1 include 2L NO"))
+        both = json.loads(run(f"gcg {GAME} 3", "go 1 json include exch E").split("\n")[1])["include"]
+        self.assertEqual(both[1]["move"], "exch E")
+        self.assertEqual(both[0]["iterations"], both[1]["iterations"])
+        self.assertLess(both[1]["win"] + both[1]["gapMargin"], both[0]["win"])
+        self.assertIn("error: you do not hold", run(f"gcg {GAME} 3", "go 1 include exch Z"))
+        self.assertIn("error:", run(f"gcg {GAME} 3", "go 1 json include QQQ"))
+
+    def test_and_my_move_at_the_end(self):
+        text = run(f"gcg {GAME} 23", "go 5 include pass")  # the bag is empty
+        self.assertRegex(text, r"Your move pass: win .*, value -?\+?\d+\.0; its choice: win 100\.0%, value \+24\.0\n")
+        # One tile in the bag, and a play that is not among the first five shown.
+        solved = json.loads(run(f"gcg {GAME} 21", "go 5 json").split("\n")[1])
+        self.assertEqual(solved["method"], "pre-endgame")
+        move = solved["moves"][6]["move"]
+        text = run(f"gcg {GAME} 21", f"go 5 include {move}")
+        self.assertRegex(text, r"\nYour move " + re.escape(move) + r": win \d+\.\d%, value [-+]\d+\.\d; its choice: ")
+
+    def test_the_same_answer_every_time(self):
+        # As docs/PROGRAMMERS.md says it: one thread, a fixed amount of work and a seed.
+        def answer(seed):
+            text = run("threads 1", f"player champion:iters=2000,time=1000,seed={seed}", f"gcg {GAME} 3", "go json")
+            analysis = json.loads(next(line for line in text.split("\n") if line.startswith("{")))
+            analysis.pop("seconds")
+            return analysis
+        self.assertEqual(answer(7), answer(7))
+        self.assertNotEqual(answer(7), answer(8))
+
+    def test_the_other_rack_is_not_shown_as_known(self):
+        cgp = "15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0"
+        self.assertIn(cgp + " lex", run("cgp " + cgp, "showcgp"))
+        self.assertRegex(run("cgp " + cgp, "showcgp all"), r" AEINRST/[A-Z?]{7} 5/0 0")
+
+    def test_review(self):
+        text = run(f"review {GAME} 0.3")
+        self.assertIn("win% lost (+/-)", text)
+        lines = [r for r in text.split("\n") if re.match(r" *\d+  [12]  ", r)]
+        self.assertGreater(len(lines), 20)
+        sure = {}
+        for line in lines:
+            m = re.search(r" (\d+\.\d) (?:\( *(\d+\.\d)\))? +\d+\.\d +\d+\.\d(?:  (\S+))?$", line)
+            self.assertTrue(m, line)
+            loss, margin = float(m[1]), m[2]
+            if m[3] in ("?", "??"):
+                self.assertTrue(margin is None or loss >= float(margin), line)
+                sure[int(line.split()[0])] = loss
+            elif m[3] == "(?)":
+                self.assertLessEqual(loss, float(margin), line)
+            else:
+                self.assertLessEqual(loss, 2.0, line)
+        # The list at the end: the same moves, costliest first, at most five.
+        listed = [int(n) for n in re.findall(r"^ *(\d+)  player [12] with .* played .* to win\. Stronger:$", text, re.M)]
+        self.assertEqual(len(listed), min(5, len(sure)), text)
+        losses = [sure[n] for n in listed]
+        self.assertEqual(losses, sorted(sure.values(), reverse=True)[:5])
+        for n, played, better in re.findall(r"^ *(\d+)  player [12] with \S+ played (.*?) for \d+: .*\n((?:       .*\n)+)", text, re.M):
+            self.assertNotIn(f"       {played} ", better, f"move {n}")
+        self.assertIn("go 30 include MOVE" if sure else "No move cost 2% or more", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

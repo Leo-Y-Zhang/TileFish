@@ -124,7 +124,8 @@ device, and browsers that offer it can install it as an app. Which word lists ar
 
 1. **Download** the zip for your computer from the
    [latest release](https://github.com/TilefishDev/TileFish/releases/latest)
-   (Windows, macOS or Linux) and unzip it.
+   (Windows, macOS or Linux) and unzip it. How to check that it is the one GitHub built from
+   this source: [docs/PLAYERS.md](docs/PLAYERS.md#check-the-download).
 2. **Start** `tilefish` (double-click `tilefish.exe` on Windows, `./tilefish` elsewhere)
    and type `play` to play it at full strength, or `help`.
 3. **Tournament lists** are their publishers' copyright, so Tilefish neither includes nor
@@ -138,17 +139,20 @@ it, otherwise ENABLE, a free list that comes with it. For British English in Oxf
 `tilefish --lexicon OXENDICT.txt` or type `lexicon OXENDICT.txt` at the prompt; that list
 comes with Tilefish ([below](#british-english-in-oxford-spelling-oxendict)), and so does the
 Common English Lexicon (`--lexicon CEL.txt`, [below](#common-english-cel)). The ready-made
-programs run on any recent computer.
+programs run on any 64-bit processor (v2.2.3 for Linux needs one from 2013 or later).
 
-**Windows and unsigned programs.** The downloads are not code-signed yet. SmartScreen's
-warning has a "Run anyway" button (under "More info"). **Smart App Control** (Windows 11,
-on some new installations) may block the program outright, with no override; whether it
-does is decided file by file. On one such laptop the v2.2 program ran and v2.2.1, built
-from the same source, was blocked. If that happens, use the browser version above, which
-needs no download. Signing the releases would fix this: the release workflow is ready for
-SignPath Foundation's free signing for open-source projects, which needs the owner's
-accounts to switch on ([docs/windows.md](docs/windows.md)).
-Building from source (below) gives one tuned to your processor, which is somewhat faster.
+**One page each:** [for players](docs/PLAYERS.md) (your word list, analysing a position or a whole
+game, reading the output) and [for programmers](docs/PROGRAMMERS.md) (building, the command
+protocol, an example in Python).
+
+**Unsigned programs.** The downloads carry no paid signature, so Windows and macOS warn about them.
+SmartScreen's warning has a "Run anyway" button (under "More info"); on a Mac, "Open Anyway" is in
+System Settings, Privacy & Security. **Smart App Control** (Windows 11, on some new installations)
+may block the program outright, with no override; whether it does is decided file by file. On one
+such laptop the v2.2 program ran and v2.2.1, built from the same source, was blocked. If that
+happens, use the browser version above, which needs no download. From the release
+after v2.2.3 on, GitHub's build attestation stands in for a signature: it shows that GitHub built the file from this source
+([how to check it](docs/PLAYERS.md#check-the-download); on signing: [docs/windows.md](docs/windows.md)).
 
 ## What's in this folder
 
@@ -171,6 +175,7 @@ Building from source (below) gives one tuned to your processor, which is somewha
 | `experiments/` | Every engine change screened against the frozen 2.1: hypothesis, setup, result, decision and raw logs, failures included. |
 | `tools/make_oxendict.py` | Rebuilds `OXENDICT.txt` from a pinned version of the English Speller Database. |
 | `tools/make_cel.py` | Rebuilds `CEL.txt` from a pinned version of the Common English Lexicon. |
+| `docs/PLAYERS.md`, `docs/PROGRAMMERS.md` | One page each: analysing games with Tilefish, and driving it from another program. `docs/example.gcg` is the game they use. |
 | `docs/SIU.md` | Tilefish as the engine of Macondo and of other programs that speak SIU. |
 | `docs/DISTRIBUTING.md` | What may be shared freely, what needs permission, and how to obtain it. |
 | `tools/referee.py` | Neutral referee for engine-vs-engine matches (its own rules code, paired games, parallel play). |
@@ -178,8 +183,8 @@ Building from source (below) gives one tuned to your processor, which is somewha
 | `tools/magpie_bot.c`, `tools/build_magpie_bot.sh` | Lets MAGPIE play through the same protocol, for head-to-head matches. |
 | `tools/macondo_bot/`, `tools/build_macondo_bot.sh` | The same for Macondo with Woogles' BestBot settings. |
 | `.github/workflows/selftest.yml` | Builds with g++, clang and Visual Studio and runs the quick self-test on every push. |
-| `.github/workflows/release.yml` | Builds the ready-made Windows, macOS and Linux downloads and publishes a release. |
-| `tools/release/QUICKSTART.txt` | The short instructions that come with the downloads. |
+| `.github/workflows/release.yml` | Builds the Windows, macOS and Linux downloads and tries each on its own system; publishes a release only when asked to. |
+| `tools/release/` | What goes with a release: the short instructions in the downloads, the release's text, and the script that writes its software list. |
 | `README.md` | This file. |
 
 ## Build
@@ -250,7 +255,8 @@ tilefish> cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0
 tilefish> rack AEINST?             # change the rack of the player to move
 tilefish> gen 20                   # top 20 moves by static equity
 tilefish> sim 20                   # simulate for 20 seconds
-tilefish> go                       # what the engine would play, and why
+tilefish> go                       # what the engine would play, with win chances and margins of error
+tilefish> go 20 include 8D WORD    # the same, and that move of yours compared with it
 tilefish> endgame                  # bag empty: exact within the searched depth, with greedy estimates at the depth limit
 tilefish> peg                      # pre-endgame: exactly one tile in the bag
 ```
@@ -258,28 +264,42 @@ tilefish> peg                      # pre-endgame: exactly one tile in the bag
 ## Game review (like chess.com's)
 
 ```
-tilefish> review mygame.gcg 1
-  #  P  rack      played                     score  engine prefers              win% lost  spread lost  P1 win%
-  1  1  ABEGMNT   8D BAGMEN                    28   =                             0.0       0.0     54.8
-  2  2  ELNNORX   F8 (G)OX                     27   9G EXON                       4.1      10.3     57.8  ?
-  3  1  AAMRTTU   H1 MATURAT(E)                83   =                             0.0       0.0     75.3
-  4  2  ELNNOOR   E8 (A)NON                    19   E6 LO(A)NER                   0.5       3.4     80.9
-  5  1  ACDESSW   D10 CAW                      30   D10 CAWS                      1.0       3.4     84.5
+tilefish> review example.gcg 3
+  #  P  rack      played                     score  engine prefers              win% lost (+/-)  spread lost  P1 win%
+  1  1  AELLRSU   8B ALLURES                   66   8D LAURELS                    1.2 ( 0.1)        3.1     68.5
+  2  2  AGNNPRY   F6 PY(R)AN                   18   E7 G(U)NNY                    0.0 ( 0.1)        0.2     74.2
+  3  1  EIINTTU   C2 INTITU(L)E                70   =                             0.0               0.0     85.1
   ...
- 21  1  ACDORTY   O1 D(R)AY                    36   =                             0.0       0.0    100.0
- 22  2  HILLPR?   K11 PHI                      29   K11 PRILL                     0.0      33.2    100.0
- 23  1  ACORTW?   M11 WRACk                    32   =                             0.0       0.0    100.0
- 24  2  ILLR?     14G RILLs                    14   =                             0.0       0.0    100.0
-Player 1: 12 moves, engine's choice 10 times, total win% lost 1.1, spread lost 4.7 (0.4 per move)
-Player 2: 12 moves, engine's choice 7 times, total win% lost 5.5, spread lost 58.9 (4.9 per move)
+ 16  2  AEGIRRS   15D (C)IGAR                  24   =                             0.0               0.0     49.9
+ 17  1  EFLNORT   2F FO(A)L                    19   14B FO(I)L                    0.6 ( 0.2)        0.6     47.9
+ 18  2  BEELRS?   I9 BELtERS                   71   I9 BELiERS                    0.0 ( 0.2)        0.0     18.4
+ 19  1  EHNQRST   J9 EH                        30   9E N(A)H                      8.3 ( 0.2)        3.9     13.4  ??
+ 20  2  AAFIJUV   14A FUJ(I)                   28   G12 JAV(A)                    4.0 ( 0.2)        0.7      8.1  ?
+ 21  1  INQRST?   13G Qu(E)RIST                50   =                             0.0               0.0     50.0
+ 22  2  AAAIIVZ   6L IZA(R)                    15   =                             0.0               0.0    100.0
+ 23  1  NO        2L NO                        10   =                             0.0               0.0    100.0
+Player 1: 12 moves, engine's choice 9 times, total win% lost 10.1, spread lost 7.5 (0.6 per move)
+Player 2: 11 moves, engine's choice 7 times, total win% lost 4.6, spread lost 1.4 (0.1 per move)
+(? = cost 2-5% win probability, ?? = more than 5%, (?) = that much, but within the margin of error)
+
+The moves that cost most:
+ 19  player 1 with EHNQRST played J9 EH for 30: 5.2% to win. Stronger:
+       9E N(A)H                     21    13.4%   +7.5 points
+       2L SHR(I)                    29    12.8%   +12.3 points
+ 20  player 2 with AAFIJUV played 14A FUJ(I) for 28: 87.9% to win. Stronger:
+       G12 JAV(A)                   15    91.9%   +2.8 points
+To look at one again: gcg example.gcg N, then go 30 include MOVE.
 ```
 
-(Above: a fast self-play game reviewed at one second per move.) For every move whose
+(Above: a game between two quick settings of Tilefish, which comes with the downloads and is in `docs/`
+here, at three seconds a move and three more to compare a move with the engine's choice where
+they differ.) For every move whose
 rack is recorded in the `.gcg` file, Tilefish analyses the position (simulation in the
 midgame, the pre-endgame solver with one tile in the bag, the endgame solver, exact
 within the searched depth, with greedy estimates at the depth limit) and reports how much
-win probability and spread the move cost.
-`?` marks a 2-5% mistake, `??` more than 5%. The last column is player 1's winning chance
+win probability and spread the move cost, with the 95% margin of error where the numbers come
+from simulation.
+`?` marks a 2-5% mistake, `??` more than 5%, `(?)` one that the margin still covers. The last column is player 1's winning chance
 with best play from that position, which is the data behind a broadcast win graph.
 Games from Woogles and Quackle can be downloaded as `.gcg`; games you play against
 Tilefish can be saved with `savegcg`.
@@ -300,15 +320,17 @@ ready
 cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0
 go 5 json
 {"position":"15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0 lex ENABLE;","method":"simulation","exact":false,"seconds":5.00,"best":"E5 ANTSIER",
- "moves":[{"move":"E5 ANTSIER","score":84,"leave":"","static":84.00,"value":85.09,"win":0.7640,"iterations":23613,"pruned":false},
-  {"move":"E5 ANESTRI","score":84,"leave":"","static":84.00,"value":84.96,"win":0.7637,"iterations":23613,"pruned":false}, ...]}
+ "moves":[{"move":"E5 ANTSIER","score":84,"leave":"","static":84.00,"value":85.39,"win":0.7673,"iterations":53173,"pruned":false,"valueMargin":0.35,"winMargin":0.0011},
+  {"move":"E5 ANESTRI","score":84,"leave":"","static":84.00,"value":85.14,"win":0.7665,"iterations":53173,"pruned":false,"valueMargin":0.35,"winMargin":0.0011,"gapMargin":0.0007}, ...]}
 isready
 readyok
 ```
 
 Each `go ... json` answer is one line of JSON: the method used (simulation, pre-endgame,
 endgame), whether the result is proven exact, and for every candidate its score,
-leave, static equity, simulated/solved value and win probability. A solved endgame also gives
+leave, static equity, simulated/solved value and win probability (`null` for a play that was not
+searched), and for simulations their margins of error. `go 5 json include 8D WORD` adds a
+comparison of that move with the best one. A solved endgame also gives
 `line`, the best play to the end; there only the best move's value is proven, and the
 others' are upper bounds (`ui hint` and `ui review`, which the browser version uses, solve
 the five shown within the searched depth, with greedy estimates at the depth limit,
