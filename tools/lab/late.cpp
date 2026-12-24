@@ -885,16 +885,15 @@ int policies(const App& app, const char* file, int piece, int pieces, int thread
       const double t0 = now_s();
       std::string v;
       std::vector<std::vector<double>> w(moves.size());
-      for (size_t i = 0; i < moves.size(); ++i) {
-        double win = 0, points = 0;
-        for (int k = 0; k < n; ++k) {
+      std::vector<double> win(moves.size(), 0.0), points(moves.size(), 0.0);
+      for (int k = 0; k < n; ++k)
+        for (size_t i = 0; i < moves.size(); ++i) {
           const int s = S.playout(starts[i], moves[i], k, true);
           w[i].push_back(won(s));
-          win += won(s) / n;
-          points += (double)s / n;
+          win[i] += won(s) / n;
+          points[i] += (double)s / n;
         }
-        v += fmt("%s[%.5f,%.2f]", i ? "," : "", win, points);
-      }
+      for (size_t i = 0; i < moves.size(); ++i) v += fmt("%s[%.5f,%.2f]", i ? "," : "", win[i], points[i]);
       const double each = 1000 * (now_s() - t0) / n / (double)moves.size();
       if (!q) first = w;
       double var = 0, corr = 0;  // of the difference of the first two moves on a deal; of what is left of it beside the first way

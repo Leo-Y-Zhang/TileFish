@@ -6700,6 +6700,7 @@ class PreEndgameSolver {
 struct LateParams {
   int exact = 0;        // moves that get such play-outs (0: off)
   int nodes = 0;        // the end: 0 static play, -1 the solver's greedy play, 1 its first estimate, else so many nodes of search
+                        // -2 and less: so many plays are tried, static play after each (-100 less: again at every turn)
   int options = 0;      // with tiles in the bag, so many replies are looked at (0: the static best is played)
   int looks = 4;        // ... on so many deals (-1: on the deal itself, as if everything were seen)
   double share = 0;     // of LATE_WORTH in the static choice of all play-outs
@@ -6967,6 +6968,31 @@ class LateSearch {
   int finish(Line& s, int nodes, u64 salt) {
     while (!s.over && (nodes == 0 || s.bn > 0)) apply(s, best(s), true, salt + 1);
     if (s.over) return s.spread();
+    if (nodes < -1) {
+      while (!s.over) {
+        std::vector<Move>& all = moves_;
+        all.clear();
+        gen_.generate_all(s.b, s.rk[s.side], ctx_of(s), all);
+        const size_t some = std::min<size_t>(all.size(), (size_t)(-nodes % 100));
+        std::partial_sort(all.begin(), all.begin() + (long)some, all.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
+        const int sign = s.side == 0 ? 1 : -1;
+        int most = -100000;
+        size_t at = 0;
+        for (size_t i = 0; i < some; ++i) {
+          look_ = s;
+          apply(look_, all[i], true, salt);
+          const int v = sign * finish(look_, 0, salt);
+          if (v > most) {
+            most = v;
+            at = i;
+          }
+        }
+        if (nodes > -100) return sign * most;
+        const Move m = all[at];
+        apply(s, m, true, salt);
+      }
+      return s.spread();
+    }
     const int base = s.sc[s.side] - s.sc[1 - s.side];
     u64 h = 0;
     for (int r = 0; r < N; ++r) h += s.b.look[0][r];
@@ -7347,7 +7373,7 @@ struct EngineConfig {
       else if (k == "late") c.sim.late_worth = (int)clampd(v, 0, 3);
       else if (k == "lateshare") c.sim.late_share = clampd(v, -10, 10);
       else if (k == "exact") c.late.exact = (int)clampd(v, 0, 100);
-      else if (k == "xnodes") c.late.nodes = (int)clampd(v, -1, 1e6);
+      else if (k == "xnodes") c.late.nodes = (int)clampd(v, -199, 1e6);
       else if (k == "xopt") c.late.options = (int)clampd(v, 0, 40);
       else if (k == "xlook") c.late.looks = (int)clampd(v, -1, 1000);
       else if (k == "xshare") c.late.share = clampd(v, -10, 10);
