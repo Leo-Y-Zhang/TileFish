@@ -7142,7 +7142,7 @@ class LateSolver {
     const double begin = now_s(), end1 = begin + STATIC_TIME * std::max(0.0, end_ - begin);
     int rounds = 1, ns = 0;  // ns: sets that all of them have had
     for (double n = 0.5 * (double)in.size(); n > (double)LEADERS; n /= 2) ++rounds;
-    double cost = 0;  // seconds a play-out, with all threads at work
+    double cost = 1e-9;  // seconds a play-out, with all threads at work
     for (int round = 0; round < rounds && now_s() < end_; ++round) {
       const double t1 = now_s(), until = t1 + (end1 - t1) / (rounds - round);
       while (ns < total) {
