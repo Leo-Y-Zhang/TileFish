@@ -217,8 +217,6 @@ jobs:
           printf '%s\n' isready "position cgp 15/15/15/15/15/15/15/15/15/15/15/15/15/15/15 AEINQT?/ 0/0 0" "go movetime 100" quit | $B
           echo "B_CMD=proto:$B" >> "$GITHUB_ENV"
           echo "B_INIT=" >> "$GITHUB_ENV"
-      - name: Fail once (a trial of the list, taken out again)
-        run: if [ "$GITHUB_RUN_ATTEMPT/$SEED/$SHARD" = 1/1102/1 ] && [ "$GITHUB_REF_NAME" = match-queue ]; then exit 1; fi
       - name: Play
         run: |
           case "$HISTORY" in a) H="--a-history" ;; b) H="--b-history" ;; both) H="--a-history --b-history" ;; *) H="" ;; esac
