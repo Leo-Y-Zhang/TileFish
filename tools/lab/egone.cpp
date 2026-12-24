@@ -27,7 +27,11 @@ int main(int argc, char** argv) {
   const auto seeds = ints(argv[2]), trials = ints(argv[3]), threads = ints(argv[4]);
   const int times = std::atoi(argv[5]);
   MoveGen gen(&app.lex, &app.leaves);
+  struct Sum { int n = 0, open = 0, wrong = 0, first = 0; double secs = 0, most = 0; long nodes = 0; };
+  std::map<std::pair<int, int>, Sum> sums;
+  const bool brief = std::getenv("BRIEF") != nullptr;  // only what went wrong or took long
   EndgameSolver one(&app.lex, 18), several(&app.lex, 18);
+  int left = std::getenv("MOST") ? std::atoi(std::getenv("MOST")) : 1 << 30;  // endgames
   for (const int gi : seeds) {
     Rng rr(9000 + gi);
     Game g;
@@ -43,7 +47,8 @@ int main(int argc, char** argv) {
     ep.max_nodes = 10000;
     const EndgameResult alone = one.solve(P.board, P.rack, P.unseen, P.zeros, ep);
     if (!alone.solved || alone.nodes < 1000) continue;
-    std::printf("seed %d alone: value %d depth %d nodes %ld %.4f s, %zu moves, %d and %d tiles\n", gi, alone.value, alone.depth, alone.nodes, alone.seconds,
+    if (left-- <= 0) break;
+    if (!brief) std::printf("seed %d alone: value %d depth %d nodes %ld %.4f s, %zu moves, %d and %d tiles\n", gi, alone.value, alone.depth, alone.nodes, alone.seconds,
                 alone.root.size(), P.rack.n, P.unseen.n);
     ep.max_nodes = 0;
     ep.time_limit = std::atof(argv[6]);
@@ -55,10 +60,24 @@ int main(int argc, char** argv) {
           several.set_trial(trial);
           ep.threads = t;
           const EndgameResult er = several.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+          Sum& S = sums[{trial, t}];
+          const bool first = !er.root.empty() && !er.root[0].first.same_as(er.best);
+          ++S.n;
+          S.open += !er.solved;
+          S.wrong += er.solved && er.value != alone.value;
+          S.first += er.solved && first;
+          S.secs += er.seconds;
+          S.most = std::max(S.most, er.seconds);
+          S.nodes += er.nodes;
+          if (brief && er.solved && er.value == alone.value && !first && er.seconds < 20) continue;
+          if (first) std::printf("NOT FIRST ");
           std::printf("%s seed %d trial %d threads %d: solved %d value %d depth %d nodes %ld %.4f s\n",
                       er.solved && er.value == alone.value ? "ok  " : er.solved ? "WRONG" : "OPEN", gi, trial, t, er.solved ? 1 : 0, er.value, er.depth,
                       er.nodes, er.seconds);
           std::fflush(stdout);
         }
   }
+  for (const auto& x : sums)
+    std::printf("trial %d threads %2d: %4d solves, %d open, %d wrong, %d with another move first; %.2f s together, longest %.3f s, %ld nodes\n", x.first.first, x.first.second,
+                x.second.n, x.second.open, x.second.wrong, x.second.first, x.second.secs, x.second.most, x.second.nodes);
 }
