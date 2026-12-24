@@ -3,15 +3,34 @@ name: web
 # main publishes it with GitHub Pages.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: web-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # a page on its way is never stopped
 jobs:
+  # A pull request that touches only texts and the record of experiments needs no builds; skipped jobs count as passed.
+  what:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.w.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: w
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
+          git diff --name-only "$BASE...HEAD" > changed.txt
+          if grep -Evq '^(experiments|results)/|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
   build:
+    needs: what
+    if: needs.what.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
