@@ -4590,7 +4590,7 @@ struct SimParams {
   double wide_point = 0.012;  // ... in which a point of static equity is worth this much
   double wide_soft = 0.5;  // share of the chance that a final spread, off by wide_blur points, would win, beside the win itself
   double wide_blur = 12;
-  double wide_left = 1;    // times Simulator::unseen_worth, what the play-outs miss
+  double wide_left = 0.5;  // times Simulator::unseen_worth, what the play-outs miss (half of the fit did best on the bench)
   double wide_keep = 0.5;  // the share of the moves that goes on after a round
   int wide_last = 2;       // so many moves go on to the end
   u64 seed = 0;                   // 0 = random
