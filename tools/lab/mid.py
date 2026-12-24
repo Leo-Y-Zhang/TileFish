@@ -29,7 +29,7 @@ for f in [p for a in args for p in sorted(glob.glob(a, recursive=True))]:
         else:
             got[r["s"], r["i"]] = r
             k = r["s"], r["i"]
-            if r.get("n", 0) >= deals.get(k, 0):  # the values on the most deals
+            if len(r["all"]) > 1 and r.get("n", 0) >= deals.get(k, 0):  # the values on the most deals; one move alone has none
                 moves.setdefault(k, {}).update({m[0]: m[1:4] for m in r["all"]})
                 deals[k] = r.get("n", 0)
     if names is None: print("no end:", f)
