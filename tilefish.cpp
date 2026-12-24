@@ -6950,12 +6950,11 @@ class PreEndgameSolver {
 };
 
 // =====================================================================================
-// §13b  Pre-endgame: two or three tiles in the bag
+// §13b  Pre-endgame: two to four tiles in the bag
 // =====================================================================================
 //
-//  Of the 9 or 10 tiles that nobody has seen the bag holds two or three: one of 36 or 120 sets.  All moves are tried with the
-//  same sets, taken in an order in which every tile is in the bag about equally often (with four tiles, option pre=4, it would be
-//  one of 330):
+//  Of the 9 to 11 tiles that nobody has seen the bag holds two, three or four: one of 36, 120 or 330 sets.  All moves are tried
+//  with the same sets, taken in an order in which every tile is in the bag about equally often:
 //    1. The legal moves, as many as there is time for, are played out by static play with a few sets, the better half of them
 //       with more, and so on.
 //    2. For the leaders the endgame solver says who wins once the bag is empty.  After a move that leaves tiles in the bag the
@@ -7010,6 +7009,7 @@ class LateSolver {
  public:
   static constexpr int MOST = 4;            // tiles in the bag
   static constexpr double SHORTEST = 0.95;  // seconds; in much less `Simulator::widen` chooses as well (a second, less what a protocol keeps back)
+  static constexpr double FOUR = 2.85;      // and seconds of one thread's time with four tiles in the bag: at 1 s it is not proven to gain, at 3 s it is
 
   struct Set {
     Rack opp;             // what the opponent holds
@@ -7754,7 +7754,8 @@ struct EngineConfig {
   // So are the champion's of this many seconds and more, which also look four plies ahead and play out to the end of the game
   // from 13 tiles in the bag (section 18).  0: never; `halve`, `plies`, `playout` and `deep` turn it off.
   double deep_from = 0;
-  // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it (Engine::solves_late).
+  // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it, with 4 more than with 2 or 3
+  // (Engine::solves_late).
   int pre = 0;
   // The champion's searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag
   // (section 25).  0: never; the same options turn it off.
@@ -7796,7 +7797,7 @@ struct EngineConfig {
       c.peg_time = 12.0;
       c.deep_from = 3.0;
       c.sim.wide = 5000;
-      c.pre = 3;
+      c.pre = LateSolver::MOST;
       c.out_from = 1.0;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
@@ -7987,10 +7988,11 @@ class Engine {
   }
 
   // Whether `choose` asks LateSolver first: with 2 to EngineConfig::pre tiles in the bag, if nothing but the best move is wanted and
-  // there is the time for it, by the clock and whatever the number of threads.
+  // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() && cfg.include.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST;
+           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
+           (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
   }
 
   Decision choose(const Position& P, const EngineConfig& cfg, bool verbose = false) {
@@ -12200,7 +12202,7 @@ inline void App::cmd_selftest(bool quick) {
               "%+.3f a move by other deals; %d uneven deals, %d other searches as before, %d of %d in no time%s",
               began, m, tried, same, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
   }
-  // 7i. With 2 or 3 tiles in the bag, or 4 if asked, and a second for the move LateSolver chooses.  It takes all the sets of tiles that there
+  // 7i. With 2 or 3 tiles in the bag and a second for the move, or 4 and three, LateSolver chooses.  It takes all the sets of tiles that there
   //     are, equal ones as often as they come, and every tile about equally often at any time; the replies it looks at are the
   //     generator's best; its verdict on a move, with the endgames searched to the end, is that of a plain calculation with every
   //     draw, and what it says after a real search is near it; it chooses on one thread and on three; a search that is shorter,
@@ -12304,7 +12306,7 @@ inline void App::cmd_selftest(bool quick) {
     double off[2] = {0, 0}, near = 0;  // the largest differences from the plain calculation: the verdict's, for moves that empty the bag and for those that leave one tile; the search's
     EngineConfig cfg;
     std::string err, said;
-    bool ok = EngineConfig::parse("champion:time=600,seed=5,pre=4", cfg, err) && late.size() == 12;
+    bool ok = EngineConfig::parse("champion:time=600,seed=5", cfg, err) && late.size() == 12;
     for (size_t i = 2; ok && i < late.size() && (!compared[0] || !compared[1]); ++i) {
       const Position& P = late[i];
       const LateResult R = eng().late().solve(P, 600, 1, 5);
@@ -12332,7 +12334,7 @@ inline void App::cmd_selftest(bool quick) {
       lists += best.size() != std::min<size_t>(10, legal.size());
       for (size_t k = 0; k < best.size(); ++k)
         lists += !is_legal(best[k]) || std::fabs(best[k].equity - legal[k].equity) > 1e-3 || std::fabs(gen.equity_of(best[k], P.rack, Simulator::ctx_for(P)) - best[k].equity) > 1e-3;
-      if (P.bag_n > 2) cfg.sim.time_limit = 2;
+      if (P.bag_n > 2) cfg.sim.time_limit = P.bag_n == 3 ? 2 : 3;
       for (const int threads : {1, 3}) {
         cfg.threads = cfg.sim.threads = threads;
         const Decision D = eng().choose(P, cfg);
@@ -12359,7 +12361,8 @@ inline void App::cmd_selftest(bool quick) {
         ok &= EngineConfig::parse(spec, c, err);
         return Engine::solves_late(P, c);
       };
-      other += asks("champion:time=1") != (P.bag_n <= 3) || asks("champion:time=0.5,threads=4,pre=4") || !asks("champion:time=1,wide=0,pre=4") || asks("champion:time=0.9,pre=4") ||
+      other += asks("champion:time=1") != (P.bag_n <= 3) || asks("champion:time=2.8") != (P.bag_n <= 3) || !asks("champion:time=3") || !asks("champion:time=1,threads=3") ||
+               asks("champion:time=0.5,threads=8") || asks("champion:time=0.9,pre=4") || !asks("champion:time=3,wide=0,pre=4") || asks("champion:time=9,pre=3") != (P.bag_n <= 3) ||
                asks("champion:time=9,pre=0") || asks("champion:time=9,wide=0") || asks("champion:time=9,iters=100") || asks("champion:pre=4,iters=100,time=9") || asks("champion:time=9,win=0") ||
                asks("champion:time=9,cands=50") || asks("champion:time=9,pre=2") != (P.bag_n == 2) || asks("sim:time=9") || asks("static+:time=9");
       EngineConfig named = cfg, listed = cfg, known = cfg;
