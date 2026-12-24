@@ -7982,11 +7982,11 @@ class Engine {
     return out;
   }
 
-  // Whether `choose` asks LateSolver first: with 2 to EngineConfig::pre tiles in the bag, if nothing but the best move is wanted and the
-  // threads together have the time for it.
+  // Whether `choose` asks LateSolver first: with 2 to EngineConfig::pre tiles in the bag, if nothing but the best move is wanted and
+  // there is the time for it, by the clock and whatever the number of threads.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() && cfg.include.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit * std::max(1, std::max(cfg.sim.threads, cfg.threads)) >= LateSolver::SHORTEST;
+           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST;
   }
 
   Decision choose(const Position& P, const EngineConfig& cfg, bool verbose = false) {
@@ -12351,7 +12351,7 @@ inline void App::cmd_selftest(bool quick) {
         ok &= EngineConfig::parse(spec, c, err);
         return Engine::solves_late(P, c);
       };
-      other += asks("champion:time=1") != (P.bag_n <= 3) || !asks("champion:time=0.5,threads=2,pre=4") || !asks("champion:time=1,wide=0,pre=4") || asks("champion:time=0.9,pre=4") ||
+      other += asks("champion:time=1") != (P.bag_n <= 3) || asks("champion:time=0.5,threads=4,pre=4") || !asks("champion:time=1,wide=0,pre=4") || asks("champion:time=0.9,pre=4") ||
                asks("champion:time=9,pre=0") || asks("champion:time=9,wide=0") || asks("champion:time=9,iters=100") || asks("champion:pre=4,iters=100,time=9") || asks("champion:time=9,win=0") ||
                asks("champion:time=9,cands=50") || asks("champion:time=9,pre=2") != (P.bag_n == 2) || asks("sim:time=9") || asks("static+:time=9");
       EngineConfig named = cfg, listed = cfg, known = cfg;
