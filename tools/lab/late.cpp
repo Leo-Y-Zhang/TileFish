@@ -543,7 +543,7 @@ struct Pick {
   double turns = 0;  // of this phase in the game, for each player
   Position P;
   std::string cgp;
-  std::vector<Move> moves;  // 1 s, 0.3 s, long
+  std::vector<Move> moves;  // 1 s, 0.3 s, long, then the variants
 };
 
 std::vector<Pick> picks_of(Tools& T, u64 seed, int k) {
@@ -658,9 +658,9 @@ std::string judge_pick(Tools& T, const Pick& x, u64 seed) {
       w.push_back(G.mean(2, G.add(list[i]), 0, G.deals(1)));
       if (w[i].all() > w[(size_t)best].all()) best = (int)i;
     }
-    for (int q = 0; q < 4; ++q)
+    for (size_t q = 0; q <= x.moves.size(); ++q)
       for (size_t i = 0; i < list.size(); ++i)
-        if (q < 3 ? list[i].same_as(x.moves[(size_t)q]) : (int)i == best) {
+        if (q < x.moves.size() ? list[i].same_as(x.moves[q]) : (int)i == best) {
           v += fmt("%s[%.5f,%.2f]", v.empty() ? "" : ",", w[i].win, w[i].points - P.spread());
           break;
         }
@@ -684,9 +684,9 @@ void phases(const App& app, u64 seed, int first, int games, int step, int thread
     for (auto& v : by) all.insert(all.end(), v.begin(), v.end());
     for (int q = 0; q < 2; ++q)  // its own moves on a quiet machine, a thread a core; then the long search on all
       parallel(all.size(), q ? threads : std::max(1, threads / 2), [&](size_t i, int t) {
-        const auto play = [&](size_t a) { all[i].moves.push_back(engine[(size_t)t]->choose(all[i].P, ask[a]).move); };
-        if (q) play(2);
-        else play(0), play(1);
+        all[i].moves.resize(ask.size());
+        for (size_t a = 0; a < ask.size(); ++a)
+          if ((ask[a].sim.time_limit > 1.5) == (q == 1)) all[i].moves[a] = engine[(size_t)t]->choose(all[i].P, ask[a]).move;
       });
     std::stable_sort(all.begin(), all.end(), [](const Pick& a, const Pick& b) { return a.phase < b.phase; });
     std::vector<std::string> out(all.size());
@@ -724,12 +724,20 @@ int main(int argc, char** argv) {
   const auto config = [](const std::string& spec) {
     EngineConfig cfg;
     std::string err;
-    EngineConfig::parse(spec, cfg, err);
+    if (!EngineConfig::parse(spec, cfg, err)) {
+      std::fprintf(stderr, "%s: %s\n", spec.c_str(), err.c_str());
+      std::exit(2);
+    }
     return cfg;
   };
   if (mode == "phases") {
-    phases(app, seed, piece, games, pieces, threads, secs,
-           {config("champion:time=1"), config("champion:time=0.3"), config("champion:cands=100,time=" + std::to_string(opt["long"]))});
+    std::vector<EngineConfig> who = {config("champion:time=1"), config("champion:time=0.3"),
+                                     config("champion:cands=100,time=" + std::to_string(opt["long"]))};
+    if (const char* v = std::getenv("VARIANTS")) {  // more players, by their settings, with ";" between
+      std::istringstream is(v);
+      for (std::string w; std::getline(is, w, ';');) who.push_back(config(w));
+    }
+    phases(app, seed, piece, games, pieces, threads, secs, who);
     return 0;
   }
   std::vector<EngineConfig> ask = {config("champion:time=1"), config("champion:time=1"), config("champion:time=0.3"),
