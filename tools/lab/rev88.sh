@@ -42,6 +42,16 @@ elif [ "$1" = memory ]; then
     done; done
   done
   for v in old new; do echo "=== $v, 256 threads, a whole ending: 6, 4, 3, 2, 1"; timeout 300 ./$v ENABLE.txt memory champion:time=1 256 1 5 game,blanks_opp 6,4,3,2,1 2>&1 | grep "turn 5\|STOP"; done
+elif [ "$1" = lists ]; then  # the other word lists, with every check of the compiler, and random stops
+  b -O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o asan
+  for l in "$LEXFILE" OXENDICT.txt CEL.txt; do
+    (timeout 420 ./asan $l time champion:time=1 3 31 3 game,five,blanks_opp,blanks_me,junk,kinds 2,3,4,5,7 > out/list-$(basename $l).txt 2>&1; echo "$l exit $?" >> out/list-$(basename $l).txt) &
+  done; wait
+  for f in out/list-*.txt; do echo "== $f"; grep "exit\|broke\|ERROR\|runtime error" $f; grep "^!" $f | cut -c1-200 | head -5; done
+  for l in "$LEXFILE" OXENDICT.txt CEL.txt; do
+    (timeout 300 ./asan $l stop champion:time=12 2 41 6 game,blanks_me,junk,kinds 2,3,4,7 > out/stop-$(basename $l).txt 2>&1; echo "$l exit $?" >> out/stop-$(basename $l).txt) &
+  done; wait
+  for f in out/stop-*.txt; do echo "== $f"; grep "exit\|broke\|ERROR\|runtime error" $f; grep "^!" $f | cut -c1-200 | head -5; done
 elif [ "$1" = again ]; then
   b -O2 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new
   b -O3 -march=native /tmp/new.cpp -o tf_new & b -O3 -march=native /tmp/old.cpp -o tf_old & wait
