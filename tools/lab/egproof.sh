@@ -22,6 +22,21 @@ for part in "$@"; do
   stress)
     build egone egone
     MOST=200 BRIEF=1 ./egone ENABLE.txt 0-9000 "0 2" "1 2 3 4" 1 60 18 > out/stress.txt; tail -40 out/stress.txt;;
+  order)  # all moves in the wrong order: is it the order that takes so long, or the threads?  Two sizes of the table
+    build egone egone
+    for bits in 18 22; do echo "table of 2^$bits"; MOST=30 ./egone ENABLE.txt 0-9000 "3" "1 2 4" 1 8 $bits > out/order_$bits.txt; tail -3 out/order_$bits.txt
+      python3 - out/order_$bits.txt <<'P'
+import re, sys, collections
+T = collections.defaultdict(dict)
+for l in open(sys.argv[1]):
+    m = re.search(r"seed (\d+) trial 3 threads (\d+): solved (\d) value \S+ depth \d+ nodes (\d+) (\S+) s", l)
+    if m: T[int(m[1])][int(m[2])] = (int(m[3]), int(m[4]), float(m[5]))
+for t in (2, 4):
+    k = [x for x in T.values() if x[1][0] and x[t][0]]
+    print("%d threads: %d endgames proven by both, time %.3f of one thread's, nodes %.3f; one thread proves %d, these %d of %d" % (t, len(k), sum(x[t][2] for x in k) / sum(x[1][2] for x in k),
+          sum(x[t][1] for x in k) / sum(x[1][1] for x in k), sum(x[1][0] for x in T.values()), sum(x[t][0] for x in T.values()), len(T)))
+P
+    done;;
   stop)
     build egstop egstop
     ./egstop ENABLE.txt 1500 1;;
