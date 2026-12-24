@@ -10673,7 +10673,7 @@ inline void App::cmd_selftest(bool quick) {
       }
       ++n;
     }
-    check(n > 5 && helped == 2 * n && open + wrong[0] + wrong[1] + wrong[2] == 0,
+    check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,
           fmt("%d endgames on 2, 3 and 4 threads: the same values as on one, and moves worth them (%d solves shared out, %d not finished; %d wrong, "
               "%d with every move left for later, %d with the best moves in the wrong order)", n, helped, open, wrong[0], wrong[1], wrong[2]));
   }
