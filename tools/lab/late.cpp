@@ -146,7 +146,7 @@ struct Table {  // one position
     Q.derive();
     if (judge == 0 || judge == 3) {
       EvalCtx ctx = Simulator::ctx_for(Q);
-      if (opt["table"] > 0) ctx.late = LATE_WORTH.of;  // `fit` again, with players who know the table
+      if (opt["table"] > 0) std::exit(9);  // this engine has no such table
       return T.gen.generate_best(b, me, ctx);
     }
     const u64 key = mix64(h ^ rack_hash(me) ^ (u64)judge);
