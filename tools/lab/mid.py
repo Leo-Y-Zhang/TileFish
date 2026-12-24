@@ -59,7 +59,7 @@ def line(name, d):  # d: position -> (weight, difference in wins, in soft wins, 
     return out + "  %3.0f%% other" % (100 * sum(x[3] for x in d) / len(d))
 every = {k: r for _, got in runs for k, r in got.items() if ok(k)}
 W = lambda r: r["w"]
-V = lambda r, m: [m[0]] + moves[r["s"], r["i"]].get(m[0], m[1:4])  # one move only: nothing lost or gained
+V = lambda r, m: [m[0]] + moves.get((r["s"], r["i"]), {}).get(m[0], m[1:4])  # one move only: nothing lost or gained
 print("deals a move:", sorted({deals.get(k, 0) for k in every}))
 print(len(every), "turns;", "a turn is %.2f turns a game and player" % (sum(map(W, every.values())) / len(every)))
 sec = {}
