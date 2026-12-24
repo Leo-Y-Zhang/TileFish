@@ -715,6 +715,7 @@ struct Banked {
   std::vector<Value> v;
   std::vector<Move> picks;
   std::vector<double> ms;
+  std::vector<std::string> info;  // of LateSolver
 };
 
 int bank(const App& app, const char* file, int piece, int pieces, int threads, const std::vector<std::string>& names,
@@ -778,11 +779,17 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     parallel(all.size(), q ? threads : std::max(1, threads / 2), [&](size_t i, int t) {
       all[i].picks.resize(ask.size());
       all[i].ms.resize(ask.size());
+      all[i].info.resize(ask.size());
       for (size_t a = 0; a < ask.size(); ++a)
         if ((ask[a].sim.time_limit > 1.5) == (q == 1)) {
+          EngineConfig cfg = ask[a];
+          if (std::getenv("KNOWN"))  // only the moves the judge has valued, to compare the values
+            for (const auto& v : all[i].v) cfg.cands.push_back(v.m);
           const double t1 = now_s();
-          all[i].picks[a] = engine[(size_t)t]->choose(all[i].P, ask[a]).move;
+          const Decision D = engine[(size_t)t]->choose(all[i].P, cfg);
           all[i].ms[a] = 1000 * (now_s() - t1);
+          all[i].picks[a] = D.move;
+          if (D.info.rfind("{\"phase\":\"pre\"", 0) == 0) all[i].info[a] = D.info;
         }
     });
   std::fprintf(stderr, "asked in %.0f s\n", now_s() - t0);
@@ -825,6 +832,11 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     if (B.v.size() > 1 && mix64((u64)B.id) % 25 == 0) {
       const Table::Mean x = value(B.v[(size_t)B.best].m);
       out += fmt(",\"check\":[%.5f,%.2f]", x.win, x.points);
+    }
+    if (ask.size() && !std::accumulate(B.info.begin(), B.info.end(), std::string()).empty()) {
+      out += ",\"info\":[";
+      for (size_t a = 0; a < ask.size(); ++a) out += (a ? "," : "") + (B.info[a].empty() ? std::string("null") : B.info[a]);
+      out += "]";
     }
     out += "}\n";
     std::lock_guard<std::mutex> lock(mu);

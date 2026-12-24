@@ -3,6 +3,7 @@
 #   late.sh check | probe SEED GAMES
 #   late.sh phases SEED GAMES PIECES SECS [jfrac=3 jdeals=200 roll=10000 only=-1]
 #   late.sh bank "SPEC;SPEC..." [SEEDS]      players on the turns judged before, of these studies only (tools/lab/bank.py adds up)
+#       BAGS=23: turns with 2 or 3 tiles in the bag only; HALF=0 (1): of games with an even (odd) number only
 #   late.sh fit SEED GAMES PIECES SECS [deals=40 each=5]
 #   late.sh run SEED GAMES PIECES SECS STRONG [KEY=VALUE...]      job JOB judges piece JOB + FROM
 set -e
@@ -23,7 +24,7 @@ PY
 g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
 if [ "$mode" = bank ]; then
-  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > bank.tsv
+  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" -v b="${BAGS:-}" -v h="${HALF:-}" '(s == "" || index(s, $1)) && (b == "" || index(b, $3)) && (h == "" || int($2 / 100) % 2 == h)' > bank.tsv
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 if [ "$mode" = phases ]; then ./late phases "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/phases-$JOB.jsonl; wc -l out/phases-$JOB.jsonl; exit; fi
