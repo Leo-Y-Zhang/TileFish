@@ -2803,6 +2803,7 @@ struct EvalCtx {
   // Points to add for the tiles a move leaves in the bag, by their number, if they are fewer than LATE (null: none).
   static constexpr int LATE = 8;
   const float* late = nullptr;
+  int only = 0;  // generate_best: of the plays of so many tiles, if there is one (0: of all)
 };
 // What leaving 0 to 7 tiles in the bag is worth beside the leave value, in points.
 struct LateWorth {
@@ -3472,6 +3473,7 @@ class MoveGen {
     const bool leaves = ctx_.use_leaves && leaves_;
     if (ctx_.bag <= 0) id ^= mix64((u64)ctx_.opp_face + 1);
     else if (!leaves) id = ~id;
+    if (ctx_.only) id ^= mix64(0x6F6E6C79ULL + (u64)ctx_.only);
     if (ctx_.late && ctx_.bag > 0 && ctx_.bag < EvalCtx::LATE + RACK_SIZE) {
       u64 of[EvalCtx::LATE / 2];
       std::memcpy(of, ctx_.late, sizeof of);
@@ -3591,6 +3593,8 @@ class MoveGen {
       } else {
         for (int f = 0; f < n; ++f) rest[f] = 0.f;
       }
+      if (ctx_.only && k != ctx_.only)
+        for (int f = 0; f < n; ++f) rest[f] -= 1000.f;
       if (bag && ctx_.late) {
         T.exchange = std::max(T.exchange, *std::max_element(rest, rest + n) + late_worth(ctx_, 0));
         for (int f = 0; f < n; ++f) rest[f] += late_worth(ctx_, k);
@@ -6705,13 +6709,16 @@ class PreEndgameSolver {
 struct LateParams {
   int exact = 0;        // moves that get such play-outs (0: off)
   int nodes = 0;        // the end: 0 static play, -1 the solver's greedy play, 1 its first estimate, else so many nodes of search
-                        // -2: the static best, and those that keep one tile or another, static play after each (-102: at every turn)
+                        // -2: the static best and the best of every number of tiles are tried, static play after each (-102: at every turn)
   int options = 0;      // with tiles in the bag, so many replies are looked at (0: the static best is played)
   int looks = 4;        // ... on so many deals (-1: on the deal itself, as if everything were seen)
   double share = 0;     // of LATE_WORTH in the static choice of all play-outs
   double blur = 12;     // a final spread of a look counts as a chance of winning, as if off by so many points
   double drop = 25;     // replies that are so many points worse by static equity are not looked at
   double clear = 0;     // a deal that the simple play-out wins or loses by so many points gets no better one (0: all do)
+  int deep = 0;         // the last so many moves get play-outs that end in a search of so many nodes (0: `nodes` for all)
+  int deep_nodes = 150;
+  double tau2 = 5;      // how far off the play-outs before those are, as `tau`
   double wide = 0.5;    // share of the time for the simple play-outs of all moves
   double tau = 6;       // how far off, in per cent of a win, the simple play-outs are about a difference of two moves
   double prior = 10;    // and static equity, in points
@@ -6733,7 +6740,7 @@ class LateSearch {
   double t_look = 0, t_solve = 0;
   int deals = 0;  // of the better play-outs, for the last move chosen
 
-  LateSearch(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), gen_(lex, lt), sim_(lex, lt, wm) {}
+  LateSearch(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), gen_(lex, lt), others_(lex, lt), sim_(lex, lt, wm) {}
 
   // Begins a new position.
   void begin(const Position& P, u64 seed) {
@@ -6755,6 +6762,7 @@ class LateSearch {
   void renew() {
     ends_.clear();
     plans_.clear();
+    deep_ = false;
     worth_ = LATE_WORTH.times(lp.share);
   }
 
@@ -6789,7 +6797,7 @@ class LateSearch {
       apply(s, r, true, mix64(h ^ (u64)k));
       h = mix64(h ^ r.hash());
     }
-    return finish(s, better ? lp.nodes : 0, (u64)k);
+    return finish(s, !better ? 0 : deep_ ? lp.deep_nodes : lp.nodes, (u64)k);
   }
 
   // The best move of the position within the time, the others behind it (as `run` gives them).
@@ -6858,7 +6866,7 @@ class LateSearch {
 
  private:
   const Lexicon* lex_;
-  MoveGen gen_;
+  MoveGen gen_, others_;
   Simulator sim_;
   std::unique_ptr<EndgameSolver> eg_;
   Position P_;
@@ -6866,7 +6874,7 @@ class LateSearch {
   u8 pool_[2 * RACK_SIZE] = {};
   int n_ = 0, kinds_ = 0;
   Rack all_;
-  bool fresh_ = true;
+  bool fresh_ = true, deep_ = false;
   LateWorth worth_ = LATE_WORTH;
   Line line_, look_;
   std::vector<Move> moves_;
@@ -6879,15 +6887,31 @@ class LateSearch {
       if (x.same_as(m)) return;
     v.push_back(m);
   }
+  // Beside the static best: the best play of every number of tiles, and the pass.
+  void add_others(std::vector<Move>& v, const Line& s) {
+    EvalCtx ctx = ctx_of(s);
+    ctx.allow_exchange = false;
+    for (ctx.only = 1; ctx.only <= s.rk[s.side].n; ++ctx.only) {
+      const Move m = others_.generate_best(s.b, s.rk[s.side], ctx);
+      if (m.type == MT_PLACE && m.ntiles == ctx.only) add_new(v, m);
+    }
+    Move pass;
+    pass.equity = others_.equity_of(pass, s.rk[s.side], ctx);
+    add_new(v, pass);
+  }
 
   // The better play-outs of the moves of R, by halves, on the first of the n deals that all of them were tried on: the mean
   // over all deals by the simple ones is corrected by the difference of the two kinds on these.
   void better_look(SimResult& R, const std::vector<const Board*>& bs, int n, double tb, double end) {
     const int m = (int)R.cands.size();
     std::vector<std::vector<double>> d((size_t)m);  // better less simple, deal by deal, in units of the objective
-    std::vector<double> post((size_t)m, 0.0);
+    std::vector<double> post((size_t)m, 0.0), before;  // before: what the simple play-outs say, then those before the last ones
     std::vector<int> in;
-    for (int i = 0; i < m; ++i) in.push_back(i);
+    for (int i = 0; i < m; ++i) {
+      in.push_back(i);
+      before.push_back(R.cands[(size_t)i].objective(true, tb));
+    }
+    double tau = lp.tau;
     const auto judge = [&]() {  // against the first of those that are left
       const size_t a = (size_t)in[0];
       for (int i : in) {
@@ -6899,8 +6923,9 @@ class LateSearch {
           s2 += (x[j] - y[j]) * (x[j] - y[j]);
         }
         const double mean = k > 0 ? s / k : 0, var = k > 1 ? std::max(0.02 / k, s2 / k - mean * mean) / (k - 1) : 1e9;
-        const double t2 = 1e-4 * lp.tau * lp.tau;
-        post[(size_t)i] = R.cands[(size_t)i].objective(true, tb) - R.cands[a].objective(true, tb) + mean * t2 / (t2 + var);
+        const double t2 = 1e-4 * tau * tau, was = before[(size_t)i] - before[a];
+        const double now = R.cands[(size_t)i].objective(true, tb) - R.cands[a].objective(true, tb) + mean;
+        post[(size_t)i] = was + (now - was) * t2 / (t2 + var);
       }
       std::stable_sort(in.begin(), in.end(), [&](int x, int y) { return post[(size_t)x] > post[(size_t)y]; });
     };
@@ -6926,8 +6951,18 @@ class LateSearch {
       }
       judge();
       if (r < stages) in.resize(std::min(in.size(), std::max<size_t>(2, (in.size() + 1) / 2)));
+      if (r < stages && lp.deep > 0 && !deep_ && (int)in.size() <= lp.deep) {  // from the first deal again
+        deep_ = true;
+        before = post;
+        tau = lp.tau2;
+        ends_.clear();
+        for (auto& x : d) x.clear();
+        k = 0;
+        per = 0;
+      }
     }
     deals = k;
+    deep_ = false;
     std::vector<SimCandidate> sorted;
     for (int i : in) sorted.push_back(R.cands[(size_t)i]);
     for (int i = 0; i < m; ++i)
@@ -6989,12 +7024,7 @@ class LateSearch {
       while (!s.over) {
         std::vector<Move>& all = moves_;
         all.assign(1, best(s));
-        for (int L = NLET - 1; L >= 0 && s.rk[s.side].n > 1; --L) {
-          if (!s.rk[s.side].c[L]) continue;
-          Rack r = s.rk[s.side];
-          r.sub(L);
-          add_new(all, gen_.generate_best(s.b, r, ctx_of(s)));
-        }
+        add_others(all, s);
         const size_t some = all.size();
         const int sign = s.side == 0 ? 1 : -1;
         int most = -100000;
@@ -7064,19 +7094,11 @@ class LateSearch {
       if (it != plans_.end()) return it->second;
     }
     const double t0 = now_s();
-    // The best by static equity, and the best of every number of tiles left in the bag.
+    // The best by static equity, the best of every number of tiles, and the pass.
     std::vector<Move> c(1, best(s));
-    for (int left = s.bn - 1; left >= 0; --left) {
-      EvalCtx ctx = ctx_of(s);
-      float only[EvalCtx::LATE];
-      for (int j = 0; j < EvalCtx::LATE; ++j) only[j] = j == left ? 0.f : -1000.f;
-      ctx.late = only;
-      Move m = gen_.generate_best(s.b, mine, ctx);
-      if (m.type != MT_PLACE || std::max(0, s.bn - (int)m.ntiles) != left) continue;
-      if (lp.share != 0) m.equity += worth_.of[left];
-      if (c[0].equity - m.equity <= lp.drop) add_new(c, m);
-    }
+    add_others(c, s);
     std::stable_sort(c.begin() + 1, c.end(), [](const Move& a, const Move& b) { return a.equity > b.equity; });
+    while (c[0].equity - c.back().equity > lp.drop) c.pop_back();
     if ((int)c.size() > lp.options) c.resize((size_t)lp.options);
     size_t at = 0;
     if (c.size() > 1) {
@@ -7411,6 +7433,9 @@ struct EngineConfig {
       else if (k == "xblur") c.late.blur = clampd(v, 0.1, 1000);
       else if (k == "xdrop") c.late.drop = clampd(v, 0, 1000);
       else if (k == "xclear") c.late.clear = clampd(v, 0, 1000);
+      else if (k == "xdeep") c.late.deep = (int)clampd(v, 0, 100);
+      else if (k == "xdnodes") c.late.deep_nodes = (int)clampd(v, 1, 1e6);
+      else if (k == "xtau2") c.late.tau2 = clampd(v, 0.01, 1000);
       else if (k == "xwide") c.late.wide = clampd(v, 0.05, 1);
       else if (k == "xtau") c.late.tau = clampd(v, 0.01, 1000);
       else if (k == "xprior") c.late.prior = clampd(v, 0.01, 1000);
