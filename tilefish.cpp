@@ -6775,7 +6775,8 @@ struct LateParams {
   bool plain = false;    // ... without LATE_WORTH
   double soft = 10;      // a final spread of a static play-out is off by so many points (one standard deviation)
   double off = 0.17;     // the static play-outs' share of wins is off by so much where it says a half
-  double noise = 0.15;   // variance of what the solver says of a set, less what the static play-out says
+  double part = 1;       // of what they say about the sets not solved, less the solved ones
+  double noise = 0.15;   // variance of what the solver says of a set, less that part
   double clear = 3;      // an endgame is decided at so many standard deviations
   int depth = 2;         // plies of an endgame's search, at most
   long work = 600;       // and its nodes
@@ -6791,6 +6792,7 @@ class LateSolver {
     double win = 0, spread = 0;           // its value
     double s_all = 0, s_part = 0, e = 0;  // share won by static play on all sets tried, and on those solved; by the solver
     int ns = 0, ne = 0;
+    std::vector<float> each;  // lab: the solver's and the static play-outs' word on every set in turn
   };
   struct Result {
     std::vector<Row> rows;  // best first; those solved
@@ -6871,6 +6873,7 @@ class LateSolver {
     if (!lp.all) in.resize(std::min(in.size(), (size_t)lp.leaders));
     R.t_static = now_s() - t1;
     // 2. Endgames.
+    const double lpart = lp.part;
     std::vector<double> mean(in.size()), sd(in.size()), draw(in.size());
     const auto guess = [&]() {
       learn(C, in);
@@ -6885,7 +6888,7 @@ class LateSolver {
       }
       if (!solve_run(x, x.ne)) return false;
       const size_t id = (size_t)order_[(size_t)x.ne++];
-      x.d_sum += x.e[id] - soft(x.s[id]);
+      x.d_sum += x.e[id] - lpart * soft(x.s[id]);
       return true;
     };
     if (lp.all) {
@@ -6955,7 +6958,7 @@ class LateSolver {
           double m, dev;
           Cand& x = C[(size_t)c];
           x.d_sum = 0;
-          for (int id : order_) x.d_sum += x.e[(size_t)id] - soft(x.s[(size_t)id]);
+          for (int id : order_) x.d_sum += x.e[(size_t)id] - lpart * soft(x.s[(size_t)id]);
           judge(C[(size_t)c], m, dev);
           v.push_back({-m, c});
         }
@@ -6975,6 +6978,11 @@ class LateSolver {
       double dev;
       judge(x, w.win, dev);
       w.win = std::max(0.0, std::min(1.0, w.win - 0.0008 * w.spread));
+      if (lp.all)
+        for (int id : order_) {
+          w.each.push_back(x.e[(size_t)id]);
+          w.each.push_back((float)soft(x.s[(size_t)id]));
+        }
       R.rows.push_back(w);
     }
     R.seconds = now_s() - t0;
@@ -6995,7 +7003,7 @@ class LateSolver {
     std::vector<int> s;    // by set: the final spread of the static play-out (NONE: not yet)
     std::vector<float> e;  // by set: share won by the solver (< 0: not yet)
     std::vector<char> sure;  // by set: nothing is left to search
-    double s_sum = 0, d_sum = 0;  // of the static play-outs' chances over the first ns; of the solver's less theirs over the first ne
+    double s_sum = 0, d_sum = 0;  // of the static play-outs' chances over the first ns; of the solver's less p_.part of theirs over the first ne
     double points = 0;
   };
   static constexpr int NONE = 1 << 20;
@@ -7295,7 +7303,7 @@ class LateSolver {
       const double q = open(x.s_sum / x.ns), dev = p_.off * q + 0.01;
       const double w = 1 / (dev * dev + (p_.noise * q + 0.005) * (1.0 / x.ne - 1 / n) + 0.001);
       a[std::min(x.left, 2)] += w * q * q;
-      b[std::min(x.left, 2)] -= w * q * x.d_sum / x.ne;
+      b[std::min(x.left, 2)] -= w * q * (x.d_sum / x.ne - (1 - p_.part) * x.s_sum / x.ns);
     }
     for (int k = 0; k < 3; ++k) bias_[k] = b[k] / a[k];
   }
@@ -7306,7 +7314,7 @@ class LateSolver {
     mean = s - bias_[std::min(x.left, 2)] * q;
     double var = v0;
     if (x.ne) {
-      const double said = s + x.d_sum / x.ne;  // on the sets not solved, too, as much better or worse than static play says
+      const double said = p_.part * s + x.d_sum / x.ne;  // on the sets not solved, too, as much better or worse than static play says
       const double v1 = (p_.noise * q + 0.005) * (1.0 / x.ne - 1 / n) + 1e-7;
       mean = (mean / v0 + said / v1) / (1 / v0 + 1 / v1);
       var = 1 / (1 / v0 + 1 / v1);
@@ -7619,6 +7627,7 @@ struct EngineConfig {
       else if (k == "presoft") c.late.soft = clampd(v, 0.01, 1000);
       else if (k == "preplain") c.late.plain = v != 0;
       else if (k == "preoff") c.late.off = clampd(v, 0.001, 1);
+      else if (k == "prepart") c.late.part = clampd(v, 0, 1);
       else if (k == "prenoise") c.late.noise = clampd(v, 0.001, 1);
       else if (k == "preclear") c.late.clear = clampd(v, 0.1, 100);
       else if (k == "predepth") c.late.depth = (int)clampd(v, 0, 40);
@@ -7874,8 +7883,12 @@ class Engine {
           row.static_eq = r.move.equity;
           D.rows.push_back(row);
           if (lp.all || D.rows.size() <= 12)
-            top += fmt("%s[\"%s\",%d,%d,%.4f,%.1f,%.4f,%.4f,%.4f,%d,%d]", top.empty() ? "" : ",", move_str(P.board, r.move).c_str(), r.left, r.prior,
+            top += fmt("%s[\"%s\",%d,%d,%.4f,%.1f,%.4f,%.4f,%.4f,%d,%d", top.empty() ? "" : ",", move_str(P.board, r.move).c_str(), r.left, r.prior,
                        r.win, r.spread, r.s_all, r.s_part, r.e, r.ns, r.ne);
+          if (lp.all || D.rows.size() <= 12) {
+            for (float x : r.each) top += fmt(",%.3g", x);
+            top += "]";
+          }
           if (D.report.size() < 5)
             D.report.push_back(fmt("  %-24s win %5.1f%%  spread %+6.1f", move_str(P.board, r.move).c_str(), 100 * r.win, r.spread - P.spread()));
         }
