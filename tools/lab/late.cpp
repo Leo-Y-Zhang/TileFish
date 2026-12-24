@@ -1026,11 +1026,18 @@ int deals_of(const App& app, const char* file, int piece, int pieces, int thread
       S.begin(P, seed);
       S.deals_of_widen(nullptr);
       const double t0 = now_s();
-      std::vector<std::string> v(moves.size());
+      std::vector<std::string> v(moves.size()), w(moves.size());
       for (int k = 0; k < deals; ++k)
-        for (size_t i = 0; i < moves.size(); ++i) v[i] += fmt("%s%d", k ? "," : "", S.playout(starts[i], moves[i], k, q > 0));
+        for (size_t i = 0; i < moves.size(); ++i) {
+          v[i] += fmt("%s%d", k ? "," : "", S.playout(starts[i], moves[i], k, q > 0));
+          w[i] += fmt("%s%d", k ? "," : "", (int)std::lround(1000 * S.win));
+        }
       out += fmt("%s{\"ms\":%.4f,\"v\":[", q ? "," : "", 1000 * (now_s() - t0) / deals / (double)moves.size());
       for (size_t i = 0; i < moves.size(); ++i) out += (i ? ",[" : "[") + v[i] + "]";
+      if (q && ask[q - 1].look.fast > 0) {  // the chance of winning, in thousandths
+        out += "],\"c\":[";
+        for (size_t i = 0; i < moves.size(); ++i) out += (i ? ",[" : "[") + w[i] + "]";
+      }
       out += "]}";
     }
     std::lock_guard<std::mutex> lock(mu);

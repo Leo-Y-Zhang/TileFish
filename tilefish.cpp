@@ -4905,8 +4905,6 @@ class Simulator {
     if (all.empty()) return R;
     std::vector<std::unique_ptr<MoveGen>> gens;
     for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
-    // How long a play-out takes, about.
-    const double cost = 45e-6;
     const auto shortlist = [&](size_t most) {
       if (all.size() <= most) return;
       // half of the places for the highest static equity, the others for the best of each number of tiles left in the bag
@@ -4927,7 +4925,24 @@ class Simulator {
       while (n * std::pow(sp.wide_keep, r) > sp.wide_last) ++r;
       return r;
     };
-    shortlist((size_t)std::max(30.0, sp.time_limit * nthreads / cost / rounds_for(all.size()) / std::max(1, sp.wide_deals)));
+    // How long a play-out takes here: some moves on two deals, of which the first fills the generator's tables.
+    double cost = 0;
+    for (int k = 0; k < 2; ++k) {
+      const size_t few = std::min<size_t>(8, all.size());
+      const double t = now_s();
+      Deal deal;
+      if (even) make_even_deal(P, seed, k, deal);
+      else make_deal(P, seed, k, opp, nullptr, deal);
+      for (size_t j = 0; j < few; ++j) {
+        const Move& m = all[j * all.size() / few];
+        Board b = P.board;
+        if (m.type == MT_PLACE) b.place(*lex_, m);
+        float e, w;
+        simulate(P, b, deal, m, *gens[0], 1000, seed ^ (u64)k * 0x9E3779B97F4A7C15ULL, e, w);
+      }
+      cost = std::max(1e-6, std::min((now_s() - t) / (double)few, 0.01));
+    }
+    shortlist((size_t)std::max(30.0, (sp.time_limit - (now_s() - t0)) * nthreads / cost / rounds_for(all.size()) / std::max(1, sp.wide_deals)));
     rounds = rounds_for(all.size());
     R.cands.resize(all.size());
     std::vector<Board> starts(all.size(), P.board);
@@ -7604,6 +7619,9 @@ struct LookParams {
   double part = 0.5;    // so much of a deal's simple play-out is taken off, and the same of the mean of all of them put back
   double soft = 0.5;    // share of the chance that a final spread of a better play-out, off by `soft_blur`, would win, beside the win
   double soft_blur = 6;
+  int fast = 0;         // the end only says who wins (as LateSolver's): so many plies of search at most (0: as `nodes` says)
+  long work = 600;      // ... so many nodes
+  double sure = 3;      // ... and no more once it is decided at so many standard deviations
   double tau1 = 7;      // how far off widen's value is about a difference of two moves, in per cent of a win
   double off = 3;       // and the better play-outs, however many
   bool say = false;     // lab: what is known of every move that went on, as Decision::info
@@ -7635,6 +7653,7 @@ class LateSearch {
   long looked = 0, solves = 0;
   double t_look = 0, t_solve = 0;
   int deals = 0;  // of the better play-outs, for the last move chosen
+  double win = 0;  // the chance of winning after the last play-out: 0, 0.5 or 1 but with `fast`
 
   LateSearch(const Lexicon* lex, const LeaveTable* lt, const WinModel* wm) : lex_(lex), gen_(lex, lt), others_(lex, lt), sim_(lex, lt, wm) {}
 
@@ -7670,7 +7689,10 @@ class LateSearch {
   int playout(const Board& start, const Move& m, int k, bool better, int simple = UNKNOWN) {
     if (better && lp.clear > 0) {
       if (simple == UNKNOWN) simple = playout(start, m, k, false);
-      if (std::abs(simple) >= lp.clear) return simple;
+      if (std::abs(simple) >= lp.clear) {
+        win = won(simple);
+        return simple;
+      }
     }
     Rng rng(mix64(seed_ + (u64)k * 0xD1B54A32D192ED03ULL));
     u8 t[2 * RACK_SIZE];
@@ -7703,7 +7725,10 @@ class LateSearch {
       apply(s, r, true, mix64(h ^ (u64)k));
       h = mix64(h ^ r.hash());
     }
-    return finish(s, !better ? 0 : deep_ ? lp.deep_nodes : lp.nodes, (u64)k);
+    win = -1;
+    const int v = finish(s, !better ? 0 : deep_ ? lp.deep_nodes : lp.nodes, (u64)k);
+    if (win < 0) win = won(v);
+    return v;
   }
 
   // After `begin`: the play-outs are of the deals of Simulator::widen.
@@ -7811,7 +7836,11 @@ class LateSearch {
   LateWorth worth_ = LATE_WORTH;
   Line line_, look_;
   std::vector<Move> moves_;
-  std::unordered_map<u64, int> ends_;
+  struct End {
+    int v = 0;
+    double win = 0;  // the chance that the side to move wins
+  };
+  std::unordered_map<u64, End> ends_;
   std::unordered_map<u64, Move> plans_;
 
   bool even_ = false;
@@ -7819,11 +7848,17 @@ class LateSearch {
   std::string top_;
 
   static double chance(double spread, double blur) { return 0.5 * std::erfc(-spread / (blur * std::sqrt(2.0))); }
+  // As LateSolver::blur: how far off the solver's value is after so many plies.
+  static double blur(int depth) { return 6.0 * (depth <= 0 ? 1.0 : depth == 1 ? 0.7 : depth <= 3 ? 0.55 : depth <= 5 ? 0.4 : 0.3); }
   // What the final spread of a deal is worth, by the simple play-out and by the better one.
   static double simple_worth(int v, const SimParams& sp) {
     return (1 - sp.wide_soft) * won(v) + (sp.wide_soft > 0 ? sp.wide_soft * chance(v, sp.wide_blur) : 0) + sp.equity_tiebreak * v;
   }
-  double better_worth(int v, double tb) const { return (1 - lp.soft) * won(v) + (lp.soft > 0 ? lp.soft * chance(v, lp.soft_blur) : 0) + tb * v; }
+  // With `fast` the chance of winning is a soft one already.
+  double better_worth(int v, double tb) const {
+    if (lp.fast > 0) return win + tb * v;
+    return (1 - lp.soft) * won(v) + (lp.soft > 0 ? lp.soft * chance(v, lp.soft_blur) : 0) + tb * v;
+  }
 
   // The best `join` moves of widen's R by better play-outs, by halves.  A move is worth what these say on the deals so far, plus
   // `part` of what the simple play-outs say of all their deals beyond these; widen's own value is the prior, off by `tau1`.
@@ -8080,8 +8115,10 @@ class LateSearch {
         if (s.rk[p].c[L]) h = mix64(h ^ (u64)(s.rk[p].c[L] + 8 * L + 256 * p));
     const auto it = ends_.find(h);
     int v;
+    double w = -1;
     if (it != ends_.end()) {
-      v = it->second;
+      v = it->second.v;
+      w = it->second.win;
     } else {
       const double t0 = now_s();
       if (!eg_) eg_.reset(new EndgameSolver(lex_, 18));
@@ -8099,14 +8136,28 @@ class LateSearch {
       const Rack &me = s.rk[s.side], &other = s.rk[1 - s.side];
       if (nodes < 0) {
         v = eg_->greedy_value(s.b, me, other, s.zeros, ep);
+      } else if (lp.fast > 0) {
+        ep.max_nodes = ep.base = ep.safe = 0;
+        ep.max_depth = lp.fast;
+        ep.brief = true;
+        ep.work = lp.work;
+        ep.lead = base;
+        for (int d = 0; d < 8; ++d) ep.clear[(size_t)d] = (int)std::ceil(lp.sure * blur(d) * (d ? 1.0 : 1.5));
+        ep.lo = -base - ep.clear[1] - 1;
+        ep.hi = -base + ep.clear[1] + 1;
+        const EndgameResult E = eg_->solve(s.b, me, other, s.zeros, ep);
+        fresh_ = false;
+        v = E.value;
+        w = E.solved ? won(base + v) : chance(base + v, blur(E.depth));
       } else {
         v = eg_->solve(s.b, me, other, s.zeros, ep).value;
         fresh_ = false;
       }
-      ends_[h] = v;
+      ends_[h] = End{v, w};
       ++solves;
       t_solve += now_s() - t0;
     }
+    if (w >= 0) win = s.side == 0 ? w : 1 - w;
     return s.side == 0 ? base + v : -base - v;
   }
 
@@ -8500,6 +8551,9 @@ struct EngineConfig {
       else if (k == "xpart") c.look.part = clampd(v, 0, 1);
       else if (k == "xsoft") c.look.soft = clampd(v, 0, 1);
       else if (k == "xsblur") c.look.soft_blur = clampd(v, 0.1, 1000);
+      else if (k == "xfast") c.look.fast = (int)clampd(v, 0, 40);
+      else if (k == "xwork") c.look.work = (long)clampd(v, 1, 1e9);
+      else if (k == "xsure") c.look.sure = clampd(v, 0.1, 100);
       else if (k == "xtau1") c.look.tau1 = clampd(v, 0.01, 1000);
       else if (k == "xoff") c.look.off = clampd(v, 0, 1000);
       else if (k == "say") c.look.say = v != 0;
