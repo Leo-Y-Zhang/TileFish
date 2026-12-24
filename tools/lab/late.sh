@@ -23,8 +23,9 @@ PY
 g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
 if [ "$mode" = bank ]; then
-  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > bank.tsv
-  ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
+  # in front of late.sh: BAGS=23 with 2 or 3 tiles in the bag only; AT_ONCE=1 one turn at a time (for players with several threads)
+  gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" -v b="${BAGS:-}" '(s == "" || index(s, $1)) && (b == "" || index(b, $3))' > bank.tsv
+  ./late bank "$LEXFILE" bank.tsv $JOB $JOBS ${AT_ONCE:-4} "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 if [ "$mode" = phases ]; then ./late phases "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/phases-$JOB.jsonl; wc -l out/phases-$JOB.jsonl; exit; fi
 if [ "$mode" = fit ]; then ./late fit "$LEXFILE" $1 $2 $JOB $3 4 $4 0 ${@:5} > out/fit-$JOB.jsonl; wc -l out/fit-$JOB.jsonl; exit; fi
