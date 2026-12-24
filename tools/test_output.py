@@ -51,7 +51,7 @@ class Output(unittest.TestCase):
 
     def test_table_with_few_tiles_in_the_bag(self):  # four: every legal play is tried
         text = run(f"gcg {GAME} 20", "go 0.5")
-        said = re.search(r"(\d+) of (\d+) legal plays tried, the best of them on (\d+) draws, played out to the end, \d\.\ds:", text)
+        said = re.search(r"(\d+) of (\d+) legal plays tried, the best of them on (\d+) draws, played out to the end, \d\.\ds\.\n", text)
         self.assertTrue(said, text)
         self.assertGreater(int(said[1]), 100)
         self.assertGreaterEqual(int(said[2]), int(said[1]))

@@ -124,7 +124,8 @@ tilefish> rack AEINST?
 ### Reading it
 
 - **win%** is the chance to win the game from here. The plays are ranked by it, not by points, which is why
-  21 points can come before 30.
+  21 points can come before 30. With 2 to 7 tiles in the bag there is a second reason: leaving tiles in the bag counts for
+  more than win% shows, so the first play may have a little less of it than the second.
 - **vs #1** is the difference in win% from the first play.
 - **(+/-)** is how sure the search is: with 95% confidence the true average lies that close to the number before
   it. If "vs #1" is smaller than its own margin, the search has not settled which play is better, and the
@@ -255,7 +256,8 @@ Tilefish uses every core; `threads 4` limits it to four.
 - Before the bag is empty every number is an estimate from random draws, and assumes that the
   opponent plays much as Tilefish does.
 - It looks at the thirty most promising plays by `static`, so a quiet fishing or blocking play may be
-  missing: ask for it with `go 20 include MOVE`. With 2 to 7 tiles in the bag `go` tries every legal play.
+  missing: ask for it with `go 20 include MOVE`. With 2 to 7 tiles in the bag `go` tries every
+  legal play, as far as the time allows; its first line says how many.
 - With one tile in the bag it tries the forty most promising plays, and does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.
