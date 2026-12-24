@@ -24,7 +24,8 @@ The turns are BestBot's (elite.zig, plan): the endgame solver once the bag is em
 one tile in it, before that the mode's own search.  Two things differ from `go auto`, which was made for minutes a
 move, so that a short turn does not cost it games:
   - The solvers deepen step by step (`id`, as in Macondo's own app, shell and game analysis).  At the full depth
-    alone, cut off after 0.1 s, `go auto` had no answer to 22 endgames in 100 and passed.
+    alone, cut off after 0.1 s, `go auto` had no answer to 22 endgames in 100 and passed.  (Since version 1.0.9
+    `go auto` does the same.)
   - With less than SOLVER_FROM seconds a move, the turn with one tile in the bag is simulated like those before it.
     On one thread the solver rarely finishes even one ply of it within 1 s, and never within 0.3 s; stopped, it answers
     with the best play so far.  Over 197 such turns, in points of winning chance over the best static move, that answer
@@ -37,6 +38,7 @@ The time counts from "go": the engine is told to stop a little before the end of
 import json
 import math
 import os
+import re
 import select
 import struct
 import subprocess
@@ -100,10 +102,11 @@ def squares(rows):
     return out
 
 
-def plan(unseen, on_rack, spread, plies, solver=True):
+def plan(unseen, on_rack, spread, plies, solver=True, version=(1, 0, 8)):
     """The search of a turn and its depth, by the tiles the mover cannot see (Macondo's elite.zig, plan)."""
     if unseen <= 7:
-        return "endgame", max(2, unseen + on_rack - 1)
+        # since 1.0.9 deep enough for lines with passes; it stops at the first depth whose value is exact
+        return "endgame", min(25, max(2, 2 * (unseen + on_rack))) if version >= (1, 0, 9) else max(2, unseen + on_rack - 1)
     if unseen == 8 and solver:
         return "peg", 2 if abs(spread) >= 100 else 3 if abs(spread) >= 75 else 4 if abs(spread) >= 50 else 5
     return "sim", unseen if unseen <= 14 else max(2, plies)
@@ -182,6 +185,9 @@ class Bot:
         """Starts the engine and has it load everything, so that no turn waits for it."""
         self.siu = Siu(self.engine)
         self.owed = False  # a search was left before its bestmove
+        self.siu.send("siu")
+        names = [ln for ln in self.siu.until("siuok") if ln.startswith("id name ")]
+        self.version = tuple(int(n) for n in re.search(r"v(\d+)\.(\d+)\.(\d+)", names[0]).groups())
         for name, value in (("DataPath", self.data), ("Lexicon", self.lexicon), ("Threads", self.threads), ("RackTables", "auto")):
             self.siu.send("setoption name %s value %s" % (name, value))
         self.siu.send("position cgp %s AEINRST/ 0/0 0 -lex %s" % (EMPTY, self.lexicon))
@@ -251,7 +257,8 @@ class Bot:
             self.siu.send("setoption name EndgameHash value %d" % size)
             self.hash = size
         self.siu.send("position cgp %s -lex %s%s" % (self.position, self.lexicon, " -lm " + last if last else ""))
-        phase, depth = plan(unseen, on_rack, spread, self.plies if self.mode in ("simming", "infer") else 2, ms >= 1000 * SOLVER_FROM)
+        phase, depth = plan(unseen, on_rack, spread, self.plies if self.mode in ("simming", "infer") else 2, ms >= 1000 * SOLVER_FROM,
+                            self.version)
         info = {"phase": phase}
         move = None
         if phase == "endgame":

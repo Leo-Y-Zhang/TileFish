@@ -38,7 +38,10 @@ for l in $(printf '%s\n' CSW24 "$LEX" | sort -u); do
   bin/magpie convert text2wordmap "$l" -threads 4 > /dev/null
 done
 
-patch -p1 < "$HERE/magpie_bot_02.patch"
+# The same change for two versions of play_chooser.c: since 23 December its search table starts small and grows.
+P=magpie_bot_02.patch
+if grep -q "^play_chooser_get_endgame_tt(PlayChooser \*play_chooser) {" src/impl/play_chooser.c; then P=magpie_bot_02_24dec.patch; fi
+patch -p1 < "$HERE/$P"
 cp "${BOT:-$HERE/magpie_bot_02.c}" cmd/magpie.c # BOT: another program in its place (tools/race)
 make release > build.log 2>&1 || { tail -40 build.log; exit 1; }
 ls -d obj/pgo_use-* > /dev/null # without clang `make release` quietly builds without the profile
@@ -51,7 +54,7 @@ echo "built $M/bin/magpie_bot"
 {
   echo "engine: MAGPIE $(sed -n 's/^#define MAGPIE_VERSION "\(.*\)"/\1/p' src/impl/config.c)"
   echo "commit: $(git rev-parse HEAD) ($(git show -s --format=%cs HEAD))"
-  echo "tracked files changed: $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ') (magpie_bot_02.patch: one search table of 4% of RAM for every solve, a flat time a move)"
+  echo "tracked files changed: $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ') ($P: one search table of 4% of RAM for every solve, a flat time a move)"
   echo "toolchain: $(ls obj | sed -n 's/^pgo_use-\([a-z]*[0-9]*\)-.*/\1/p'), make release (profile-guided with $(grep -o 'llvm-profdata[^ ]*' build.log | head -1), -O3 -flto -march=native)"
   echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "data: MAGPIE-DATA $(sed -n 's/^DATA_COMMIT="\(.*\)"/\1/p' download_data.sh), data-$(sed -n 's/^DATA_VERSION="\(.*\)"/\1/p' download_data.sh) (checked against SHA-256), word map made with convert text2wordmap"
