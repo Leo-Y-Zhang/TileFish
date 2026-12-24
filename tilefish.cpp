@@ -6281,8 +6281,11 @@ class EndgameSolver {
     Play best = root[0];
     int best_val = root[0].order;  // the estimate, should there be no time for more
     // Depth 0: both sides play greedily to the end.  A first estimate of the value,
-    // for when not even one ply of search fits in the time limit.
-    if (w.id == 0) {
+    // for when not even one ply of search fits in the time limit.  If no more than that is asked for (the pre-endgame's
+    // first pass), the best of the estimates of all moves serves: it says more and is there already.
+    if (w.id == 0 && p.max_depth == 0) {
+      if (!stop_.load()) R.depth = 0;
+    } else if (w.id == 0) {
       const int v = greedy_playout(w, at, w.at[1], 0, 0, zeros);
       if (!stop_.load()) {
         best_val = v;
@@ -6403,10 +6406,11 @@ class EndgameSolver {
 //  Any play that uses at least one tile draws the last tile and empties the bag.  The
 //  unseen pool is the opponent's 7 tiles plus the bag tile, so for each candidate we
 //  enumerate which of the unseen tiles is the one we draw, solve the resulting endgame
-//  (opponent to move) and average.  Candidates are ranked by win probability, then by
-//  expected spread: first with both sides playing greedily to the end (cheap, so
-//  every candidate gets a value), then the leaders again with 1, 2, ... plies of
-//  search before the greedy play-out, all of them to the same depth.
+//  (opponent to move) and average.  Candidates are ranked by win probability and, for a
+//  little, by expected spread: first by the estimates of the replies (cheap, so every
+//  candidate gets a value), then the leaders again with 1, 2, 4, 6, ... plies of search,
+//  more of them at first than later.  When the leaders are solved and time is left, the
+//  next ones get their turn.  How it was found: experiments/README.md, section 23.
 
 struct PegResult {
   struct Row {
@@ -6420,6 +6424,12 @@ struct PegResult {
 };
 
 class PreEndgameSolver {
+  static constexpr int LEADERS = 6;  // searched deeper than 2 plies; twice as many to 2, three times as many to 1
+  // A value that is not proven is off by so many points (one standard deviation), after a search of 0, 1, 2 to 3, 4 to 5
+  // and more plies: it counts as a chance of winning, not as a game won or lost.
+  static double blur(int depth) { return 6.0 * (depth <= 0 ? 1.0 : depth == 1 ? 0.7 : depth <= 3 ? 0.55 : depth <= 5 ? 0.4 : 0.3); }
+  static constexpr double POINT = 0.0005;  // what a point of spread is worth beside a won game
+
  public:
   PreEndgameSolver(const Lexicon* lex, const LeaveTable* lt) : lex_(lex), lt_(lt) {}
 
@@ -6467,6 +6477,10 @@ class PreEndgameSolver {
     // Everything, setup included, must fit in the time limit: no endgame starts
     // after the deadline.
     const double deadline = t0 + time_limit * 0.95;
+    // All these endgames are about the same tiles, so the lists of plays and the table of a solver serve for the next one.
+    Rack pool = P.rack;
+    for (int L = 0; L < NLET; ++L) pool.add(L, P.unseen.c[L]);
+    std::vector<char> begun;  // whether a solver has worked on this position
     // Solves the draws of candidates `cs` (in that order) to `depth` plies, 0 meaning
     // both sides just play greedily to the end.  A solve cut off by the deadline
     // leaves the job as it was.
@@ -6474,9 +6488,10 @@ class PreEndgameSolver {
       std::vector<int> which;
       for (int c : cs)
         for (int t = 0; t < nt; ++t)
-          if (!jobs[c * nt + t].exact) which.push_back(c * nt + t);
+          if (!jobs[c * nt + t].exact && jobs[c * nt + t].depth < depth) which.push_back(c * nt + t);
       std::atomic<size_t> next{0};
       while ((int)solvers_.size() < std::max(1, threads)) solvers_.emplace_back(new EndgameSolver(lex_, 18));
+      begun.resize(solvers_.size(), 0);
       auto worker = [&](int id) {
         EndgameSolver& eg = *solvers_[(size_t)id];
         while (true) {
@@ -6498,6 +6513,9 @@ class PreEndgameSolver {
           ep.time_limit = left;
           ep.max_depth = depth;
           ep.tt_bits = 18;
+          ep.pool = &pool;
+          ep.fresh = !begun[(size_t)id];
+          begun[(size_t)id] = 1;
           const EndgameResult er = eg.solve(nb, opp, mine, m.score == 0 ? P.zeros + 1 : 0, ep);
           if (!er.solved && er.depth < depth) continue;
           J.value = m.score - er.value;
@@ -6524,15 +6542,15 @@ class PreEndgameSolver {
         const Job& J = jobs[c * nt + t];
         const double w = (double)tiles[t].second / total;
         const int final_spread = P.spread() + J.value;
-        row.win += w * (final_spread > 0 ? 1.0 : (final_spread == 0 ? 0.5 : 0.0));
+        row.win += w * (!J.exact ? 0.5 * std::erfc(-final_spread / (blur(J.depth) * std::sqrt(2.0)))
+                                 : final_spread > 0 ? 1.0 : final_spread == 0 ? 0.5 : 0.0);
         row.spread += w * J.value;
         row.exact = row.exact && J.exact;
       }
       return row;
     };
     auto better = [](const PegResult::Row& a, const PegResult::Row& b) {
-      if (std::fabs(a.win - b.win) > 1e-9) return a.win > b.win;
-      return a.spread > b.spread;
+      return a.win + POINT * a.spread > b.win + POINT * b.spread;
     };
     // Candidates ranked so far, best first, with their rows.
     std::vector<int> rank;
@@ -6559,7 +6577,7 @@ class PreEndgameSolver {
       rank.swap(nrank);
       rows.swap(nrows);
     };
-    // Pass 1, every candidate and draw: both sides play greedily to the end.
+    // Pass 1, every candidate and draw: the best estimate of the replies.
     {
       std::vector<int> order;
       if (forced >= 0) order.push_back(forced);
@@ -6574,13 +6592,19 @@ class PreEndgameSolver {
     // Deeper rounds over the leaders, one depth at a time so that the candidates
     // compared were searched equally deep.  When time runs out during a round, only
     // the leading candidates whose draws were all searched are re-ranked.
-    const int keep = 6;
-    for (int d = 1; d <= 40 && now_s() < deadline; ++d) {
-      std::vector<int> top(rank.begin(), rank.begin() + std::min<size_t>(keep, rank.size()));
+    int leaders = LEADERS;
+    for (int d = 1; d <= 40 && now_s() < deadline; d += d < 2 ? 1 : 2) {
+      const size_t many = std::min<size_t>((size_t)(leaders * (d == 1 ? 3 : d == 2 ? 2 : 1)), rank.size());
+      std::vector<int> top(rank.begin(), rank.begin() + (long)many);
       const bool forced_extra = forced >= 0 && complete(forced, 0) && std::find(top.begin(), top.end(), forced) == top.end();
       bool all_exact = true;
       for (int c : top)
         for (int t = 0; t < nt; ++t) all_exact = all_exact && jobs[c * nt + t].exact;
+      if (all_exact && many < rank.size() && rows[0].win < 1.0 - 1e-9) {  // solved, and not won for certain: the next ones
+        leaders *= 2;
+        d = 0;
+        continue;
+      }
       if (top.size() < 2 || all_exact) break;
       std::vector<int> order;
       if (forced_extra) order.push_back(forced);
@@ -6781,7 +6805,7 @@ struct EngineConfig {
   long endgame_nodes = 0;     // > 0: a budget in nodes instead (EndgameParams::max_nodes); hints only
   bool preendgame = true;     // exhaustive 1-tile-in-bag solver
   double peg_time = 8.0;
-  int peg_candidates = 16;
+  int peg_candidates = 40;
   bool inference = true;
   InferenceParams inf;
   int threads = 1;
@@ -10517,6 +10541,37 @@ inline void App::cmd_selftest(bool quick) {
     }
     check(ok && wrong == 0 && none < 6 * list,
           fmt("an endgame with both blanks: long lists are searched rightly (%d wrong), and a solve without time ends at once (after %.1f times what the lists take)", wrong, none / list));
+  }
+  // One tile in the bag: moves that are not among the best static plays, in positions of real games with this list.  Each is
+  // worth 6 to 19 points of winning chance more than what the solver found that looked at 16 plays, at 0.1, 0.3 and 1 s a move.
+  if (lex.nwords == 168551) {
+    const struct {
+      const char* cgp;
+      const char* best[2];
+    } known[] = {{"7W5EF/4SPrIGGED1TI/7N2MEOWS/E2IVORY1RUB1ET/N3A8E1/D3C2A7/U3U2B7/R2ZORIL1L5/E3L2AGE5/SH2EM1TAXI4/1A2SI1IN1N4/OD3T1OD1I4/"
+                  "PAYOUT1NE1A4/EL6R6/N7s6 ACFHIRT/ 367/429 0", {"15D CATFI(s)H", ""}},
+                 {"14C/14L/4MU7JO/4IN1V3W1AN/4LI1AIRFOILS/1Z2TO1N3W1O1/1O3N1N4QUA/HAG1FILET4s1/O1O1IS1DE4I1/U1U1BE2E4EM/R1THE9E/"
+                  "2YAR2Y6D/3P3A6A/2RATOoNER4K/IBEX3G6A DEIPRST/ 309/369 0", {"4D P(IN)", ""}},
+                 {"1MIRLITON6/7K7/2BLITHE7/4N2H7/V3Q10/E3u10/X3I3Z1B4/I3RESTATED3/N1J1E3P1A4/GRIGRI1A2T4/2L1STUN2I3F/MOLA3C2FA2A/"
+                  "A1SWOP1O1DYVOUR/G2AYE1N3O2O/E6E3W2S ACEINRU/ 369/365 0", {"N6 CURIAE", "L3 URANI(D)E"}}};
+    int right = 0, tested = 0;
+    double longest = 0;
+    std::string got;
+    for (const auto& k : known) {
+      Game g;
+      std::string err;
+      Rng rr(5);
+      if (!from_cgp(k.cgp, lex, g, rr, err)) continue;
+      const Position P = Position::from_game(g);
+      PreEndgameSolver solver(&lex, &leaves);
+      const PegResult R = solver.solve(P, EngineConfig().peg_candidates, 1.0, 1);
+      ++tested;
+      longest = std::max(longest, R.seconds);
+      const std::string move = R.rows.empty() ? "nothing" : move_str(P.board, R.rows[0].move);
+      if (move == k.best[0] || move == k.best[1]) ++right;
+      else got += " " + move;
+    }
+    check(tested == 3 && right == 3 && longest < 2, fmt("one tile in the bag: the best move found in %d of %d positions, at most %.2f s%s", right, tested, longest, got.c_str()));
   }
   // 4. CGP round trip + notation
   {

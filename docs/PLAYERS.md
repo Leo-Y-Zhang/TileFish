@@ -256,6 +256,6 @@ Tilefish uses every core; `threads 4` limits it to four.
   opponent plays much as Tilefish does.
 - It looks at the thirty most promising plays by `static`, so a quiet fishing or blocking play may be
   missing: ask for it with `go 20 include MOVE`.
-- With one tile in the bag it tries the sixteen most promising plays, and does not consider passing.
+- With one tile in the bag it tries the forty most promising plays, and does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.
