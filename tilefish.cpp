@@ -4586,11 +4586,11 @@ struct SimParams {
   // With playout_bag tiles or fewer in the bag: the choice is among all legal moves, at most so many (Simulator::widen; 0: off).
   int wide = 0;
   int wide_deals = 2;      // no more moves than can have so many deals each in the first round
-  double wide_pull = 5;    // the prior counts as much as so many deals
+  double wide_pull = 2;    // the prior counts as much as so many deals
   double wide_point = 0.012;  // ... in which a point of static equity is worth this much
   double wide_soft = 0.5;  // share of the chance that a final spread, off by wide_blur points, would win, beside the win itself
   double wide_blur = 12;
-  double wide_left = 0.5;  // times WIDE_LEFT: the play-outs think too little of moves that leave a few tiles in the bag
+  double wide_left = 1;    // times Simulator::unseen_worth, what the play-outs miss
   double wide_keep = 0.5;  // the share of the moves that goes on after a round
   int wide_last = 2;       // so many moves go on to the end
   u64 seed = 0;                   // 0 = random
@@ -4875,6 +4875,15 @@ class Simulator {
     return R;
   }
 
+  // What the play-outs with static moves miss, in units of the chance of winning in a level game (next to nothing in one that is
+  // all but decided): they think too little of leaving a few tiles in the bag, of having few tiles on the rack once it is empty,
+  // and of static equity.  Fitted to 2,300 moves that long play-outs with a search on every turn have valued.
+  static double unseen_worth(const Position& P, const Move& m, float best_equity) {
+    static constexpr double LEFT[RACK_SIZE + 1] = {0, 0.34, 0.41, 0.45, 0.47, 0.47, 0.47, 0.47};
+    const int played = m.type == MT_PLACE ? m.ntiles : 0;
+    return LEFT[std::max(0, std::min(RACK_SIZE, P.bag_n - played))] + 0.088 * played + 0.0029 * (m.equity - best_equity);
+  }
+
   // The best of all legal moves by play-outs to the end of the game (`wide`), best first and at most `hand_on` of them.
   // Static equity, which wants the bag emptied, chooses 30 candidates badly with few tiles in the bag, so here it only says which
   // moves are left out when there are too many for the time, and counts for a few deals (`wide_pull`).  All moves are played on
@@ -4970,9 +4979,6 @@ class Simulator {
         R.cands[i].n = n;
       }
     };
-    const auto tiles_left = [&](const Move& m) {
-      return m.type == MT_PLACE ? std::max(0, P.bag_n - (int)m.ntiles) : P.bag_n;
-    };
     const auto rank = [&]() {
       double top = 0;  // the chance of winning after the best of them
       for (size_t i : in) {
@@ -4985,9 +4991,7 @@ class Simulator {
         top = std::max(top, std::min(1.0, (v - sp.equity_tiebreak * n * c.mean_eq()) / std::max(1, n)));
         value[i] = (v + sp.wide_pull * sp.wide_point * (c.static_eq - all[0].equity)) / std::max(1e-9, n + sp.wide_pull);
       }
-      // In units of the chance of winning in a level game; next to nothing in one that is all but decided.
-      static constexpr double WIDE_LEFT[RACK_SIZE + 1] = {0, 0.19, 0.14, 0.08, 0, 0, 0, 0};
-      for (size_t i : in) value[i] += sp.wide_left * 4 * top * (1 - top) * WIDE_LEFT[std::min(RACK_SIZE, tiles_left(all[i]))];
+      for (size_t i : in) value[i] += sp.wide_left * 4 * top * (1 - top) * unseen_worth(P, all[i], all[0].equity);
       std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
     };
     std::vector<size_t> out;  // best first
