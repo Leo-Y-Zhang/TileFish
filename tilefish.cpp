@@ -6708,21 +6708,32 @@ class PreEndgameSolver {
 
 struct LateParams {
   int exact = 0;        // moves that get such play-outs (0: off)
-  int nodes = 0;        // the end: 0 static play, -1 the solver's greedy play, 1 its first estimate, else so many nodes of search
+  int nodes = 150;       // the end: 0 static play, -1 the solver's greedy play, 1 its first estimate, else so many nodes of search
                         // -2: the static best and the best of every number of tiles are tried, static play after each (-102: at every turn)
-  int options = 0;      // with tiles in the bag, so many replies are looked at (0: the static best is played)
-  int looks = 4;        // ... on so many deals (-1: on the deal itself, as if everything were seen)
+  int options = 4;      // with tiles in the bag, so many replies are looked at (0: the static best is played)
+  int looks = 8;        // ... on so many deals (-1: on the deal itself, as if everything were seen)
   double share = 0;     // of LATE_WORTH in the static choice of all play-outs
   double blur = 12;     // a final spread of a look counts as a chance of winning, as if off by so many points
   double drop = 25;     // replies that are so many points worse by static equity are not looked at
-  double clear = 0;     // a deal that the simple play-out wins or loses by so many points gets no better one (0: all do)
+  double clear = 50;    // a deal that the simple play-out wins or loses by so many points gets no better one (0: all do)
   int deep = 0;         // the last so many moves get play-outs that end in a search of so many nodes (0: `nodes` for all)
   int deep_nodes = 150;
   double tau2 = 5;      // how far off the play-outs before those are, as `tau`
-  double wide = 0.5;    // share of the time for the simple play-outs of all moves
-  double tau = 6;       // how far off, in per cent of a win, the simple play-outs are about a difference of two moves
+  double wide = 0.35;   // share of the time for the simple play-outs of all moves
+  double tau = 9;       // how far off, in per cent of a win, the simple play-outs are about a difference of two moves
   double prior = 10;    // and static equity, in points
   int legal = 1000;     // moves at the start, at most
+  bool brief = true;    // the settings of `in_brief` for searches of less than half a second (no `x...` option was given)
+  LateParams in_brief() const {
+    LateParams p = *this;
+    p.exact = std::min(exact, 6);
+    p.looks = 4;
+    p.clear = 40;
+    p.wide = 0.5;
+    p.tau = 7;
+    p.legal = 100;
+    return p;
+  }
 };
 
 class LateSearch {
@@ -7396,6 +7407,7 @@ struct EngineConfig {
       const double v = to_num(kv.second);
       if (k.empty()) continue;
       if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = 0;
+      if (k[0] == 'x') c.late.brief = false;
       if (k == "time") {
         c.sim.time_limit = v;
         c.endgame_time = v;
@@ -7757,7 +7769,7 @@ class Engine {
           snaps.push_back({el, it, copy.cands[0].move});
         };
         const bool exact = cfg.late.exact > 0 && P.bag_n >= 2 && P.bag_n <= RACK_SIZE && P.opp_n == RACK_SIZE && cfg.cands.empty() && !has_keep;
-        if (exact) late_.lp = cfg.late;
+        if (exact) late_.lp = cfg.late.brief && cfg.sim.time_limit < 0.5 ? cfg.late.in_brief() : cfg.late;
         SimResult sr = exact ? late_.choose(P, sp, sp.time_limit)
                              : sim_.run(P, cands, sp, opp.empty() ? nullptr : &opp, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice

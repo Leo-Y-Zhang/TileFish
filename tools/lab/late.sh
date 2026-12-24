@@ -11,7 +11,10 @@ g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab
 mode=$1; shift
 if [ "$mode" = bank ]; then
   gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" 's == "" || index(s, $1)' > bank.tsv
-  if [ "${HALF:-}" = even ]; then awk -F'\t' 'int($2 / 100) % 2 == 0' bank.tsv > even.tsv; mv even.tsv bank.tsv; fi
+  case "${HALF:-}" in  # of the games
+    even) awk -F'\t' 'int($2 / 100) % 2 == 0' bank.tsv > half.tsv; mv half.tsv bank.tsv;;
+    odd) awk -F'\t' 'int($2 / 100) % 2 == 1' bank.tsv > half.tsv; mv half.tsv bank.tsv;;
+  esac
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
 fi
 if [ "$mode" = pol ]; then  # "xopt=3,xlook=4;..." DEALS [SEEDS]: ways to play out, on the judged moves of the even half
