@@ -6639,8 +6639,8 @@ class EndgameSolver {
         }
       }
       if (!finished) {
-        // A move that beat the previous best in the unfinished iteration is trusted.
-        if (it_best > 0) {
+        // A move that beat the previous best in the unfinished iteration is trusted, unless all that is known is that both lose.
+        if (it_best > 0 && (!who || it_val > -p.lead - p.decided[1] - 1)) {
           best = root[(size_t)it_best];
           best_val = it_val;
         }
@@ -7252,7 +7252,7 @@ class LateSolver {
             const Cand& x = C[(size_t)in[i]];
             bool sure = false;
             win[i] = x.win[id];
-            if (!x.sure[id] && !verdict(h, x, (int)id, DEEP, win[i], sure)) return;
+            if (!x.sure[id] && (!verdict(h, x, (int)id, DEEP, win[i], sure) || now_s() >= end_)) return;  // cut short: not as deep as the others
           }
           for (size_t i = 0; i < few; ++i) C[(size_t)in[i]].win[id] = (float)win[i];  // for all of them, or for none
         }
@@ -7267,7 +7267,7 @@ class LateSolver {
     }
     for (size_t i = 0; i < in.size(); ++i) {
       const Cand& x = C[(size_t)in[i]];
-      if (!x.nw) continue;  // only static play has looked at it
+      if (!x.ns || (i && !x.nw)) continue;  // only static play has looked at it; the best is named all the same
       LateResult::Row w;
       w.move = x.m;
       w.sets = x.nw;
@@ -7756,6 +7756,9 @@ struct EngineConfig {
   double deep_from = 0;
   // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it (Engine::solves_late).
   int pre = 0;
+  // The champion's searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag
+  // (section 25).  0: never; the same options turn it off.
+  double out_from = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
   // "static", "sim", "champion", optionally followed by ":key=value,key=value".
@@ -7794,6 +7797,7 @@ struct EngineConfig {
       c.deep_from = 3.0;
       c.sim.wide = 5000;
       c.pre = 3;
+      c.out_from = 1.0;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -7807,7 +7811,7 @@ struct EngineConfig {
       const std::string& k = kv.first;
       const double v = to_num(kv.second);
       if (k.empty()) continue;
-      if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = 0;
+      if (k == "halve" || k == "plies" || k == "playout" || k == "deep") c.deep_from = c.out_from = 0;
       if (k == "cands" || k == "latecands" || k == "egk" || k == "keep" || (k == "win" && v == 0)) c.sim.wide = c.pre = 0;  // they are about the other search
       if (k == "playout") c.pre = 0;
       if (k == "time") {
@@ -8156,6 +8160,8 @@ class Engine {
           sp.halve = true;
           sp.plies = 4;
           sp.playout_bag = 13;
+        } else if (cfg.out_from > 0 && cfg.include.empty() && thread_time >= cfg.out_from - 1e-9) {
+          sp.playout_bag = 20;
         }
         const bool can_ask = net_ && net_->loaded() && net_->after;
         std::vector<double> priors;
@@ -8310,7 +8316,7 @@ class Engine {
         if (wide) {
           D.report.push_back(fmt("%d of %d legal plays tried, the best of them on %s%d draws, played out to the end, %.1fs.", sr.began,
                                  generated, sr.every_deal ? "all " : "", sr.iterations, sr.seconds));
-          D.report.push_back("In their order, tiles left in the bag count for more than such play-outs show in win%:");
+          D.report.push_back("The order also counts what such play-outs miss, above all tiles left in the bag, so it can differ from win%:");
           for (DecisionRow& r : D.rows)  // nothing was left to the luck of the draw
             if (cfg.margins && sr.every_deal && r.iterations == sr.iterations) {
               r.value_err = r.win_err = 0;
@@ -8318,8 +8324,8 @@ class Engine {
             }
           return D;
         }
-        D.report.push_back(fmt("simulated %d iterations, %d plies, %.1fs:", result.iterations,
-                               deep ? sp.deep_plies : sp.plies, result.seconds));
+        const std::string far = P.bag_n <= sp.playout_bag ? "played out to the end" : fmt("%d plies", deep ? sp.deep_plies : sp.plies);
+        D.report.push_back(fmt("simulated %d iterations, %s, %.1fs:", result.iterations, far.c_str(), result.seconds));
         return D;
       }
       if (cands.size() == 1) {
@@ -9631,6 +9637,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
     if (cfg.deep_from > 0 && secs * threads >= cfg.deep_from - 1e-9) {  // as far ahead as Engine::choose looks then
       sp.plies = 4;
       sp.playout_bag = 13;
+    } else if (cfg.out_from > 0 && secs * threads >= cfg.out_from - 1e-9) {
+      sp.playout_bag = 20;
     }
     b.equity = MoveGen(&lex, &leaves).equity_of(b, P.rack, Simulator::ctx_for(P));
     SimResult R = eng().simulator().run(P, {a, b}, sp, opp.empty() ? nullptr : &opp);
@@ -10258,7 +10266,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       EngineConfig c = cfg;
       c.threads = c.sim.threads = threads;
       c.sim.time_limit = c.endgame_time = c.peg_time = secs;
-      c.halve_up_to = c.deep_from = 0;  // a hint shows the values of several moves, not only the best one
+      c.halve_up_to = c.deep_from = c.out_from = 0;  // a hint shows the values of several moves, not only the best one
       c.sim.wide = c.pre = 0;
       c.endgame_nodes = nodes;
       const Position P = Position::from_game(game);
@@ -12368,6 +12376,49 @@ inline void App::cmd_selftest(bool quick) {
               "verdict on %d moves within %.3f of a plain calculation, on %d that leave a tile within %.3f, a search within %.3f:%s%s",
               solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], near, said.c_str(), err.c_str()));
   }
+  // 7j. Which searches play out to the end of the game: the champion's of 1 s to 3 s of one thread's time from 20 tiles in the
+  //     bag, longer ones from 13, all others from 7, unless an option says otherwise.
+  {
+    const struct {
+      const char* player;
+      int threads;
+      const char* include;
+      int from;
+    } cases[] = {{"champion:time=1,iters=8", 1, "", 20},     {"champion:time=0.99,iters=8", 1, "", 7},
+                 {"champion:time=0.5,iters=8", 2, "", 20},   {"champion:time=2.99,iters=8", 1, "", 20},
+                 {"champion:time=3,iters=8", 1, "", 13},     {"champion:time=1,iters=8", 1, "pass", 7},
+                 {"champion:time=1,iters=8,playout=7", 1, "", 7}, {"champion:time=1,iters=8,plies=2", 1, "", 7},
+                 {"sim:time=1,iters=8", 1, "", 7}};
+    std::vector<Position> at(31);  // one with every number of tiles in the bag from 5 to 30, as far as three games have them
+    bool have[31] = {};
+    Rng rr(53);
+    for (int k = 0; k < 3; ++k) {
+      Game g;
+      g.reset(rr);
+      while (!g.over && g.bag.n >= 5) {
+        const Position P = Position::from_game(g);
+        if (P.bag_n <= 30) at[P.bag_n] = P, have[P.bag_n] = true;
+        const std::vector<Move> best = eng().simulator().candidates(P, 1);
+        g.apply(lex, best.empty() ? Move() : best[0], rr);
+      }
+    }
+    int right = 0, tested = 0, between = 0;
+    std::string err;
+    for (int bag = 5; bag <= 30; ++bag)
+      for (const auto& c : cases) {
+        EngineConfig ec;
+        if (!have[bag] || !EngineConfig::parse(c.player, ec, err)) continue;
+        ec.inference = false;
+        ec.threads = c.threads;
+        ec.include = c.include;
+        const Decision D = eng().choose(at[bag], ec);
+        ++tested;
+        between += bag > 7 && bag <= 20;
+        right += D.info.find(bag <= c.from ? "\"phase\":\"playout\"" : "\"phase\":\"sim\"") != std::string::npos;
+      }
+    check(right == tested && tested >= 60 && between >= 27,
+          fmt("which searches play out to the end: %d of %d right, %d of them with 8 to 20 tiles in the bag%s", right, tested, between, err.c_str()));
+  }
   // 8. Inference cut short by the clock weighs a fair sample of the opponent's possible
   //    leaves, not the first ones in letter order (which hold mostly blanks and A's).
   {
@@ -13108,7 +13159,7 @@ class Siu {
       c.sim.plies = 4;
       c.sim.playout_bag = 13;
       c.sim.wide = c.pre = 0;
-      c.deep_from = c.halve_up_to = 0;
+      c.deep_from = c.out_from = c.halve_up_to = 0;
     } else if (!play) {
       c.endgame = true;
     }
