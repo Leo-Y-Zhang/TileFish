@@ -7142,7 +7142,7 @@ class LateSolver {
     const double begin = now_s(), end1 = begin + STATIC_TIME * std::max(0.0, end_ - begin);
     int rounds = 1, ns = 0;  // ns: sets that all of them have had
     for (double n = 0.5 * (double)in.size(); n > (double)LEADERS; n /= 2) ++rounds;
-    double cost = 0;  // seconds a play-out, with all threads at work
+    double cost = 1e-9;  // seconds a play-out, with all threads at work
     for (int round = 0; round < rounds && now_s() < end_; ++round) {
       const double t1 = now_s(), until = t1 + (end1 - t1) / (rounds - round);
       while (ns < total) {
@@ -7279,6 +7279,17 @@ class LateSolver {
     }
     R.seconds = now_s() - t0;
     return R;
+  }
+
+  // Test hook: the reply to m, a play, that the opponent with that rack is taken to make in the position solved last.
+  Move reply_to(const Move& m, const Rack& opp) {
+    const Position& P = *P_;
+    Board b = P.board;
+    b.place(*lex_, m);
+    Rack rest = pool_;
+    rest.sub_all(m.used());
+    rest.sub_all(opp);
+    return reply(*helpers_[0], b, opp, rest, P.bag_n - (int)m.ntiles, P.opp_score, P.my_score + m.score, m.score ? 0 : P.zeros + 1);
   }
 
  private:
@@ -12163,14 +12174,14 @@ inline void App::cmd_selftest(bool quick) {
   }
   // 7i. With 2 or 3 tiles in the bag and a second for the move LateSolver chooses.  It takes all the sets of tiles that there
   //     are, equal ones as often as they come, and every tile about equally often at any time; the replies it looks at are the
-  //     generator's best; what it says of a move is near a plain calculation with every draw, in which the endgames are searched
-  //     to the end and the opponent makes its best static move while a tile is left; it chooses on one thread
-  //     and on three; a search that is shorter, counts its iterations or is about more than the best move goes the other way; and
-  //     with no time, or told to stop, before the search or in the middle of it, there still is a legal move.
+  //     generator's best; what it says of a move is what a plain calculation says, with every draw and the endgames searched to
+  //     the end (after a move that leaves a tile the opponent replies as it does); it chooses on one thread and on three; a search
+  //     that is shorter, counts its iterations or is about more than the best move goes the other way; and with no time, or told
+  //     to stop, before the search or in the middle of it, there still is a legal move.
   {
-    std::vector<Position> late;  // with 2 and with 3 tiles in the bag, from close games by static play
-    for (int want = 2; want <= 3; ++want)
-      for (u64 seed = 100; seed < 1000 && (int)late.size() < want - 1; ++seed) {
+    std::vector<Position> late;  // with 3 tiles in the bag, and ten with 2, from close games by static play
+    for (int want = 3; want >= 2; --want)
+      for (u64 seed = 100; seed < 2000 && late.size() < (want == 3 ? 1u : 11u); ++seed) {
         Rng rr(seed);
         Game g;
         g.reset(rr);
@@ -12190,8 +12201,9 @@ inline void App::cmd_selftest(bool quick) {
       return c;
     };
     int wrong = 0;  // sets
-    for (const Position& P : late)
+    for (size_t i = 0; i < std::min<size_t>(2, late.size()); ++i)
       for (const bool all_different : {true, false}) {
+        const Position& P = late[i];
         Rack unseen = P.unseen;
         if (all_different) {
           unseen = Rack();
@@ -12214,13 +12226,13 @@ inline void App::cmd_selftest(bool quick) {
           const auto ends = std::minmax_element(times.begin(), times.begin() + unseen.n);
           if (all_different) wrong += *ends.second - *ends.first > 2;
         }
-        for (size_t i = 0; i < sets.size(); ++i) {
-          Rack bag, both = sets[i].opp;
-          for (u8 L : sets[i].bag) bag.add(L);
+        for (size_t k = 0; k < sets.size(); ++k) {
+          Rack bag, both = sets[k].opp;
+          for (u8 L : sets[k].bag) bag.add(L);
           both.add_all(bag);
           int ways = 1;
           for (int L = 0; L < NLET; ++L) ways *= choose(unseen.c[L], bag.c[L]);
-          wrong += bag.n != P.bag_n || std::memcmp(both.c, unseen.c, sizeof both.c) != 0 || often[i] != ways || !seen.insert(bag.str()).second;
+          wrong += bag.n != P.bag_n || std::memcmp(both.c, unseen.c, sizeof both.c) != 0 || often[k] != ways || !seen.insert(bag.str()).second;
         }
       }
     // Our chance of winning after m, by plain calculation with 2 tiles in the bag (below 0: the opponent would pass).
@@ -12247,10 +12259,7 @@ inline void App::cmd_selftest(bool quick) {
             us.add(t[j]);
             lead -= eng().endgame().solve(b, opp, us, m.score ? 0 : P.zeros + 1, ep).value;
           } else {
-            EvalCtx ctx;
-            ctx.bag = 1;
-            ctx.allow_exchange = false;
-            const Move r = gen.generate_best(b, opp, ctx);
+            const Move r = eng().late().reply_to(m, opp);
             if (r.type != MT_PLACE) return -1.0;
             b.place(lex, r);
             opp.sub_all(r.used());
@@ -12267,8 +12276,21 @@ inline void App::cmd_selftest(bool quick) {
     double off[2] = {0, 0};  // the largest difference from the plain calculation, for moves that empty the bag and for those that leave one tile
     EngineConfig cfg;
     std::string err, said;
-    bool ok = EngineConfig::parse("champion:time=600,seed=5", cfg, err) && late.size() == 2;
-    for (size_t i = 0; ok && i < late.size(); ++i) {
+    bool ok = EngineConfig::parse("champion:time=600,seed=5", cfg, err) && late.size() == 11;
+    for (size_t i = 1; ok && i < late.size() && (!compared[0] || !compared[1]); ++i) {
+      const Position& P = late[i];
+      const LateResult R = eng().late().solve(P, 600, 1, 5);
+      for (const auto& r : R.rows) {
+        const int k = r.move.type != MT_PLACE ? 2 : r.move.ntiles > 1 ? 0 : 1;
+        if (k == 2 || r.sets < R.sets || compared[k] >= 2) continue;
+        const double plain = plainly(P, r.move);
+        if (plain < 0) continue;
+        ++compared[k];
+        off[k] = std::max(off[k], std::fabs(plain - r.win));
+        said += fmt(" %s %.3f/%.3f", move_str(P.board, r.move).c_str(), r.win, plain);
+      }
+    }
+    for (size_t i = 0; ok && i < 2; ++i) {
       const Position& P = late[i];
       std::vector<Move> legal, best;
       gen.generate_all(P.board, P.rack, Simulator::ctx_for(P), legal);
@@ -12286,18 +12308,6 @@ inline void App::cmd_selftest(bool quick) {
         const Decision D = eng().choose(P, cfg);
         solved += D.method == "pre-endgame" && is_legal(D.move) && D.rows.size() > 1 && D.rows[0].win >= 0 && D.rows[0].win <= 1 && !D.exact &&
                   D.info.find(fmt("\"sets\":%d,", choose(P.unseen.n, P.bag_n))) != std::string::npos;
-      }
-      if (P.bag_n == 2) {
-        const LateResult R = eng().late().solve(P, 600, 1, 5);
-        for (const auto& r : R.rows) {
-          const int k = r.move.type != MT_PLACE ? 2 : r.move.ntiles > 1 ? 0 : 1;
-          if (k == 2 || r.sets < R.sets || compared[k] >= 2) continue;
-          const double plain = plainly(P, r.move);
-          if (plain < 0) continue;
-          ++compared[k];
-          off[k] = std::max(off[k], std::fabs(plain - r.win));
-          said += fmt(" %s %.3f/%.3f", move_str(P.board, r.move).c_str(), r.win, plain);
-        }
       }
       cfg.threads = cfg.sim.threads = 1;
       cfg.sim.time_limit = 600;
@@ -12331,7 +12341,7 @@ inline void App::cmd_selftest(bool quick) {
       four.bag_n = 4;
       other += Engine::solves_late(four, cfg);
     }
-    check(ok && !wrong && solved == 4 && !lists && !unready && !other && compared[0] > 0 && off[0] < 0.06 && off[1] < 0.3,
+    check(ok && !wrong && solved == 4 && !lists && !unready && !other && compared[0] > 0 && compared[1] > 0 && std::max(off[0], off[1]) < 0.06,
           fmt("2 and 3 tiles in the bag: solved in %d of 4; %d wrong sets, %d replies not the generator's, %d other searches wrong, %d not ready in no time; "
               "chance of %d moves within %.3f of a plain calculation, of %d that leave a tile within %.3f:%s%s",
               solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], said.c_str(), err.c_str()));
