@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lab: the solver for 2 and 3 tiles: mutants that its self-test has to find, and the address, undefined and thread checkers.
+# Lab: the solver for tiles in the bag: solved: mutants that its self-test has to find, and the address, undefined and thread checkers.
 #   fts_checks.sh mutants | sanitizers      (writes into out/)
 build() { g++ -std=c++17 -pthread "$@"; }
 mut() {  # number, what, by what
@@ -14,7 +14,7 @@ PY
   build -O1 "m$1.cpp" -o "m$1" || { echo "mutant $1 does not build"; return; }
   timeout 900 "./m$1" --lexicon ENABLE.txt --threads 2 "selftest quick" > "out/m$1.txt" 2>&1
   echo "mutant $1 ($3): exit $?, $(grep -c FAIL "out/m$1.txt") failed"
-  grep "FAIL\|2 and 3 tiles" "out/m$1.txt" | cut -c1-460
+  grep "FAIL\|tiles in the bag: solved" "out/m$1.txt" | cut -c1-460
 }
 if [ "$1" = mutants ]; then
   (mut 1 "c.pre = 3;" "c.pre = 0;"
@@ -36,7 +36,7 @@ else
   (time ./tt --lexicon ENABLE.txt --threads 3 "selftest quick" > out/thread.txt 2> out/thread.err; echo "thread: exit $?") > out/tt.txt 2>&1 &
   wait
   grep "exit\|real" out/ta.txt out/tt.txt
-  for f in asan thread; do echo "$f:"; grep "2 to 7\|2 and 3 tiles\|FAIL\|All self" out/$f.txt; tail -2 out/$f.txt; head -c 2500 out/$f.err; done
+  for f in asan thread; do echo "$f:"; grep "2 to 7\|tiles in the bag: solved\|FAIL\|All self" out/$f.txt; tail -2 out/$f.txt; head -c 2500 out/$f.err; done
   echo "warnings of the thread checker: $(grep -c "WARNING: ThreadSanitizer" out/thread.err)"
 fi
 exit 0

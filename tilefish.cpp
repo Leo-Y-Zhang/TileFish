@@ -6954,7 +6954,8 @@ class PreEndgameSolver {
 // =====================================================================================
 //
 //  Of the 9 or 10 tiles that nobody has seen the bag holds two or three: one of 36 or 120 sets.  All moves are tried with the
-//  same sets, taken in an order in which every tile is in the bag about equally often:
+//  same sets, taken in an order in which every tile is in the bag about equally often (with four tiles, option pre=4, it would be
+//  one of 330):
 //    1. The legal moves, as many as there is time for, are played out by static play with a few sets, the better half of them
 //       with more, and so on.
 //    2. For the leaders the endgame solver says who wins once the bag is empty.  After a move that leaves tiles in the bag the
@@ -7007,6 +7008,7 @@ class LateSolver {
   static constexpr Effort QUICK = {2, 600, 3}, DEEP = {10, 3000, 4};
 
  public:
+  static constexpr int MOST = 4;            // tiles in the bag
   static constexpr double SHORTEST = 0.95;  // seconds; in much less `Simulator::widen` chooses as well (a second, less what a protocol keeps back)
 
   struct Set {
@@ -7069,7 +7071,7 @@ class LateSolver {
     }
   }
 
-  // The best of all legal moves with 2 or 3 tiles in the bag.  No rows: there is nothing to say (no time, told to stop, only
+  // The best of all legal moves with 2 to MOST tiles in the bag.  No rows: there is nothing to say (no time, told to stop, only
   // one move, or more different letters than the endgame solver has room for).  Every thread has an endgame solver of its own
   // and works on a set of tiles of its own; with more than one the answer is not always the same.
   LateResult solve(const Position& P, double time_limit, int threads, u64 seed = 0) {
@@ -7081,7 +7083,7 @@ class LateSolver {
     pool_.add_all(P.unseen);
     int kinds = 0;
     for (int L = 0; L < NLET; ++L) kinds += pool_.c[L] > 0;
-    if (kinds > 16 || P.opp_n < RACK_SIZE || P.bag_n < 2 || P.bag_n > 3 || now_s() >= end_) return R;
+    if (kinds > 16 || P.opp_n < RACK_SIZE || P.bag_n < 2 || P.bag_n > MOST || now_s() >= end_) return R;
     threads = std::max(1, threads);
     const auto& solvers = one_->solvers(threads);
     helpers_.resize((size_t)threads);
@@ -7734,7 +7736,7 @@ struct EngineConfig {
   // So are the champion's of this many seconds and more, which also look four plies ahead and play out to the end of the game
   // from 13 tiles in the bag (section 18).  0: never; `halve`, `plies`, `playout` and `deep` turn it off.
   double deep_from = 0;
-  // With 2 to so many tiles in the bag (3 at most) LateSolver chooses, if the search has the time for it (Engine::solves_late).
+  // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it (Engine::solves_late).
   int pre = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
@@ -7803,7 +7805,7 @@ struct EngineConfig {
       else if (k == "cands") c.sim.max_candidates = (int)clampd(v, 1, 1000);
       else if (k == "latecands") c.sim.late_candidates = (int)clampd(v, 0, 1000);
       else if (k == "wide") wide = (int)clampd(v, 0, 100000);
-      else if (k == "pre") pre = (int)clampd(v, 0, 3);
+      else if (k == "pre") pre = (int)clampd(v, 0, LateSolver::MOST);
       else if (k == "deep") c.sim.deep_k = (int)clampd(v, 0, 30);
       else if (k == "deepplies") c.sim.deep_plies = (int)clampd(v, 1, 40);
       else if (k == "deepfrac") c.sim.deep_frac = clampd(v, 0.05, 0.95);
@@ -7962,7 +7964,7 @@ class Engine {
     return out;
   }
 
-  // Whether `choose` asks LateSolver first: with 2 or 3 tiles in the bag, if nothing but the best move is wanted and the
+  // Whether `choose` asks LateSolver first: with 2 to EngineConfig::pre tiles in the bag, if nothing but the best move is wanted and the
   // threads together have the time for it.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() && cfg.include.empty() &&
@@ -8069,7 +8071,7 @@ class Engine {
         return D;
       }
     }
-    // 3. Pre-endgame with 2 or 3 tiles in the bag.  If it has nothing to say, the simulation has the time that is left.
+    // 3. Pre-endgame with a few more tiles in the bag.  If it has nothing to say, the simulation has the time that is left.
     const bool late = solves_late(P, cfg);
     if (late) {
       const LateResult lr = late_.solve(P, cfg.sim.time_limit - (now_s() - t_start), std::max(cfg.sim.threads, cfg.threads), cfg.sim.seed);
@@ -12172,16 +12174,16 @@ inline void App::cmd_selftest(bool quick) {
               "%+.3f a move by other deals; %d uneven deals, %d other searches as before, %d of %d in no time%s",
               began, m, tried, same, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
   }
-  // 7i. With 2 or 3 tiles in the bag and a second for the move LateSolver chooses.  It takes all the sets of tiles that there
+  // 7i. With 2 or 3 tiles in the bag, or 4 if asked, and a second for the move LateSolver chooses.  It takes all the sets of tiles that there
   //     are, equal ones as often as they come, and every tile about equally often at any time; the replies it looks at are the
   //     generator's best; what it says of a move is what a plain calculation says, with every draw and the endgames searched to
   //     the end (after a move that leaves a tile the opponent replies as it does); it chooses on one thread and on three; a search
   //     that is shorter, counts its iterations or is about more than the best move goes the other way; and with no time, or told
   //     to stop, before the search or in the middle of it, there still is a legal move.
   {
-    std::vector<Position> late;  // with 3 tiles in the bag, and ten with 2, from close games by static play
-    for (int want = 3; want >= 2; --want)
-      for (u64 seed = 100; seed < 2000 && late.size() < (want == 3 ? 1u : 11u); ++seed) {
+    std::vector<Position> late;  // with 4 tiles in the bag, with 3, and ten with 2, from close games by static play
+    for (int want = 4; want >= 2; --want)
+      for (u64 seed = 100; seed < 2000 && late.size() < (want == 4 ? 1u : want == 3 ? 2u : 12u); ++seed) {
         Rng rr(seed);
         Game g;
         g.reset(rr);
@@ -12201,7 +12203,7 @@ inline void App::cmd_selftest(bool quick) {
       return c;
     };
     int wrong = 0;  // sets
-    for (size_t i = 0; i < std::min<size_t>(2, late.size()); ++i)
+    for (size_t i = 0; i < std::min<size_t>(3, late.size()); ++i)
       for (const bool all_different : {true, false}) {
         const Position& P = late[i];
         Rack unseen = P.unseen;
@@ -12276,8 +12278,8 @@ inline void App::cmd_selftest(bool quick) {
     double off[2] = {0, 0};  // the largest difference from the plain calculation, for moves that empty the bag and for those that leave one tile
     EngineConfig cfg;
     std::string err, said;
-    bool ok = EngineConfig::parse("champion:time=600,seed=5", cfg, err) && late.size() == 11;
-    for (size_t i = 1; ok && i < late.size() && (!compared[0] || !compared[1]); ++i) {
+    bool ok = EngineConfig::parse("champion:time=600,seed=5,pre=4", cfg, err) && late.size() == 12;
+    for (size_t i = 2; ok && i < late.size() && (!compared[0] || !compared[1]); ++i) {
       const Position& P = late[i];
       const LateResult R = eng().late().solve(P, 600, 1, 5);
       for (const auto& r : R.rows) {
@@ -12290,7 +12292,7 @@ inline void App::cmd_selftest(bool quick) {
         said += fmt(" %s %.3f/%.3f", move_str(P.board, r.move).c_str(), r.win, plain);
       }
     }
-    for (size_t i = 0; ok && i < 2; ++i) {
+    for (size_t i = 0; ok && i < 3; ++i) {
       const Position& P = late[i];
       std::vector<Move> legal, best;
       gen.generate_all(P.board, P.rack, Simulator::ctx_for(P), legal);
@@ -12302,7 +12304,7 @@ inline void App::cmd_selftest(bool quick) {
       lists += best.size() != std::min<size_t>(10, legal.size());
       for (size_t k = 0; k < best.size(); ++k)
         lists += !is_legal(best[k]) || std::fabs(best[k].equity - legal[k].equity) > 1e-3 || std::fabs(gen.equity_of(best[k], P.rack, Simulator::ctx_for(P)) - best[k].equity) > 1e-3;
-      if (P.bag_n == 3) cfg.sim.time_limit = 2;
+      if (P.bag_n > 2) cfg.sim.time_limit = 2;
       for (const int threads : {1, 3}) {
         cfg.threads = cfg.sim.threads = threads;
         const Decision D = eng().choose(P, cfg);
@@ -12329,20 +12331,20 @@ inline void App::cmd_selftest(bool quick) {
         ok &= EngineConfig::parse(spec, c, err);
         return Engine::solves_late(P, c);
       };
-      other += !asks("champion:time=1") || !asks("champion:time=0.5,threads=2") || !asks("champion:time=1,wide=0,pre=3") || asks("champion:time=0.9") ||
-               asks("champion:time=9,pre=0") || asks("champion:time=9,wide=0") || asks("champion:time=9,iters=100") || asks("champion:pre=3,iters=100,time=9") || asks("champion:time=9,win=0") ||
+      other += asks("champion:time=1") != (P.bag_n <= 3) || !asks("champion:time=0.5,threads=2,pre=4") || !asks("champion:time=1,wide=0,pre=4") || asks("champion:time=0.9,pre=4") ||
+               asks("champion:time=9,pre=0") || asks("champion:time=9,wide=0") || asks("champion:time=9,iters=100") || asks("champion:pre=4,iters=100,time=9") || asks("champion:time=9,win=0") ||
                asks("champion:time=9,cands=50") || asks("champion:time=9,pre=2") != (P.bag_n == 2) || asks("sim:time=9") || asks("static+:time=9");
       EngineConfig named = cfg, listed = cfg, known = cfg;
       named.include = move_str(P.board, legal[0]);
       listed.cands = legal;
       known.opp_has.add(1);
       other += Engine::solves_late(P, named) || Engine::solves_late(P, listed) || Engine::solves_late(P, known);
-      Position four = P;
-      four.bag_n = 4;
-      other += Engine::solves_late(four, cfg);
+      Position five = P;
+      five.bag_n = 5;
+      other += Engine::solves_late(five, cfg);
     }
-    check(ok && !wrong && solved == 4 && !lists && !unready && !other && compared[0] > 0 && compared[1] > 0 && std::max(off[0], off[1]) < 0.06,
-          fmt("2 and 3 tiles in the bag: solved in %d of 4; %d wrong sets, %d replies not the generator's, %d other searches wrong, %d not ready in no time; "
+    check(ok && !wrong && solved == 6 && !lists && !unready && !other && compared[0] > 0 && compared[1] > 0 && std::max(off[0], off[1]) < 0.06,
+          fmt("2, 3 and 4 tiles in the bag: solved in %d of 6; %d wrong sets, %d replies not the generator's, %d other searches wrong, %d not ready in no time; "
               "chance of %d moves within %.3f of a plain calculation, of %d that leave a tile within %.3f:%s%s",
               solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], said.c_str(), err.c_str()));
   }
