@@ -28,7 +28,7 @@ elif [ "$1" = memory ]; then
   for v in old new; do echo "=== siu, stopped early: $v"; python3 -X utf8 tools/lab/rev88_cli.py ./tf_$v siu 100 | grep -A6 "no iterations\|searches stopped" | cut -c1-200; done
   ./new ENABLE.txt list champion 1 7000 12 blanks_me 4,6 | cut -d' ' -f3- > out/blanks.txt
   for v in old new; do for s in 0.001 0.03 0.1; do
-    n=0; k=0; while read -r at; do k=$((k + 1)); ./tf_$v --quiet --lexicon ENABLE.txt "cgp $at" "go $s" > out/one.txt 2>&1
+    n=0; k=0; while read -r at; do k=$((k + 1)); ./tf_$v --quiet --lexicon ENABLE.txt "cgp $at; go $s" > out/one.txt 2>&1
       grep -q "on 0 draws\|^simulated 0 " out/one.txt && { n=$((n + 1)); cp out/one.txt out/zero-$v-$s.txt; }; done < out/blanks.txt
     echo "=== $v, go $s, both blanks on the rack: $n of $k with 0 draws"
   done; done
@@ -42,6 +42,23 @@ elif [ "$1" = memory ]; then
     done; done
   done
   for v in old new; do echo "=== $v, 256 threads, a whole ending: 6, 4, 3, 2, 1"; timeout 300 ./$v ENABLE.txt memory champion:time=1 256 1 5 game,blanks_opp 6,4,3,2,1 2>&1 | grep "turn 5\|STOP"; done
+elif [ "$1" = again ]; then
+  b -O2 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new
+  b -O3 -march=native /tmp/new.cpp -o tf_new & b -O3 -march=native /tmp/old.cpp -o tf_old & wait
+  for kind in game blanks_me; do
+    at=$(./new ENABLE.txt list champion 1 9000 1 $kind 6 | cut -d' ' -f3-)
+    for s in 20 80; do for v in old new; do
+      /usr/bin/time -f "memory $v $kind go $s with 4 threads: %M KB, %e s" ./tf_$v --lexicon ENABLE.txt --threads 4 "cgp $at; go $s" 2>&1 | grep "memory\|legal plays\|simulated"
+    done; done
+  done
+  ./new ENABLE.txt list champion 1 7000 12 blanks_me 4,6 | cut -d' ' -f3- > out/blanks.txt
+  for v in old new; do for s in 0.001 0.03 0.1; do
+    n=0; k=0; while read -r at; do k=$((k + 1)); ./tf_$v --quiet --lexicon ENABLE.txt "cgp $at; go $s" > out/one.txt 2>&1
+      grep -q "on 0 draws\|^simulated 0 " out/one.txt && { n=$((n + 1)); cp out/one.txt out/zero-$v-$s.txt; }; done < out/blanks.txt
+    echo "=== $v, go $s, both blanks on the rack: $n of $k with 0 draws"
+  done; done
+  for f in out/zero-new-*.txt; do echo "$f"; grep -A7 "legal plays" $f | cut -c1-160; done
+  b -O3 -DENGINE='"/tmp/new.cpp"' tools/lab/rev88.cpp -o new & b -O3 -DENGINE='"/tmp/old.cpp"' tools/lab/rev88.cpp -o old & wait
 elif [ "$1" = heap ]; then
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
@@ -65,7 +82,7 @@ elif [ "$1" = web ]; then
   for kind in game blanks_me; do
     at=$(./new ENABLE.txt list champion 1 9000 1 $kind 6 | cut -d' ' -f3-)
     for s in 20 100; do for v in old new; do
-      /usr/bin/time -f "memory $v $kind go $s with 4 threads: %M KB, %e s" ./tf_$v --lexicon ENABLE.txt --threads 4 "cgp $at" "go $s" 2>&1 | grep "memory\|legal plays\|simulated"
+      /usr/bin/time -f "memory $v $kind go $s with 4 threads: %M KB, %e s" ./tf_$v --lexicon ENABLE.txt --threads 4 "cgp $at; go $s" 2>&1 | grep "memory\|legal plays\|simulated"
     done; done
   done
 elif [ "$1" = mutants ]; then
