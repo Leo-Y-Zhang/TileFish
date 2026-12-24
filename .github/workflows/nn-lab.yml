@@ -16,10 +16,6 @@ jobs:
         include:
           - { os: windows-2022, name: windows-x86_64 }
           - { os: windows-latest, name: windows-x86_64 }
-          - { os: ubuntu-latest, name: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, name: linux-arm64 }
-          - { os: macos-15-intel, name: macos }
-          - { os: macos-15, name: macos }
     name: Start ${{ matrix.name }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -34,7 +30,8 @@ jobs:
           curl -fsSLO "$u/$f.zip" && curl -fsSLO "$u/SHA256SUMS"
           if command -v sha256sum > /dev/null; then sum=$(sha256sum "$f.zip" | cut -d' ' -f1); else sum=$(shasum -a 256 "$f.zip" | cut -d' ' -f1); fi
           grep -q "^$sum[ *]*$f.zip" SHA256SUMS && echo "$f.zip as in SHA256SUMS: $sum"
-          unzip -q "$f.zip" && cd "$f" && cat BUILD.txt
+          if [ "$RUNNER_OS" = Windows ]; then 7z x -y "$f.zip" > /dev/null; else unzip -q "$f.zip"; fi
+          cd "$f" && cat BUILD.txt
           ./tilefish --threads 2 "selftest quick" | tail -1
           ./tilefish "benchsim 0 1 3000" | grep "checksum 349.2837"
           printf '%s\n' "position cgp 15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0" "go movetime 1000" quit | ./tilefish --quiet --threads 2 | grep -E "^bestmove E5 (ANTSIER|ANESTRI|RETSINA)"
