@@ -4,6 +4,7 @@
 Run in the repository's folder.  It reads docs/example.gcg with ENABLE.txt and takes about 15 seconds.
 """
 import json
+import math
 import os
 import re
 import subprocess
@@ -92,7 +93,10 @@ class Output(unittest.TestCase):
         self.assertEqual((few["played"], few["same"]), ("J9 EH", False))
         self.assertGreater(few["winLoss"], few["winMargin"])
         self.assertAlmostEqual(few["winLoss"], few["bestWin"] - few["playedWin"], places=3)
-        self.assertAlmostEqual(few["winLoss"], best["win"] - mine["win"], delta=0.03)
+        # Two searches on draws of their own: apart by no more than their margins (95%) allow in 999 of 1,000 cases.
+        apart = 1.7 * math.hypot(few["winMargin"], mine["gapMargin"])
+        self.assertAlmostEqual(few["winLoss"], best["win"] - mine["win"], delta=max(0.03, apart))
+        self.assertLess(apart, 0.15)  # and the margins are small enough for that to say something
         self.assertEqual(many["method"], "simulation")
 
     def test_and_my_move(self):
