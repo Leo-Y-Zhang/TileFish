@@ -59,6 +59,12 @@ chaos = (
     ("  void finish(int depth) {\n", "  void finish(int depth) {\n    ::rev_chaos(2);\n"),
 )
 m("norm")
+# The lock at the root only when there is news: with both blanks the list has up to 60 000 moves, nearly all of them skipped.
+m("fix", ("    bool found_exact = false;\n", "    bool found_exact = false;\n    std::atomic<unsigned> news{1};  // counts the moves found\n"),
+  ("      nv.assign(root.size(), it_val);\n", "      nv.assign(root.size(), it_val);\n      unsigned seen = 0;\n"),
+  ("        if (i) {  // has another worker found a better one?\n", "        if (i && round_.news.load(std::memory_order_relaxed) != seen) {  // has another worker found a better one?\n"),
+  ("          if (round_.found_depth == depth && round_.found_value > alpha) {\n", "          seen = round_.news.load(std::memory_order_relaxed);\n          if (round_.found_depth == depth && round_.found_value > alpha) {\n"),
+  ("            round_.found_exact = ex;\n", "            round_.found_exact = ex;\n            ++round_.news;\n"))
 m("eager", eager)
 m("chaos", eager, *chaos)
 
