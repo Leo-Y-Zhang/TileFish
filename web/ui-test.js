@@ -553,6 +553,17 @@ async function offline(browser) {
     await p.click('#start [data-v="NWL23"]');
     check(await p.evaluate(() => !document.getElementById("own-row").hidden && /does not provide it/.test(document.getElementById("lex-note").textContent)),
       "NWL 2023 is not provided: the start card offers to load your own copy");
+    // A file that is refused must not stay in the engine: the next game is played with the list chosen for it.
+    await p.setInputFiles("#own-file", { name: "part.txt", mimeType: "text/plain", buffer: Buffer.from("AA\nAB\nQI\nZA\n") });
+    await waitFor(p, "part of a list refused", () => p.waitForFunction(() => /not a word list/.test(document.getElementById("own-status").textContent), null, { timeout: 60000 }));
+    await p.click('#start [data-v="ENABLE"]');
+    await p.click("#btn-start");
+    await myTurn("game after a refused list starts");
+    const after = (await p.evaluate(() => call({ run: "lexicon" }))).trim();
+    check(/ENABLE \(168551 words\)/.test(after), "a refused file leaves nothing in the engine: the next game has " + after);
+    await p.click("#btn-new");
+    await p.click('#start [data-v="practice"]');
+    await p.click('#start [data-v="NWL23"]');
     await p.setInputFiles("#own-file", { name: "my-nwl.txt", mimeType: "text/plain", buffer: fs.readFileSync(path.join(__dirname, "..", "ENABLE.txt")) });
     await waitFor(p, "own word list compiled", () => p.waitForFunction(() => /is ready: 168,551 words/.test(document.getElementById("own-status").textContent), null, { timeout: 120000 }));
     check(await p.evaluate(() => /NWL 2023 has 196,601 words and this file 168,551: it may be another edition, or not complete\.$/.test(document.getElementById("own-status").textContent)),

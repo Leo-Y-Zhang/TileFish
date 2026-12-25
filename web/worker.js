@@ -156,7 +156,7 @@ if ((self.name || "").startsWith("em-pthread")) {
     const m = said.match(/: (\d+) words/);
     if (!m || +m[1] < 1000) {
       rm(src);
-      throw new Error("this file is not a word list Tilefish can read (" + (said.trim().split("\n").pop() || "no words") + ")");
+      throw new Error("this file is not a word list Tilefish can read (" + (said.trim().split("\n").filter((l) => !l.startsWith("note:")).pop() || "no words") + ")");
     }
     if (!kwg) {
       const sv = run("savekwg " + out);
