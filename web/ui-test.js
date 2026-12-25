@@ -496,7 +496,39 @@ async function firstVisit(browser, base) {
     await q.evaluate(() => { openSaved(window.kept, true); });
     await waitFor(q, "a game opened during the restart", () => q.waitForFunction((n) => G.id === "kept" && S && S.history.length === n && !busy && !analysing && unjudged().length === 0, kept, { timeout: 60000 }));
     check(await q.evaluate(() => document.getElementById("banner").hidden && document.getElementById("start").hidden), "a game opened during that restart is there, whole");
-    await q.evaluate(() => { window.startWorker = window.plainStart; });
+    await q.evaluate(() => { window.startWorker = window.plainStart; window.kept = snapshotForSave(); });
+    // It stops in a hint, in the setting-up of a puzzle and while it judges a move there.  Without Retry the next game has a fresh engine.
+    const stopIn = (command) => q.evaluate((command) => {
+      const w = worker, post = w.postMessage.bind(w);
+      window.old = w;
+      w.postMessage = (m) => { if ((m.run || "").startsWith(command)) { w.postMessage = post; post({ id: m.id, run: { length: 1 } }); } else post(m); };
+    }, command);
+    const banner = (what) => waitFor(q, what, () => q.waitForFunction(() => !document.getElementById("banner").hidden, null, { timeout: 60000 }));
+    const mine = (what) => waitFor(q, what, () => q.waitForFunction(() => S && !busy && humanTurn() && document.getElementById("banner").hidden, null, { timeout: 60000 }));
+    await q.evaluate(() => { settings.mode = "practice"; settings.level = "beginner"; settings.first = "first"; return startGame(); });
+    await mine("a game after the review");
+    await stopIn("ui hint");
+    await q.evaluate(() => { hint(); });
+    await banner("the engine stops in a hint");
+    await q.evaluate(() => { startGame(); });
+    await mine("the next game after a stop");
+    await q.evaluate(() => { hint(); });
+    await waitFor(q, "a hint in the next game", () => q.waitForFunction(() => hintState && !busy, null, { timeout: 60000 }));
+    check(await q.evaluate(() => worker !== window.old && document.getElementById("banner").hidden), "after a stop the next game has a fresh engine, also without Retry");
+    await stopIn("ui hint");
+    await q.evaluate(() => { openPuzzle(true, "move"); });
+    await banner("the engine stops while a puzzle is set up");
+    await q.click("#banner-retry");
+    await mine("the puzzle after Retry");
+    const ready = await q.evaluate(() => !!G.puzzle.answer && G.puzzle.daily === dayKey(new Date()) && G.record.length === G.puzzle.at && S.history.length === G.puzzle.at);
+    await stopIn("ui review");
+    await q.evaluate(() => { playMove(G.puzzle.answer); });
+    await banner("the engine stops while it judges a move of the puzzle");
+    await q.click("#banner-retry");
+    await mine("the puzzle after the second Retry");
+    check(ready && (await q.evaluate(() => G.puzzle.tries === 0 && S.history.length === G.puzzle.at)), "a puzzle comes back whole when the engine stops, and the move it was judging does not count");
+    await q.evaluate(() => { openSaved(window.kept, true); });
+    await waitFor(q, "back to the review", () => q.waitForFunction((n) => G.id === "kept" && S && S.history.length === n && !busy && !analysing && unjudged().length === 0, kept, { timeout: 60000 }));
 
     // "Analyse from here", then a hint in the analysis.
     await q.evaluate(() => enterReview(6));

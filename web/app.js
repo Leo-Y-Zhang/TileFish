@@ -135,10 +135,16 @@ function startWorker() {
   };
   worker.onerror = (e) => { e.preventDefault(); engineStopped(); };
 }
+// It is not used again: whatever comes next, Retry or another game, starts a fresh one and loads the word list.
 function engineStopped() {
+  dropWorker();
   for (const w of waiting.values()) w.reject(new Error("the engine stopped"));
   waiting.clear();
   engineFailed("The engine stopped unexpectedly.");
+}
+function dropWorker() {
+  if (worker) { worker.onmessage = worker.onerror = null; worker.terminate(); }  // what it still has to say is about the old game
+  worker = loadedLex = null;
 }
 // A command for the engine is one command on one line: the engine takes ';' between
 // commands, and ui() reads the last line of an answer as the answer, so text with either
@@ -147,6 +153,12 @@ const ONE_COMMAND = /^[^;\x00-\x1f\x7f]*$/;
 function call(msg, progress) {
   return new Promise((resolve, reject) => {
     if (msg.run != null && (typeof msg.run !== "string" || !ONE_COMMAND.test(msg.run))) { reject(new Error("not a command the engine takes")); return; }
+    if (!worker && msg.run != null) {  // the engine has stopped, and the game shown is in no other yet
+      reject(new Error("the engine stopped"));
+      engineFailed("The engine stopped unexpectedly.");
+      return;
+    }
+    if (!worker) startWorker();
     const id = nextId++;
     waiting.set(id, { resolve, reject, progress });
     worker.postMessage(Object.assign({ id }, msg));
@@ -167,9 +179,8 @@ async function loadLexicon(lex, progress) {
     timer = setTimeout(() => {
       for (const w of waiting.values()) w.reject(new Error("the word list stopped loading; check the connection and try again"));
       waiting.clear();
-      worker.terminate();
+      dropWorker();
       startWorker();
-      loadedLex = null;
     }, STALL_MS);
   };
   arm();
@@ -205,9 +216,8 @@ async function restartEngine() {
   const my = ++epoch;
   for (const w of waiting.values()) w.reject(new Error("cancelled"));
   waiting.clear();
-  if (worker) { worker.onmessage = worker.onerror = null; worker.terminate(); }  // what it still has to say is about the old game
+  dropWorker();
   startWorker();
-  loadedLex = null;
   busy = false;
   setStatus("Restarting the engine", "thinking");
   try {
@@ -2175,7 +2185,7 @@ async function analyseGame(sec, keep) {
         if (my !== epoch) return;
         // A fresh engine goes on at the same move; a move that stops it twice stays without a verdict.
         $("banner").hidden = true;
-        try { if (!(await restartEngine())) return; } catch (err) { return engineFailed(err.message); }
+        try { if (!(await restartEngine())) return; } catch (err) { analysing = null; return engineFailed(err.message); }
         my = epoch;
         busy = true;
         if (tries > 1) r = { ok: false, error: "the engine stopped" };
@@ -2408,6 +2418,7 @@ async function openPuzzle(daily, kind, day) {
     G.seed = pz.seed;
     G.human = pz.turn;
     G.record = pz.moves.map((m, i) => ({ move: m, side: i % 2, used: [0, 0] }));
+    G.puzzle.at = G.record.length;
     G.puzzle.answer = pz.hint.moves[0].move;
     G.puzzle.alts = pz.hint.moves.slice(0, 5);
     G.puzzle.line = pz.hint.exact && pz.hint.line ? pz.hint.line : null;
@@ -3301,11 +3312,15 @@ $("btn-start-puzzle").onclick = () => { $("start").hidden = true; openPuzzle(tru
 $("btn-games-close").onclick = () => { $("games").hidden = true; };
 $("banner-retry").onclick = async () => {
   $("banner").hidden = true;
-  try { const st = await restartEngine(); if (st) { S = null; showState(st, null); nextTurn(); } } catch (e) { engineFailed(e.message); }
+  if (!G) return openStart();
+  const pz = G.mode === "puzzle" ? G.puzzle : null;
+  if (pz && !pz.answer) return openPuzzle(!!pz.daily, pz.kind, pz.daily);  // the engine stopped while it was set up
+  if (pz && !pz.solved) G.record = G.record.slice(0, pz.at);               // or while it judged a move, which does not count then
+  try { const st = await restartEngine(); if (st) { S = null; showState(st, null); if (pz) renderPuzzle(); nextTurn(); } } catch (e) { engineFailed(e.message); }
 };
 function engineFailed(msg) {
   busy = false;
-  $("banner-text").textContent = msg + " Your game is kept.";
+  $("banner-text").textContent = capital(msg).replace(/[^.!?]$/, "$&.") + " Your game is kept.";
   $("banner").hidden = false;
   if (G && !G.over) { stopClocksForFailure(); save(); }
   render();
