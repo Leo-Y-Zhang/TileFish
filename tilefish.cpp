@@ -4855,7 +4855,8 @@ class Simulator {
   // when there are too many for the time, and counts for a few deals.  All moves are played on the same deals; after each
   // round the better half goes on, until three or four are left for the last one, and every round has the same share of the
   // time (or of the iterations).  `tell` hears about once a second how things stand.  The moves `asked` about stay to the end,
-  // so that they are tried as often as the best; with `only`, no others are tried.
+  // so that they are tried as often as the best; with `only`, no others are tried.  One that would have been left out is a guest:
+  // it does not count when the better half is taken, so that asking changes the choice among the others in nothing.
   SimResult widen(const Position& P, const SimParams& sp, const OppModel* opp, size_t hand_on,
                   const std::function<void(const SimResult&)>& tell = nullptr, const std::vector<Move>& asked = {}, bool only = false) const {
     static constexpr double PULL = 2, POINT = 0.012;  // static equity counts for so many deals, in which a point of it is worth so much
@@ -4919,9 +4920,12 @@ class Simulator {
       cost = std::max(1e-6, std::min((now_s() - t) / (double)few, 0.01));
     }
     shortlist((size_t)std::max(30.0, (sp.time_limit - (now_s() - t0)) * nthreads / cost / rounds_for(all.size()) / std::max(FIRST, nthreads)));
+    const size_t invited = all.size();
     for (const Move& m : asked)
       if (std::none_of(all.begin(), all.end(), [&](const Move& x) { return x.same_as(m); })) all.push_back(m);
-    const int rounds = rounds_for(all.size());
+    std::vector<char> guest(all.size(), 0);
+    std::fill(guest.begin() + (std::ptrdiff_t)invited, guest.end(), 1);
+    const int rounds = rounds_for(invited);
     std::vector<SimCandidate> cands(all.size());
     std::vector<Board> starts(all.size(), P.board);
     std::vector<size_t> in(all.size()), out;  // those still in, and those that are not, best first
@@ -4980,7 +4984,7 @@ class Simulator {
           won += (1 - SOFT) * c.win[k] + SOFT * 0.5 * std::erfc(-(P.spread() + c.eq[k]) / (BLUR * std::sqrt(2.0)));
           points += c.eq[k];
         }
-        if (n > 0) top = std::max(top, std::min(1.0, won / n));
+        if (n > 0 && !guest[i]) top = std::max(top, std::min(1.0, won / n));
         cands[i].chance = n > 0 ? won / n : NAN;
         value[i] = (won + sp.equity_tiebreak * points + PULL * POINT * (c.static_eq - top_equity)) / (n + PULL);
       }
@@ -5026,17 +5030,25 @@ class Simulator {
       }
       rank();
       if (n >= deals || round >= rounds || left() <= 0) break;
-      size_t go = std::max(LAST, (in.size() + 1) / 2);
-      for (size_t k = go; k < in.size() && !asked.empty(); ++k)
-        if (stays(in[k])) {
-          std::rotate(in.begin() + (std::ptrdiff_t)go, in.begin() + (std::ptrdiff_t)k, in.begin() + (std::ptrdiff_t)k + 1);
-          ++go;
+      const size_t go = std::max(LAST, (size_t)(std::count_if(in.begin(), in.end(), [&](size_t i) { return !guest[i]; }) + 1) / 2);
+      std::vector<size_t> on, off;
+      size_t kept = 0;
+      for (size_t i : in) {
+        if (!guest[i] && kept >= go) {
+          if (!stays(i)) {
+            cands[i].active = false;
+            off.push_back(i);
+            continue;
+          }
+          guest[i] = 1;
         }
-      if (go >= in.size()) continue;
-      out.insert(out.begin(), in.begin() + (std::ptrdiff_t)go, in.end());
-      for (size_t k = go; k < in.size(); ++k) cands[in[k]].active = false;
-      per_deal *= (double)go / (double)in.size();
-      in.resize(go);
+        kept += !guest[i];
+        on.push_back(i);
+      }
+      if (off.empty()) continue;
+      out.insert(out.begin(), off.begin(), off.end());
+      per_deal *= (double)on.size() / (double)in.size();
+      in = on;
     }
     return stands();
   }
