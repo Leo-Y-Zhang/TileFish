@@ -10,9 +10,10 @@ WebAssembly.Memory.prototype = Memory.prototype;
 const mb = () => (memory ? Math.round(memory.buffer.byteLength / 1048576) : -1);
 require(path.join(dist, "tilefish-mt.js"))().then((m) => {
   m.FS.mkdir("/data");
-  for (const f of ["ENABLE.kwg", "ENABLE.klv2", "ENABLE.win"]) m.FS.writeFile("/data/" + f, fs.readFileSync(path.join(dist, "data", f)));
+  const L = process.env.LIST || "ENABLE";
+  for (const f of [L + ".kwg", L + ".klv2", L + ".win"]) m.FS.writeFile("/data/" + f, fs.readFileSync(path.join(dist, "data", f)));
   const run = (c) => m.ccall("tf_run", "string", ["string"], [c]);
-  run("lexicon /data/ENABLE.kwg");
+  run("lexicon /data/" + L + ".kwg");
   run("threads " + threads);
   console.log("begin: " + mb() + " MB");
   for (let g = 0; g < games; g++) {

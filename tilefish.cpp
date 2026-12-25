@@ -2879,7 +2879,10 @@ class MoveGen {
     signed char blank = -1, blank2 = -1;  // squares of the line that blanks fill
   };
   // For `line_plays` it remembers a share-th part of what it may.  What is remembered changes no result.
-  void remember(size_t share) { max_fills_ = MAX_FILLS / share; }
+  void remember(size_t share) {
+    max_fills_ = MAX_FILLS / share;
+    max_fill_ = share > 1 ? 4 * max_fills_ / 16 * 15 : 0;
+  }
   // Appends every play with those tiles on row `at` (d = 0) or column `at` (d = 1), one for each place a blank can take.
   // A lone tile that makes words both ways is listed with its row.
   void line_plays(const Board& b, const Choices& C, const Choice* choice, int d, int at, std::vector<LinePlay>& out) {
@@ -3844,10 +3847,12 @@ class MoveGen {
   size_t nfills_ = 0;
   static constexpr size_t MAX_FILLS = (size_t)1 << 17;  // before all are forgotten
   size_t max_fills_ = MAX_FILLS;
+  size_t max_fill_ = 0;  // with less to remember, `fill_` ends a little below a power of two, before it takes twice the room
   Fills fills(const Choices& C, const Choice* choice, const Span& S) {
     const u64 key = S.key + C.salt + (u64)S.k * 0x9E3779B97F4A7C15ULL;
-    if (nfills_ * 2 >= fills_.size()) {  // twice the room, or everything afresh
-      const bool afresh = nfills_ >= max_fills_ || fill_.size() > 4 * max_fills_;
+    const bool full = max_fill_ && fill_.size() > max_fill_;
+    if (full || nfills_ * 2 >= fills_.size()) {  // twice the room, or everything afresh
+      const bool afresh = full || nfills_ >= max_fills_ || fill_.size() > 4 * max_fills_;
       std::vector<Fills> old(afresh || fills_.empty() ? (size_t)1 << 12 : fills_.size() * 2);
       old.swap(fills_);
       if (afresh) {
@@ -5937,7 +5942,7 @@ class EndgameSolver {
     }
     void start(int number, size_t share) {
       id = number;
-      max_plays = MAX_PLAYS / share;
+      max_plays = share > 1 ? MAX_PLAYS / share / 16 * 15 : MAX_PLAYS;  // the lists end below a power of two as well
       gen.remember(share);
       nodes = 0;
       std::memset(killer, 0, sizeof killer);
