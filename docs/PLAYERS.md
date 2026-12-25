@@ -33,7 +33,7 @@ The **attestation** shows where the file came from: GitHub signs a statement tha
 file from Tilefish's public source. It needs the [GitHub CLI](https://cli.github.com):
 
 ```
-gh attestation verify tilefish-v2.2.4-windows-x86_64.zip --repo TilefishDev/TileFish
+gh attestation verify tilefish-v2.2.5-windows-x86_64.zip --repo TilefishDev/TileFish
 ```
 
 Without a GitHub account, download the `.sigstore.json` file of the release too and add

@@ -986,7 +986,7 @@ tries every word everywhere, the fast best-play search against full generation
 full generation (`verifyendgame`); these checks are not proofs. `benchgen`, `benchsim`
 and `benchendgame` measure speed on fixed positions.
 
-## What changed since 2.2.4 (on the page, not in a release yet)
+## What changed from 2.2.4 to 2.2.5
 
 * **With few tiles in the bag every legal play is looked at.** With 2 to 7 tiles in the bag Tilefish used to simulate the 30 plays
   of highest static equity, and in half of what it lost there the best play was not among them. Now all of them are played out to the
