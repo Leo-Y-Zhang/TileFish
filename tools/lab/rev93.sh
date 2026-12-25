@@ -42,6 +42,13 @@ fix)  # without the lock for every move at the root
   b new -O3 -march=native -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b fix -O3 -march=native -DNEW -DENGINE='"/tmp/v_fix.cpp"' & b old -O3 -march=native -DENGINE='"/tmp/v_old.cpp"' & wait
   for l in 0.02 0.1; do for v in fix new old fix new old; do r longest_$v-$l 600 /tmp/$v longest "$LEXFILE" /tmp/two.tsv 25 $l; done; done
   r fix_mid 600 /tmp/fix mid "$LEXFILE" /tmp/pos.tsv 23 4 60 1; r fix_small 600 /tmp/fix small "$LEXFILE" 300 5 ;;
+few)  # the system has no more threads
+  python3 tools/lab/rev93.py few1 few3 norm
+  b few1 -O1 -g -fsanitize=address,undefined -DNEW -DENGINE='"/tmp/v_few1.cpp"' & b few3 -O1 -g -fsanitize=address,undefined -DNEW -DENGINE='"/tmp/v_few3.cpp"' & b norm -O2 -DNEW -DENGINE='"/tmp/v_norm.cpp"' & wait
+  r few1_small 400 /tmp/few1 small "$LEXFILE" 120 9 & r few3_small 400 /tmp/few3 small "$LEXFILE" 120 10 & wait
+  r few3_mid 400 /tmp/few3 mid "$LEXFILE" /tmp/pos.tsv 61 4 15 2
+  # and for real: no more threads than this user has already, and 20 more
+  for more in 0 20; do now=$(ps -L -u "$USER" --no-headers | wc -l); (ulimit -u $((now + more + 8)); TAIL=2 r real_$more 300 /tmp/norm mid "$LEXFILE" /tmp/pos.tsv 61 9 15 1); done ;;
 longest)
   export TAIL=9
   python3 tools/lab/rev93.py norm
