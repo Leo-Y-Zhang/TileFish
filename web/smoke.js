@@ -43,6 +43,30 @@ Tilefish().then((m) => {
   }
   check(peg && /pre-endgame/.test(peg.method), "one tile in the bag runs the pre-endgame solver");
   console.log("pre-endgame: " + peg.best + " (" + peg.method + ")");
+  // With 2 to 7 tiles in the bag the champion tries every legal move, here and on several cores.
+  // With 2 or 3 and a second for the move the solver tries them with all sets of tiles in the bag.
+  const few = (call, most = 7, ms = 400, count = /"wide":(\d+)/, least = 30) => {
+    for (let seed = 1; seed <= 40; seed++) {
+      call("player static");
+      call("new " + seed);
+      for (let k = 0; k < 60; k++) {
+        const st = JSON.parse(call("ui state").trim().split("\n").pop()).state;
+        if (st.over || st.bag < 2) break;
+        if (st.bag <= most) {
+          call("player champion");
+          const said = call("go movetime " + ms), n = count.exec(said);
+          return n && +n[1] >= least && /\nbestmove \S+/.test(said) ? n[1] : 0;
+        }
+        call("auto 1");
+      }
+    }
+    return 0;
+  };
+  const tried = few(run);
+  check(tried, "few tiles in the bag: every legal move begins");
+  const solved = few(run, 3, 1500, /"sets":(?:36|120),.*"endgames":(\d+)/);
+  check(solved, "two or three tiles in the bag: the solver chooses");
+  console.log("few tiles in the bag: " + tried + " moves tried; " + solved + " endgames with two or three");
   run("player champion");
   const games = +(process.argv[2] || 2);
   for (let g = 0; g < games; g++) {
@@ -204,6 +228,8 @@ Tilefish().then((m) => {
       st = JSON.parse(mrun("ui bot sim:time=0.2").trim().split("\n").pop());
       check(st.ok, "multi-core engine move");
     }
+    check(few(mrun), "few tiles in the bag: every legal move begins, on 2 threads");
+    check(few(mrun, 3, 1500, /"sets":(?:36|120),.*"endgames":(\d+)/), "two or three tiles in the bag: the solver chooses, on 2 threads");
     console.log("multi-core: " + st.state.you + "-" + st.state.bot + " after 6 moves each on 2 threads");
     // An endgame solved with a budget in nodes (the daily endgame) gives the same answer on
     // the one-core build and on the multi-core build's two threads.
