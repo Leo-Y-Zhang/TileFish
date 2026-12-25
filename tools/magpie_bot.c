@@ -45,6 +45,11 @@ int main(int argc, char **argv) {
   // Mode: "full" (default: sim, pre-endgame and endgame solvers), "sim" (no
   // pre-endgame solver), or "static" (best static equity, no search at all).
   const char *mode = argc > 4 ? argv[4] : "full";
+  if (argc > 5 || (strcmp(mode, "full") && strcmp(mode, "sim") && strcmp(mode, "static"))) {
+    // The referee stops at a line with "error"; a setting that is not understood must not be played as another.
+    printf("error: magpie_bot: the setting is full, sim or static, not %s\n", argc > 5 ? argv[5] : mode);
+    return 2;
+  }
   ErrorStack *es = error_stack_create();
   const ConfigArgs args = {.data_paths = data, .settings_filename = NULL, .use_wmp = true};
   Config *config = config_create(&args, es);

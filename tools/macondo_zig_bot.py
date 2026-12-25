@@ -167,6 +167,8 @@ class Bot:
         self.mode, numbers = mode[0], mode[1:]
         if self.mode not in ("simming", "infer", "net", "static") or len(numbers) > 2:
             raise SystemExit("macondo_zig_bot: unknown mode %s" % " ".join(mode))
+        if self.extra and self.mode in ("net", "static"):
+            raise SystemExit("macondo_zig_bot: %s has no use for %s" % (self.mode, self.extra))
         if self.mode == "net":
             self.candidates = int(numbers[0]) if numbers else 50
             self.model = numbers[1] if len(numbers) > 1 else "macondo-tf-csw" if lexicon.startswith("CSW") else "macondo-tf"
@@ -191,8 +193,8 @@ class Bot:
                 self.siu.send("setoption name %s value %s" % (name, value))
             for _ in range(4):
                 self.look("pass", 0)
-        self.siu.send("go sim candidates 10 depth 2 movetime 200 " + SIM)
-        lines = self.siu.until("bestmove ")
+        self.siu.send("go sim candidates 10 depth 2 movetime 200 %s %s" % (SIM, self.extra))
+        lines = self.siu.until(("bestmove ", "info string error"))  # no bestmove comes after a word it does not know
         errors = [line for line in lines if "error" in line]
         if errors:
             raise SystemExit("macondo_zig_bot: " + errors[0])
@@ -329,7 +331,11 @@ class Bot:
 def main():
     if len(sys.argv) < 5:
         raise SystemExit(__doc__)
-    bot = Bot(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:])
+    try:
+        bot = Bot(sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:])
+    except (SystemExit, ValueError, EOFError) as ex:
+        print("error: %s" % ex, flush=True)  # for the referee, which does not see stderr
+        raise SystemExit(1)
     for line in iter(sys.stdin.readline, ""):
         word, _, rest = line.strip().partition(" ")
         if word == "quit":

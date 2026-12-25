@@ -151,3 +151,14 @@ def test_one_cpu_is_each_engines_own_and_never_shared(monkeypatch, tmp_path):
             siu_bot.own_cpu(0.2)
     finally:
         os.sched_setaffinity(0, every)
+
+
+@pytest.mark.parametrize("option, starts", [("X-Crab-RackModel=bayesian:3", True), ("X-Crab-RackModel=bayes", False)])
+def test_a_refused_option_is_told_to_the_referee(tmp_path, option, starts):
+    engine = tmp_path / "strict.py"
+    engine.write_text(ENGINE.replace('    elif t[0] == "isready":', '    elif t[0] == "setoption" and t[-1] == "bayes":\n'
+                                     '        print("info string error bad-option bayes")\n    elif t[0] == "isready":', 1))
+    out = subprocess.run([sys.executable, siu_bot.__file__, "--set", option, "--", sys.executable, "-u", str(engine)], input="isready\nquit\n",
+                         capture_output=True, text=True, timeout=60)
+    assert out.stdout.startswith("readyok" if starts else "error: siu_bot: info string error bad-option bayes")
+    assert (out.returncode == 0) == starts

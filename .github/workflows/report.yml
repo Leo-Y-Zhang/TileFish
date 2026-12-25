@@ -31,16 +31,17 @@ jobs:
         run: |
           set -eu
           conclusion=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .conclusion)
-          name=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" --jq '[.artifacts[].name | select(startswith("shard-") | not)][0] // ""')
+          names=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name') # no answer: the job stops
+          name=$(printf '%s\n' "$names" | grep -v '^shard-' | head -n 1)
           # Every match job's latest attempt finished, so every pair was played, even if a later
           # step (the summary's upload on a re-run, say) failed.
-          matches=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" -f filter=latest -f per_page=100 \
-            --jq '[.jobs[] | select(.name | startswith("match")) | .conclusion] | if length > 0 and all(. == "success") then "success" else "" end')
-          if [ "$matches" = success ]; then conclusion=success; fi
+          matches=$(gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs" -f filter=latest -f per_page=100 \
+            --jq '.jobs[] | select(.name | startswith("match")) | .conclusion')
+          if [ "$(printf '%s\n' "$matches" | sort -u)" = success ]; then conclusion=success; fi
           echo "run $RUN: name '$name', conclusion $conclusion"
           if [ -z "$name" ]; then echo "no pooled log; nothing to record"; exit 0; fi
           # In a list of matches (experiment.yml -f queue=...) the parts are shard-NAME@N: not one match to pool.
-          if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" --jq '.artifacts[].name' | grep '^shard-.*@' > /dev/null; then
+          if printf '%s\n' "$names" | grep '^shard-.*@' > /dev/null; then
             echo "a list of matches; recorded by hand"; exit 0
           fi
           gh run download "$RUN" -p 'shard-*' -D "$RUNNER_TEMP/dl"

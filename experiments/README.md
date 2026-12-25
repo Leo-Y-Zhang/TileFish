@@ -77,7 +77,7 @@ gh workflow run experiment.yml --ref BRANCH -f queue=experiments/queue/NAME.json
 ```
 
 The file, committed on that branch, is an array of objects with the workflow's inputs as keys. What an
-entry leaves out is the workflow's default:
+entry leaves out is the workflow's default, but `name`, `seed` and `a_ref` are needed:
 
 ```json
 [{"name": "wide-1s", "seed": 9890, "a_ref": "COMMIT", "b_ref": "v2.1", "movetime": 1000, "shards": 40, "pairs": 500},
@@ -87,10 +87,13 @@ entry leaves out is the workflow's default:
 - The matches are worked off in the file's order, 18 jobs at a time (`-f parallel=N` for another number).
   GitHub allows 256 jobs in one run, the parts and one summary for each match together.
 - `tools/match_queue.py` checks the list before any game. An unknown key, a missing seed, a name or seed used
-  twice or a commit that does not exist stops the run with a message.
+  twice or a commit that does not exist stops the run with a message. Write commits or tags: of the branches only
+  the one the run is started on is known there.
+- What only the engine knows, such as a misspelt option in `a_spec`, stops that match when its engines start.
 - Each match has its own summary and its own pooled log, an artifact with the match's name, as soon as its last part has ended.
 - If a part fails, the others are played all the same. Its match has no pooled log and its summary fails until
-  "Re-run failed jobs", once the whole run has ended, has played that part.
+  "Re-run failed jobs", once the whole run has ended, has played that part. Nor are parts pooled that differ in
+  commit, setting, seed, time or word list, or that do not hold both games of each of their pairs once.
 - A list names the commits and settings of its matches, so once it is committed they are registered. The rule
   that decides still belongs in this file, and so do the results: `report.yml` does not record lists.
 

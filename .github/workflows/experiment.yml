@@ -8,6 +8,7 @@ name: experiment
 # The list is an array of objects with the inputs below as keys (tools/match_queue.py checks it before any game).
 # Each match gets its pooled log and summary when its last part has ended, and again at the end of the run.  A match
 # with a failed part has no pooled log, and its summary fails, until "Re-run failed jobs" has played that part.
+# With or without a list, an engine that refuses its setting ends the match before the first game (tools/referee.py).
 # Engine B can also be another project's engine, built at a pinned commit by this workflow.  Each one's strongest
 # settings (b_spec) on one thread at 0.1, 0.3 and 1 s a move, as far as the trials of 22 December 2026 could tell:
 #   macondo@47c8c952c477  (1.0.8)         "simming 2 8 leaves=0" | "simming 2 15 leaves=0" | "simming 2 25"
@@ -251,6 +252,7 @@ jobs:
           name: ${{ matrix.part.name }}
           logs: shard-${{ matrix.part.of }}*
           shards: ${{ matrix.part.shards }}
+          pairs: ${{ matrix.part.pairs }}
           missing: wait
   summary:
     name: summary${{ inputs.queue && format(' ({0})', matrix.match.name) }}
@@ -269,4 +271,5 @@ jobs:
           name: ${{ matrix.match.name }}
           logs: shard-${{ matrix.match.of }}*
           shards: ${{ matrix.match.shards }}
+          pairs: ${{ matrix.match.pairs }}
           missing: ${{ inputs.queue && 'fail' || 'pool' }}

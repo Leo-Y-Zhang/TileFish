@@ -11,12 +11,18 @@ workflow's inputs as keys:
 
 What an entry leaves out is the workflow's default.  A list may be a registration, so it holds
 everything about its matches, and anything doubtful in it stops the run before the first game.
+
+"match_queue.py pool" puts the logs of one match's parts together (.github/actions/pool-match), but
+only if they are the parts of one match and hold every game of it once.
 """
+import collections
 import functools
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -26,6 +32,11 @@ RUN_ONLY = ("queue", "parallel")  # inputs of the run, not of a match
 JOBS = 256  # GitHub's limit for the matrix jobs of a run
 LEAST = {"movetime": 1, "b_movetime": 0, "threads": 1, "shards": 1, "pairs": 1, "seed": 0, "prefix_until_bag": 0}
 CHOICES = {"lexicon": ("ENABLE", "CSW24", "NWL23"), "history": ("none", "a", "b", "both")}
+# What the logs of all parts of a match have in common: these fields of the header and these lines of the engines'
+# build records.  The rest is the machine's or the clock's.
+SAME = ("a", "b", "a_name", "b_name", "a_init", "b_init", "a_history", "b_history", "prefix", "prefix_init", "prefix_until_bag", "positions",
+        "positions_sha256", "games", "single", "movetime", "b_movetime", "seed", "lexicon", "lexicon_sha256")
+BUILD = ("engine", "commit", "setting", "net", "mode", "player", "bot and plies", "data")
 OPPONENTS = {
     "macondo": "https://github.com/domino14/macondo.git",
     "magpie": "https://github.com/jvc56/MAGPIE.git",
@@ -92,7 +103,7 @@ def check(entry, usual):
     if not isinstance(entry, dict):
         stop("%s is not an object" % json.dumps(entry))
     here = "match %s: " % json.dumps(entry.get("name", entry))
-    for key in ("name", "seed"):
+    for key in ("name", "seed", "a_ref"):
         if key not in entry:
             stop(here + key + " is missing")
     m = dict(usual)
@@ -127,7 +138,9 @@ def check(entry, usual):
         # Parts of one match can start hours apart: all of them build the commit that the name means now.
         found = commit_of(m[key])
         if not found:
-            stop(here + "%s %s is no commit, tag or branch of this repository" % (key, m[key]))
+            branch = commit_of("origin/" + m[key])
+            stop(here + ("%s %s is a branch, but not the one this run was started on: write its commit, %s" % (key, m[key], branch) if branch
+                         else "%s %s is no commit, tag or branch of this repository" % (key, m[key])))
         m[key] = found
     if m["a_net"]:
         if not re.fullmatch("nets/[A-Za-z0-9-]+", m["a_net"]):  # as the workflow's step asks
@@ -167,21 +180,88 @@ def plan(inputs):
             for value in values:
                 if values.count(value) > 1:
                     stop("two matches have the %s %s" % (key, value))
-        shards = sum(int(m["shards"]) for m in chosen)
-        if shards + len(chosen) > JOBS:
-            stop("%d parts and %d summaries are %d jobs, and GitHub allows %d in one run: divide the list" % (
-                shards, len(chosen), shards + len(chosen), JOBS))
+    shards = sum(int(m["shards"]) for m in chosen)
+    if shards + len(chosen) > JOBS:
+        stop("%d parts and %d for the summaries are %d jobs, and GitHub allows %d in one run" % (shards, len(chosen), shards + len(chosen), JOBS))
     parts, matches = [], []
     for m in chosen:
         # The artifacts are shard-N, in a list shard-NAME@N (no name holds an @).
         of = m["name"] + "@" if inputs["queue"] else ""
         shards = int(m["shards"])
-        matches.append({"name": m["name"], "of": of, "shards": shards})
+        matches.append({"name": m["name"], "of": of, "shards": shards, "pairs": m["pairs"]})
         parts += [{**m, "of": of, "shard": i} for i in range(shards)]
     return parts, matches
 
 
+def trouble(logs, pairs):
+    """Why these logs, {number of the part: path}, are not parts of one match with `pairs` pairs each; None if they are."""
+    first = None
+    for part, log in sorted(logs.items()):
+        headers, games = [], collections.Counter()
+        try:
+            with open(log, encoding="utf-8") as f:
+                for line in f:
+                    d = json.loads(line)
+                    if "meta" in d:
+                        headers.append(d["meta"])
+                    else:
+                        games[d["pair"], d["a_first"]] += 1
+            (meta,) = headers
+            has = {k: meta.get(k) for k in SAME}  # older logs have fewer fields
+            for side in "ab":
+                lines = [line.partition(": ") for line in meta.get(side + "_info", "").splitlines()]
+                has.update({"%s of engine %s" % (key, side.upper()): value for key, _, value in lines if key in BUILD})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return "the log of part %d is damaged" % part
+        first = first or (part, has)
+        for key in {**first[1], **has}:
+            if first[1].get(key) != has.get(key):
+                return "part %d has another %s than part %d (%s, not %s)" % (part, key, first[0], has.get(key), first[1].get(key))
+        if games != collections.Counter((pair, a_first) for pair in range(part * pairs, (part + 1) * pairs) for a_first in (True, False)):
+            return "part %d does not hold both games of each of its %d pairs once" % (part, pairs)
+    return None
+
+
+def pool(name, shards, pairs, missing):
+    """Writes NAME.jsonl and the summary from the logs in logs/; the exit code of the step.  While parts are missing it
+    pools the others ("pool"), does nothing ("wait") or shows the others' result and fails ("fail")."""
+    logs = {int(p.stem[6:]): p for p in Path("logs").glob("shard-*.jsonl") if re.fullmatch("[0-9]+", p.stem[6:])}
+    have = "%d of %d parts" % (len(logs), shards)
+
+    def say(text, where):
+        with open(os.environ[where], "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    if len(logs) < shards:
+        print("%s: %s are in" % (name, have))
+        if missing == "wait":
+            return 0
+        say('**%s is not complete: %s.** "Re-run failed jobs" plays the others.' % (name, have), "GITHUB_STEP_SUMMARY")
+    wrong = trouble(logs, pairs) or (None if logs.keys() <= set(range(shards)) else "there are more parts than the match has")
+    if wrong or not logs:
+        wrong = wrong or "no part is in"
+        say("**%s has no pooled log: %s.**" % (name, wrong), "GITHUB_STEP_SUMMARY")
+        print("::error::%s has no pooled log: %s." % (name, wrong))
+        return 1
+    with open(name + ".jsonl", "wb") as out:
+        for log in sorted(logs.values()):
+            with open(log, "rb") as f:
+                shutil.copyfileobj(f, out)
+    # What the parts played is kept even if the analysis fails.
+    result = subprocess.run([sys.executable, str(ROOT / "tools/analyze.py"), name + ".jsonl", "--bootstrap", "10000", "--plan", "20", "30"],
+                            stdout=subprocess.PIPE, text=True).stdout
+    print(result)
+    say("## %s\n```\n%s```" % (name, result), "GITHUB_STEP_SUMMARY")
+    if len(logs) < shards and missing == "fail":
+        print('::error::%s is not complete: %s are in, so there is no pooled log. "Re-run failed jobs" plays the others.' % (name, have))
+        return 1
+    say("pooled=true", "GITHUB_OUTPUT")
+    return 0
+
+
 def main():
+    if sys.argv[1:] == ["pool"]:
+        raise SystemExit(pool(os.environ["NAME"], int(os.environ["SHARDS"]), int(os.environ["PAIRS"]), os.environ["MISSING"]))
     inputs = json.loads(os.environ["INPUTS"])
     try:
         parts, matches = plan(inputs)

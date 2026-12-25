@@ -111,9 +111,9 @@ jobs:
         run: |
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest
           /tmp/venv/bin/python -m pytest -q tools/test_positions.py tools/test_exactpeg.py tools/test_latebias.py tools/test_screen.py
-      - name: Plan of an experiment run (one match or a list of them)
+      - name: Plan and pooled logs of an experiment run (one match or a list of them), and the adapter for SIU engines
         if: runner.os == 'Linux'
-        run: /tmp/venv/bin/python -m pytest -q tools/test_match_queue.py
+        run: /tmp/venv/bin/python -m pytest -q tools/test_match_queue.py tools/test_siu_bot.py
       - name: Tilefish as an engine of other programs (SIU, docs/SIU.md)
         if: runner.os != 'macOS'
         shell: bash
