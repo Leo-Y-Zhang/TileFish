@@ -2262,12 +2262,18 @@ Nothing is lost, in the choice of moves or in time. At 0.1 s the interval lies a
 gain is an endgame that is proven more often and sooner. The two games of a pair start from the same position with sides changed, so a game counts as one with another move when the two did not run the same way; the clock
 does that now and then with one and the same engine, too. To the 2,294 endgames named above: 2,119 of them were proven in 5 s on one thread as well, and only for these could the values be compared.
 
-### Added at 08:35 on 25 December 2026, before any game of it: `endgame-threads-0.1s` again, with the lock repaired
+### Added at 08:24 on 25 December 2026, before any game of it: `endgame-threads-0.1s` again, with the lock repaired
 
 After these matches one thing in the search on several threads was changed (`9bd31f2`): a thread asks for the lock at the root only when there is news. With both blanks the list there has up to 60,000 moves, nearly all of them skipped,
 and the threads queued for the lock at each; at 0.02 s four of them came to 35 to 38 nodes where the version before made 1,800 to 1,900. What is proven is the same (a review compared solves with a plain full search again), but which moves
 are played when the time is short can change, and that version has played no match. So the first match is played again: A is the engine at the commit that adds this text, B `7aa9a44`, 40,000 pairs from an empty bag at 0.1 s, four
 threads each, CSW24, seed 9875, everything else as above. **Rule, fixed now:** the same three conditions. If one of them fails, the repair is taken back or the shared search does not become the default.
+
+**Result:** all three conditions are met. [`endgame-threads-again-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51754871616), 80,000 games: **50.014%** (50.006 to 50.022), +0.031 points a game (+0.027 to +0.035), no late move on either side, another move in 4,646 games (5.8%),
+another winner or a draw in 15 of 40,000 pairs. Log: `endgame-threads-again-0.1s.jsonl.gz`. (The commit that registered it, `a831e74`, says 08:35 by mistake; it is of 08:24:44, and the run began at 08:24:51.)
+
+After this match one more line was changed (`26b99c1`): the number under which the solver remembers the choices of tiles was the same for two As as for one blank when there are no other tiles, so that one process that had solved an
+endgame with only blanks could call a play proven that is not legal in one with only As. That fault is as old as the solver of section 20. It takes two such endgames in one process, and in 780 other results nothing changed.
 
 ## Results recorded automatically
 
