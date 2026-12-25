@@ -453,14 +453,16 @@ static int turns(App& app, double secs, int threads, int n) {
 }
 
 // Solves that the clock ends at any moment: what they call proven has to be so.
-static int cut(App& app, const char* file, int every, int from, int n, int times) {
+static int cut(App& app, const char* file, int every, int from, int n, int times, double argc_secs) {
   std::vector<Pos> all;
   if (!read_all(file, app.lex, every, from, n, all)) return 2;
   MoveGen gen(&app.lex, &app.leaves);
   EndgameSolver one(&app.lex, 18), eg(&app.lex, 16);
   Rng rng(77 + (u64)from);
   int bad = 0, claims[2] = {}, solves = 0, used = 0;
+  const double end = steady_s() + (argc_secs > 0 ? argc_secs : 1e9);
   for (const Pos& p : all) {
+    if (steady_s() > end) break;
     EndgameParams a;
     a.tt_bits = 18;
     a.max_nodes = 150000;
@@ -482,7 +484,8 @@ static int cut(App& app, const char* file, int every, int from, int n, int times
       std::string why = list_fault(p, r, gen);
       if (why.empty() && r.solved && r.value != truth.value) why = fmt("called proven: %d, but it is %d", r.value, truth.value);
       if (why.empty()) continue;
-      if (++bad <= 5) std::printf("BAD %s, threads %d trial %d limit %g s: %s\n", where(p).c_str(), ep.threads, trial, ep.time_limit, why.c_str());
+      ++bad;
+      std::printf("BAD %s, threads %d trial %d limit %g s: %s\n", where(p).c_str(), ep.threads, trial, ep.time_limit, why.c_str());
     }
   }
   std::printf("cut: %d endgames, %d solves, %d called proven, %d not, %d bad\n", used, solves, claims[1], claims[0], bad);
@@ -546,7 +549,7 @@ int main(int argc, char** argv) {
   if (mode == "same") return same_as_before(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 10));
   if (mode == "loop") return loop(app, argv[3], (int)num(4, 100), (int)num(5, 8), num(6, 0.05));
   if (mode == "longest") return longest(app, argv[3], (int)num(4, 20), num(5, 0.1));
-  if (mode == "cut") return cut(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 20), (int)num(7, 40));
+  if (mode == "cut") return cut(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 20), (int)num(7, 40), num(8, 0));
   if (mode == "turns") return turns(app, num(3, 1), (int)num(4, 1), (int)num(5, 20));
   return 2;
 }

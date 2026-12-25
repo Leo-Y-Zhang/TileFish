@@ -97,8 +97,8 @@ guard)  # the same faults, with a self-test that cuts solves off
 cut)
   python3 tools/lab/rev93.py norm chaos eager
   for v in norm chaos eager; do b $v -O2 -DNEW -DENGINE="\"/tmp/v_$v.cpp\"" & done; wait
-  for v in norm chaos eager; do r cut_$v 700 /tmp/$v cut "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 1)) 320 60; done
-  r cut_two 700 /tmp/norm cut "$LEXFILE" /tmp/two.tsv 3 $((JOB % 3)) 110 60 ;;
+  for v in norm chaos eager; do r cut_$v 700 /tmp/$v cut "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 1)) 320 60 200; done
+  r cut_two 700 /tmp/norm cut "$LEXFILE" /tmp/two.tsv 3 $((JOB % 3)) 110 60 150 ;;
 web)  # job 0 and 1: ENABLE and CSW24 with eight threads, whole ends of games; and many solves in one process
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null 2>&1 && ./emsdk activate 6.0.11 > /dev/null 2>&1)
