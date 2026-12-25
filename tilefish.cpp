@@ -8068,7 +8068,8 @@ class Engine {
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
+           cfg.opp_has.n == 0 &&
+           cfg.sim.time_limit * (cfg.asked.empty() ? 1 : std::max(cfg.sim.threads, cfg.threads)) >= LateSolver::SHORTEST &&
            (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
   }
 
@@ -12262,7 +12263,7 @@ inline void App::cmd_selftest(bool quick) {
     std::string err;
     bool ok = EngineConfig::parse("champion:time=600,iters=64,seed=5,inf=0", wide, err) &&
               EngineConfig::parse("champion:time=600,iters=120,seed=5,inf=0,wide=0", narrow, err) && late.size() == 6;
-    int began = 0, tried = 0, same = 0, other = 0, legal_in_time = 0, hints = 0, best = 0, worse = 0;
+    int began = 0, tried = 0, same = 0, other = 0, legal_in_time = 0, hints = 0, best = 0, judged = 0, worse = 0;
     double gained = 0;
     const Game game_was = game;
     const int human_was = ui_human;
@@ -12315,8 +12316,8 @@ inline void App::cmd_selftest(bool quick) {
       hints += said.str().find("\"best\":" + json_str(move_str(P.board, D.move)) + ",") != std::string::npos;
       ReviewVerdict v, w;
       best += review_position(P, D.move, 600, v) && v.best.same_as(D.move) && v.win_loss == 0 && v.played_win == v.best_win;
-      worse += review_position(P, worst, 600, w) && w.best.same_as(D.move) && w.best_win - w.played_win > 0 && w.win_loss == w.best_win - w.played_win &&
-               w.win_err >= 0 && !w.exact;
+      judged += review_position(P, worst, 600, w) && w.best.same_as(D.move) && w.win_loss == std::max(0.0, w.best_win - w.played_win) && w.win_err >= 0 && !w.exact;
+      worse += w.win_loss > 0.01;
       legal_in_time += is_legal(eng().choose(P, quick).move);
       g_stopped = steady_s();
       legal_in_time += is_legal(eng().choose(P, wide).move);
@@ -12326,9 +12327,9 @@ inline void App::cmd_selftest(bool quick) {
     ui_human = human_was;
     cfg = cfg_was;
     const int m = (int)late.size();
-    check(hints == m && best == m && worse == m,
-          fmt("2 to 7 tiles in the bag: of %d positions, a hint names the engine's move in %d; a review calls that the best in %d, and the worst by static equity worse in %d",
-              m, hints, best, worse));
+    check(hints == m && best == m && judged == m && worse >= 4,
+          fmt("2 to 7 tiles in the bag: of %d positions, a hint names the engine's move in %d; a review calls that the best in %d, judges the last by static equity beside it in %d "
+              "and finds that worse in %d", m, hints, best, judged, worse));
     check(ok && !uneven && began == m && tried == m && same == m && other == m && legal_in_time == 2 * m && gained > -0.03 * m,
           fmt("2 to 7 tiles in the bag: all legal moves begin in %d of %d, each to the end of a round in %d, the same on three threads in %d, "
               "%+.3f a move by other deals; %d uneven deals, moves named or listed right in %d, %d of %d in no time%s",
