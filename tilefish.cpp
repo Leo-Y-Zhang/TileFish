@@ -4623,6 +4623,7 @@ struct SimCandidate {
   double post = 0;  // posterior objective relative to the most-simulated candidate (ranking key)
   double prior_w = NAN;  // share of the posterior's precision that comes from the static prior (0..1)
   double sim_diff = NAN;  // simulated difference from the reference candidate (objective units)
+  double chance = NAN;    // of winning, as `Simulator::widen` sees it, which its order goes by (NaN: mean_win)
   double mean_eq() const {
     double s = 0;
     for (int i = 0; i < n; ++i) s += eq[i];
@@ -4633,6 +4634,7 @@ struct SimCandidate {
     for (int i = 0; i < n; ++i) s += win[i];
     return n ? s / n : 0;
   }
+  double chance_shown() const { return std::isnan(chance) ? mean_win() : chance; }
   double se_eq() const { return se(eq); }
   double se_win() const { return se(win); }
   double objective(bool win_obj, double tb) const { return win_obj ? mean_win() + tb * mean_eq() : mean_eq(); }
@@ -4843,15 +4845,20 @@ class Simulator {
     const int played = m.type == MT_PLACE ? m.ntiles : 0;
     return 0.5 * (LEFT[std::max(0, std::min(RACK_SIZE, P.bag_n - played))] + 0.088 * played + 0.0029 * (m.equity - best_equity));
   }
+  // So much of it a usual move has: it says which of two moves is better, and nothing about the chance of winning, of which such
+  // play-outs even think a little too well.  Fitted to 1,194 moves that the same judge has valued (docs/HANDOVER.md).
+  static double usual_worth(const Position& P) { return 0.31 + 0.02 * P.bag_n; }
 
   // `wide`, for 2 to 7 tiles in the bag: the best of all legal moves by play-outs to the end of the game, best first and at
   // most `hand_on` of them.  Static equity wants the bag emptied and so chooses candidates badly there: half of what the
   // engine lost with 30 of them it lost because the best move was not among them.  Here it only says which moves are left out
   // when there are too many for the time, and counts for a few deals.  All moves are played on the same deals; after each
   // round the better half goes on, until three or four are left for the last one, and every round has the same share of the
-  // time (or of the iterations).  `tell` hears about once a second how things stand.
+  // time (or of the iterations).  `tell` hears about once a second how things stand.  The moves `asked` about stay to the end,
+  // so that they are tried as often as the best; with `only`, no others are tried.  One that would have been left out is a guest:
+  // it does not count when the better half is taken, so that asking changes the choice among the others in nothing.
   SimResult widen(const Position& P, const SimParams& sp, const OppModel* opp, size_t hand_on,
-                  const std::function<void(const SimResult&)>& tell = nullptr) const {
+                  const std::function<void(const SimResult&)>& tell = nullptr, const std::vector<Move>& asked = {}, bool only = false) const {
     static constexpr double PULL = 2, POINT = 0.012;  // static equity counts for so many deals, in which a point of it is worth so much
     static constexpr double SOFT = 0.5, BLUR = 12;    // beside the win itself: its chance if the final spread were off by so many points
     static constexpr int FIRST = 2;                   // the first round has time for so many deals, and one a thread, or fewer moves begin
@@ -4865,6 +4872,8 @@ class Simulator {
     std::vector<Move> all = candidates(P, 1 << 30);
     SimResult R;
     if (all.empty()) return R;
+    const float top_equity = all[0].equity;
+    if (only) all = asked;
     std::vector<std::unique_ptr<MoveGen>> gens;
     for (int t = 0; t < nthreads; ++t) gens.emplace_back(new MoveGen(lex_, lt_));
     std::atomic<long> positions{0};
@@ -4911,12 +4920,17 @@ class Simulator {
       cost = std::max(1e-6, std::min((now_s() - t) / (double)few, 0.01));
     }
     shortlist((size_t)std::max(30.0, (sp.time_limit - (now_s() - t0)) * nthreads / cost / rounds_for(all.size()) / std::max(FIRST, nthreads)));
-    const int rounds = rounds_for(all.size());
-    const float top_equity = all[0].equity;
+    const size_t invited = all.size();
+    for (const Move& m : asked)
+      if (std::none_of(all.begin(), all.end(), [&](const Move& x) { return x.same_as(m); })) all.push_back(m);
+    std::vector<char> guest(all.size(), 0);
+    std::fill(guest.begin() + (std::ptrdiff_t)invited, guest.end(), 1);
+    const int rounds = rounds_for(invited);
     std::vector<SimCandidate> cands(all.size());
     std::vector<Board> starts(all.size(), P.board);
     std::vector<size_t> in(all.size()), out;  // those still in, and those that are not, best first
     std::vector<double> value(all.size());
+    const auto stays = [&](size_t i) { return std::any_of(asked.begin(), asked.end(), [&](const Move& m) { return m.same_as(all[i]); }); };
     for (size_t i = 0; i < all.size(); ++i) {
       cands[i].move = all[i];
       cands[i].static_eq = all[i].equity;
@@ -4970,10 +4984,15 @@ class Simulator {
           won += (1 - SOFT) * c.win[k] + SOFT * 0.5 * std::erfc(-(P.spread() + c.eq[k]) / (BLUR * std::sqrt(2.0)));
           points += c.eq[k];
         }
-        if (n > 0) top = std::max(top, std::min(1.0, won / n));
+        if (n > 0 && !guest[i]) top = std::max(top, std::min(1.0, won / n));
+        cands[i].chance = n > 0 ? won / n : NAN;
         value[i] = (won + sp.equity_tiebreak * points + PULL * POINT * (c.static_eq - top_equity)) / (n + PULL);
       }
-      for (size_t i : in) value[i] += 4 * top * (1 - top) * unseen_worth(P, all[i], top_equity);
+      for (size_t i : in) {
+        const double open = 4 * top * (1 - top), worth = unseen_worth(P, all[i], top_equity);
+        value[i] += open * worth;
+        if (n > 0) cands[i].chance = std::max(0.0, std::min(1.0, cands[i].chance + open * (worth - usual_worth(P))));
+      }
       std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
     };
     const auto stands = [&]() {
@@ -4985,7 +5004,7 @@ class Simulator {
       S.positions = positions.load();
       for (const auto* list : {&in, &out})
         for (size_t i : *list) {
-          if (S.cands.size() >= std::max<size_t>(1, hand_on)) return S;
+          if (S.cands.size() >= std::max<size_t>(1, hand_on) && !stays(i)) continue;
           S.cands.push_back(cands[i]);
           SimCandidate& c = S.cands.back();
           c.post = S.cands.size() < 2 ? 0 : std::min(S.cands[S.cands.size() - 2].post, value[i] - value[in[0]]);
@@ -5011,12 +5030,25 @@ class Simulator {
       }
       rank();
       if (n >= deals || round >= rounds || left() <= 0) break;
-      const size_t go = std::max(LAST, (in.size() + 1) / 2);
-      if (go >= in.size()) continue;
-      out.insert(out.begin(), in.begin() + (std::ptrdiff_t)go, in.end());
-      for (size_t k = go; k < in.size(); ++k) cands[in[k]].active = false;
-      per_deal *= (double)go / (double)in.size();
-      in.resize(go);
+      const size_t go = std::max(LAST, (size_t)(std::count_if(in.begin(), in.end(), [&](size_t i) { return !guest[i]; }) + 1) / 2);
+      std::vector<size_t> on, off;
+      size_t kept = 0;
+      for (size_t i : in) {
+        if (!guest[i] && kept >= go) {
+          if (!stays(i)) {
+            cands[i].active = false;
+            off.push_back(i);
+            continue;
+          }
+          guest[i] = 1;
+        }
+        kept += !guest[i];
+        on.push_back(i);
+      }
+      if (off.empty()) continue;
+      out.insert(out.begin(), off.begin(), off.end());
+      per_deal *= (double)on.size() / (double)in.size();
+      in = on;
     }
     return stands();
   }
@@ -7127,6 +7159,7 @@ struct LateResult {
     double win = 0;     // chance of winning
     double spread = 0;  // points gained from here to the end of the game if both sides play static best moves, on average
     int sets = 0;       // for so many sets of tiles the endgame solver has said who wins
+    double err = 0;     // how far off `win` may be because of the others (one standard deviation)
   };
   std::vector<Row> rows;     // the leaders, best first; none: there is nothing to say
   int legal = 0, tried = 0;  // the moves there are, and those played out
@@ -7161,8 +7194,12 @@ class LateSolver {
 
  public:
   static constexpr int MOST = 4;            // tiles in the bag
+  static constexpr size_t MOST_ASKED = 4;   // moves asked about that are searched as deep as the best
   static constexpr double SHORTEST = 0.95;  // seconds; in much less `Simulator::widen` chooses as well (a second, less what a protocol keeps back)
   static constexpr double FOUR = 2.85;      // and seconds of one thread's time with four tiles in the bag: at 1 s it is not proven to gain, at 3 s it is
+  // About a move that the caller names it is the better judge in any time, with four tiles in the bag from so many seconds of one
+  // thread's time (docs/HANDOVER.md): a move it would choose with more time it seldom calls a mistake.
+  static constexpr double FOUR_NAMED = 0.5;
 
   struct Set {
     Rack opp;             // what the opponent holds
@@ -7226,8 +7263,9 @@ class LateSolver {
 
   // The best of all legal moves with 2 to MOST tiles in the bag.  No rows: there is nothing to say (no time, told to stop, only
   // one move, or more different letters than the endgame solver has room for).  Every thread has an endgame solver of its own
-  // and works on a set of tiles of its own; with more than one the answer is not always the same.
-  LateResult solve(const Position& P, double time_limit, int threads, u64 seed = 0) {
+  // and works on a set of tiles of its own; with more than one the answer is not always the same.  The moves `asked` about are
+  // among the rows, tried on as many sets and searched as deep as the best (or there is nothing to say), and then all of the time is used.
+  LateResult solve(const Position& P, double time_limit, int threads, u64 seed = 0, const std::vector<Move>& asked = {}) {
     LateResult R;
     const double t0 = now_s();
     P_ = &P;
@@ -7258,6 +7296,10 @@ class LateSolver {
     helpers_[0]->gen.generate_all(P.board, P.rack, Simulator::ctx_for(P), all);
     sort_by_equity(all);
     R.legal = (int)all.size();
+    for (const Move& m : asked)  // these come first
+      all.erase(std::remove_if(all.begin(), all.end(), [&](const Move& x) { return x.same_as(m); }), all.end());
+    all.insert(all.begin(), asked.begin(), asked.end());
+    const int na = (int)asked.size();  // so the first `na` of C are those asked about
     if (all.size() < 2) return R;
     if (all.size() > FIRST) all.resize(FIRST);
     std::vector<Cand> C(all.size());
@@ -7290,6 +7332,18 @@ class LateSolver {
         in[i] = v[i].second;
         judge(C[(size_t)in[i]], mean[i], sd[i]);
       }
+    };
+
+    const auto first_go_on = [&](size_t n) {  // and those asked about
+      bool moved = false;
+      for (size_t k = n; k < in.size() && na; ++k)
+        if (in[k] < na) {
+          std::rotate(in.begin() + (std::ptrdiff_t)n, in.begin() + (std::ptrdiff_t)k, in.begin() + (std::ptrdiff_t)k + 1);
+          ++n;
+          moved = true;
+        }
+      if (n < in.size()) in.resize(n);
+      for (size_t i = 0; i < in.size() && moved; ++i) judge(C[(size_t)in[i]], mean[i], sd[i]);
     };
 
     // 1. Static play-outs.  In each round all that are still in have the same sets.
@@ -7330,18 +7384,20 @@ class LateSolver {
       for (int c : in) count(C[(size_t)c]);
       if (round == 0) R.tried = (int)in.size();
       best_first(in.size());
-      in.resize(std::min(in.size(), std::max<size_t>(LEADERS, (in.size() + 1) / 2)));
+      first_go_on(std::min(in.size(), std::max<size_t>(LEADERS, (in.size() + 1) / 2)));
     }
-    in.resize(std::min<size_t>(in.size(), LEADERS));
+    first_go_on(std::min<size_t>(in.size(), LEADERS));
 
     // 2. Endgames.  Every thread takes the next move and set, and puts down what it has found.
     for (int c : in) C[(size_t)c].given_s = ns;
     const auto to_do = [&](size_t i) { return C[(size_t)in[i]].given_w < total; };
     const auto choose = [&]() {  // in.size(): the choice is settled
       const size_t n = in.size(), top = (size_t)(std::max_element(mean.begin(), mean.begin() + (long)n) - mean.begin());
+      for (size_t i = 0; i < n && na; ++i)
+        if (in[i] < na && to_do(i) && C[(size_t)in[i]].given_w < C[(size_t)in[top]].given_w) return i;
       bool open = false;
       for (size_t i = 0; i < n && !open; ++i) open = to_do(i) && mean[top] - mean[i] < 3 * sd[i];
-      if (!open) return n;
+      if (!open) return na && to_do(top) ? top : n;  // whoever asks wants to know how much worse, too
       const bool second = rng.next() >> 63;
       size_t ahead = n;
       for (int tries = 0; tries < 8; ++tries) {
@@ -7396,11 +7452,16 @@ class LateSolver {
     // 3. The best few again, deeper, set by set.
     size_t few = 0;
     while (few < in.size() && few < FINAL && C[(size_t)in[few]].nw == total && mean[0] - mean[few] < CLOSE) ++few;
+    for (size_t k = few; few && k < in.size() && na && few < FINAL + MOST_ASKED; ++k)
+      if (in[k] < na && C[(size_t)in[k]].nw == total) {
+        std::rotate(in.begin() + (std::ptrdiff_t)few, in.begin() + (std::ptrdiff_t)k, in.begin() + (std::ptrdiff_t)k + 1);
+        ++few;
+      }
     if (few > 1 && now_s() < end_ - 0.02 * time_limit) {
       std::atomic<size_t> next{0};
       together([&](Helper& h) {
         for (size_t id = next.fetch_add(1); id < sets_.size(); id = next.fetch_add(1)) {
-          double win[FINAL];
+          double win[FINAL + MOST_ASKED];
           for (size_t i = 0; i < few; ++i) {
             const Cand& x = C[(size_t)in[i]];
             bool sure = false;
@@ -7418,16 +7479,29 @@ class LateSolver {
       }
       best_first(few);
     }
+    if (na) {  // one that was searched as deep as the best may belong further down
+      for (size_t i = 0; i < in.size(); ++i) judge(C[(size_t)in[i]], mean[i], sd[i]);
+      for (size_t i = in.size() - 1; i > 0; --i)
+        for (size_t k = i; k < in.size() && in[k - 1] < na && mean[k] > mean[k - 1]; ++k) {
+          std::swap(in[k], in[k - 1]);
+          std::swap(mean[k], mean[k - 1]);
+          std::swap(sd[k], sd[k - 1]);
+        }
+    }
+    int found = 0;
     for (size_t i = 0; i < in.size(); ++i) {
       const Cand& x = C[(size_t)in[i]];
-      if (!x.ns || (i && !x.nw)) continue;  // only static play has looked at it; the best is named all the same
+      if (!x.ns || (i && !x.nw && in[i] >= na)) continue;  // only static play has looked at it; the best is named all the same
+      found += in[i] < na;
       LateResult::Row w;
       w.move = x.m;
       w.sets = x.nw;
       w.spread = x.points / x.ns - P.spread();
       w.win = std::max(0.0, std::min(1.0, mean[i] - POINT * x.points / x.ns));
+      w.err = sd[i];
       R.rows.push_back(w);
     }
+    if (found < na) R.rows.clear();
     for (const auto& h : helpers_) {
       R.playouts += h->playouts;
       R.endgames += h->endgames;
@@ -7898,6 +7972,7 @@ struct EngineConfig {
   std::string include;      // analysis only: this move is simulated too, even if the cut drops it
   bool margins = false;     // analysis only: the rows carry margins of error
   std::vector<Move> cands;  // these candidates only, when the caller names them (SIU)
+  std::vector<Move> asked;  // analysis only, with 2 to 7 tiles in the bag: moves (scores and equity known) that are among the rows, as sure as the best
   Rack opp_has;             // tiles the opponent is known to hold: dealt instead of inferred ones (SIU)
   int endgame_bits = 20;    // EndgameParams::tt_bits
   int endgame_depth = 40;   // EndgameParams::max_depth
@@ -8038,7 +8113,7 @@ struct DecisionRow {
   double value_err = NAN, win_err = NAN, gap_err = NAN;
 };
 // A simulation's candidates as rows, best first.
-inline std::vector<DecisionRow> sim_rows(const SimResult& R, bool margins) {
+inline std::vector<DecisionRow> sim_rows(const SimResult& R, bool margins) {  // (margins of 0: nothing was left to the luck of the draw)
   std::vector<DecisionRow> rows;
   for (const auto& c : R.cands) {
     DecisionRow row;
@@ -8048,12 +8123,14 @@ inline std::vector<DecisionRow> sim_rows(const SimResult& R, bool margins) {
     row.pruned = !c.active;
     if (c.n > 0) {
       row.value = c.mean_eq();
-      row.win = c.mean_win();
+      row.win = c.chance_shown();
     }
     if (margins && c.n > 1) {
       row.value_err = 1.96 * c.se_eq();
       row.win_err = 1.96 * c.se_win();
       if (&c != &R.cands[0]) row.gap_err = 1.96 * SimCandidate::se_between(R.cands[0], c);
+      if (R.every_deal && c.n == R.iterations) row.value_err = row.win_err = row.gap_err = 0;
+      if (&c == &R.cands[0]) row.gap_err = NAN;
     }
     rows.push_back(row);
   }
@@ -8142,10 +8219,18 @@ class Engine {
 
   // Whether `choose` asks LateSolver first: with 2 to EngineConfig::pre tiles in the bag, if nothing but the best move is wanted and
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
+  // If the caller asks about a move, that takes less.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
-    return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() && cfg.include.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
-           (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
+    const double thread_time = cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads);
+    const bool named = !cfg.asked.empty() || !cfg.include.empty();
+    return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
+           cfg.opp_has.n == 0 && (named || cfg.sim.time_limit >= LateSolver::SHORTEST) &&
+           (P.bag_n < 4 || thread_time >= (named ? LateSolver::FOUR_NAMED : LateSolver::FOUR));
+  }
+
+  // Whether a simulation tries all legal moves, or those that the caller names, to the end of the game (Simulator::widen).
+  static bool tries_all(const Position& P, const EngineConfig& cfg) {
+    return P.bag_n >= 2 && P.bag_n <= std::min(cfg.sim.playout_bag, RACK_SIZE) && cfg.simulate && cfg.sim.wide > 0 && cfg.sim.win_objective;
   }
 
   Decision choose(const Position& P, const EngineConfig& cfg, bool verbose = false) {
@@ -8202,6 +8287,14 @@ class Engine {
     Move keep;
     std::string keep_err;
     const bool has_keep = !cfg.include.empty() && parse_move(P.board, cfg.include, keep, keep_err);
+    std::vector<Move> asked = cfg.asked;
+    if (has_keep && P.bag_n >= 2 && P.bag_n <= RACK_SIZE)
+      for (const Move& m : sim_.candidates(P, 1 << 30))
+        if (m.same_as(keep)) asked.push_back(m);
+    if (has_keep && keep.type == MT_PASS && std::none_of(asked.begin(), asked.end(), [&](const Move& m) { return m.same_as(keep); })) {
+      asked.push_back(keep);
+      asked.back().equity = gen.equity_of(keep, P.rack, ctx);
+    }
     // 2. Pre-endgame with one tile in the bag.
     if (P.bag_n == 1 && cfg.preendgame) {
       const PegResult pr = peg_.solve(P, cfg.peg_candidates, cfg.peg_time, cfg.threads, verbose, has_keep ? &keep : nullptr);
@@ -8251,7 +8344,7 @@ class Engine {
     // 3. Pre-endgame with a few more tiles in the bag.  If it has nothing to say, the simulation has the time that is left.
     const bool late = solves_late(P, cfg);
     if (late) {
-      const LateResult lr = late_.solve(P, cfg.sim.time_limit - (now_s() - t_start), std::max(cfg.sim.threads, cfg.threads), cfg.sim.seed);
+      const LateResult lr = late_.solve(P, cfg.sim.time_limit - (now_s() - t_start), std::max(cfg.sim.threads, cfg.threads), cfg.sim.seed, asked);
       if (!lr.rows.empty()) {
         D.move = lr.rows[0].move;
         D.method = "pre-endgame";
@@ -8260,14 +8353,19 @@ class Engine {
                                lr.tried, lr.legal, lr.sets, lr.seconds));
         D.report.push_back("win: estimated chance to win; spread: points gained if both then play by static equity, on average.  The first few are");
         D.report.push_back("compared once more by deeper searches, and points count a little, so the order is not quite that of win%:");
-        std::string top;
+        std::string top, inc;
         for (const auto& r : lr.rows) {
           DecisionRow row;
           row.move = r.move;
           row.value = r.spread;
           row.win = r.win;
           row.static_eq = r.move.equity;
+          row.pruned = r.sets < lr.rows[0].sets;
+          if (cfg.margins && &r != &lr.rows[0]) row.gap_err = 1.96 * std::hypot(r.err, lr.rows[0].err);
           D.rows.push_back(row);
+          if (has_keep && r.move.same_as(keep))
+            inc = ",\"inc\":{\"m\":\"" + move_str(P.board, keep) + "\",\"rank\":" + std::to_string(D.rows.size() - 1) + ",\"n\":" + std::to_string(r.sets) +
+                  ",\"w\":" + jnum(r.win) + ",\"e\":" + jnum(r.spread) + "}";
           if (D.rows.size() <= 5)
             D.report.push_back(fmt("  %-24s win %5.1f%%  spread %+6.1f  %3d sets", move_str(P.board, r.move).c_str(), 100 * r.win, r.spread, r.sets));
           if (D.rows.size() <= 6)
@@ -8277,7 +8375,7 @@ class Engine {
         D.info = "{\"phase\":\"peg\",\"bag\":" + std::to_string(P.bag_n) + ",\"unseen\":" + std::to_string(P.unseen.n) + ",\"spread\":" +
                  std::to_string(P.spread()) + ",\"gen\":" + std::to_string(lr.legal) + ",\"tried\":" + std::to_string(lr.tried) + ",\"sets\":" +
                  std::to_string(lr.sets) + ",\"rows\":" + std::to_string(lr.rows.size()) + ",\"exact_rows\":0,\"playouts\":" + std::to_string(lr.playouts) +
-                 ",\"endgames\":" + std::to_string(lr.endgames) + ",\"best\":{\"w\":" + jnum(lr.rows[0].win) + "},\"top\":[" + top + "],\"t\":{\"search\":" +
+                 ",\"endgames\":" + std::to_string(lr.endgames) + ",\"best\":{\"w\":" + jnum(lr.rows[0].win) + "},\"top\":[" + top + "]" + inc + ",\"t\":{\"search\":" +
                  jnum(lr.seconds) + ",\"total\":" + jnum(now_s() - t_start) + "}}";
         return D;
       }
@@ -8362,9 +8460,8 @@ class Engine {
           snaps.push_back({el, it, copy.cands[0].move});
         };
         const OppModel* known = opp.empty() ? nullptr : &opp;
-        const bool wide = sp.wide > 0 && P.bag_n >= 2 && P.bag_n <= std::min(sp.playout_bag, RACK_SIZE) && sp.win_objective &&
-                          cfg.cands.empty() && cfg.include.empty() && !Simulator::keep_active(P, sp, known);
-        SimResult sr = wide ? sim_.widen(P, sp, known, 30, watch) : sim_.run(P, cands, sp, known, progress, priors.empty() ? nullptr : &priors);
+        const bool wide = tries_all(P, cfg) && !Simulator::keep_active(P, sp, known);
+        SimResult sr = wide ? sim_.widen(P, sp, known, 30, watch, cfg.cands.empty() ? asked : cands, !cfg.cands.empty()) : sim_.run(P, cands, sp, known, progress, priors.empty() ? nullptr : &priors);
         const Move simmed = sr.cands[0].move;  // the simulation's own choice
         Simulator::Look seen;
         if (look) {
@@ -8471,12 +8568,7 @@ class Engine {
         if (wide) {
           D.report.push_back(fmt("%d of %d legal plays tried, the best of them on %s%d draws, played out to the end, %.1fs.", sr.began,
                                  generated, sr.every_deal ? "all " : "", sr.iterations, sr.seconds));
-          D.report.push_back("The order also counts what such play-outs miss, above all tiles left in the bag, so it can differ from win%:");
-          for (DecisionRow& r : D.rows)  // nothing was left to the luck of the draw
-            if (cfg.margins && sr.every_deal && r.iterations == sr.iterations) {
-              r.value_err = r.win_err = 0;
-              if (&r != &D.rows[0]) r.gap_err = 0;
-            }
+          D.report.push_back("win% also counts what such play-outs miss, above all tiles left in the bag; points count a little for the order:");
           return D;
         }
         const std::string far = P.bag_n <= sp.playout_bag ? "played out to the end" : fmt("%d plies", deep ? sp.deep_plies : sp.plies);
@@ -9796,7 +9888,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       sp.playout_bag = 20;
     }
     b.equity = MoveGen(&lex, &leaves).equity_of(b, P.rack, Simulator::ctx_for(P));
-    SimResult R = eng().simulator().run(P, {a, b}, sp, opp.empty() ? nullptr : &opp);
+    const OppModel* known = opp.empty() ? nullptr : &opp;
+    SimResult R = Engine::tries_all(P, cfg) ? eng().simulator().widen(P, sp, known, 2, nullptr, {a, b}, true) : eng().simulator().run(P, {a, b}, sp, known);
     if (!R.cands[0].move.same_as(a)) std::swap(R.cands[0], R.cands[1]);
     return sim_rows(R, true);
   }
@@ -9816,7 +9909,6 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
     Position P = Position::from_game(game);
     EngineConfig c = cfg;
     c.margins = true;
-    if (P.bag_n == 1) c.include = include;
     c.threads = threads;
     c.sim.threads = threads;
     if (secs > 0) {
@@ -9824,7 +9916,9 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       c.endgame_time = secs;
       c.peg_time = secs;
     }
-    if (!include.empty()) {
+    c.include = include;
+    if (P.bag_n != 1 && !include.empty() && !Engine::solves_late(P, c)) {  // (a solver looks at both moves together)
+      c.include.clear();
       c.sim.time_limit /= 2;  // the other half is for the comparison
       c.pre = 0;              // which is by simulation, and so is the choice
     }
@@ -9843,7 +9937,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
           row.value = value;
           row.win = P.spread() + value > 0 ? 1.0 : P.spread() + value == 0 ? 0.5 : 0.0;
         }
-      } else if (P.bag_n == 1) {
+      } else if (!c.include.empty()) {
         if (at != D.rows.end()) row = *at;
       } else {
         versus = duel(P, D.move, asked, c.sim.time_limit, true);
@@ -10422,9 +10516,9 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       c.threads = c.sim.threads = threads;
       c.sim.time_limit = c.endgame_time = c.peg_time = secs;
       c.halve_up_to = c.deep_from = c.out_from = 0;  // a hint shows the values of several moves, not only the best one
-      c.sim.wide = c.pre = 0;
       c.endgame_nodes = nodes;
       const Position P = Position::from_game(game);
+      c.margins = Engine::tries_all(P, c);  // so that the page can say which moves are level
       Decision D = eng().choose(P, c, false);
       if (D.exact && P.bag_n == 0 && D.rows.size() > 1) {  // exact values for the rows shown
         std::vector<std::pair<Move, int>> rows;
@@ -10903,33 +10997,49 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       }
       if (!found && actual.type == MT_PLACE) return false;  // not evaluated in time: no verdict
     } else {
-      Simulator& sim = eng().simulator();
-      std::vector<Move> cands = sim.candidates(P, cfg.sim.max_candidates);
-      bool found = false;
-      for (const auto& m : cands) found |= m.same_as(actual);
-      if (!found) cands.push_back(actual);
-      SimParams sp = cfg.sim;
-      sp.threads = threads;
-      sp.time_limit = secs;
-      const SimResult sr = sim.run(P, cands, sp);
-      if (sr.cands.empty()) return false;
-      best = sr.cands[0].move;
-      best_win = sr.cands[0].mean_win();
-      v.method = "simulation";
-      for (size_t r = 0; r < sr.cands.size() && r < 5; ++r)
-        v.alts.push_back({move_str(P.board, sr.cands[r].move), sr.cands[r].move.type == MT_PLACE ? sr.cands[r].move.score : 0,
-                          sr.cands[r].mean_win(), sr.cands[r].mean_eq(), sr.cands[r].active});
-      for (const auto& c : sr.cands) {
-        if (c.move.same_as(actual)) {
-          win_loss = std::max(0.0, sr.cands[0].mean_win() - c.mean_win());
-          if (&c != &sr.cands[0]) v.win_err = 1.96 * SimCandidate::se_between(sr.cands[0], c);
-          eq_loss = std::max(0.0, sr.cands[0].mean_eq() - c.mean_eq());
-          v.played_win = c.mean_win();
-          v.played_value = c.mean_eq();
+      std::vector<DecisionRow> rows;
+      if (Engine::tries_all(P, cfg)) {  // the search the champion plays by: all legal moves, and as much time for the one played as for the best
+        EngineConfig c = cfg;
+        c.threads = c.sim.threads = threads;
+        c.sim.time_limit = secs;
+        c.inference = false;
+        c.margins = true;
+        c.asked = {actual};
+        const Decision D = eng().choose(P, c);
+        if (std::isfinite(D.rows[0].win)) rows = D.rows;
+        v.method = D.method;
+      }
+      if (rows.empty()) {
+        Simulator& sim = eng().simulator();
+        std::vector<Move> cands = sim.candidates(P, cfg.sim.max_candidates);
+        bool found = false;
+        for (const auto& m : cands) found |= m.same_as(actual);
+        if (!found) cands.push_back(actual);
+        SimParams sp = cfg.sim;
+        sp.threads = threads;
+        sp.time_limit = secs;
+        rows = sim_rows(sim.run(P, cands, sp), true);
+        v.method = "simulation";
+        for (DecisionRow& r : rows)
+          if (r.iterations < 1) r.win = r.value = 0;
+      }
+      if (rows.empty()) return false;
+      best = rows[0].move;
+      best_win = rows[0].win;
+      for (size_t r = 0; r < rows.size() && r < 5; ++r)
+        v.alts.push_back({move_str(P.board, rows[r].move), rows[r].move.type == MT_PLACE ? rows[r].move.score : 0, rows[r].win, rows[r].value,
+                          !rows[r].pruned});
+      for (const auto& r : rows) {
+        if (r.move.same_as(actual)) {
+          win_loss = std::max(0.0, rows[0].win - r.win);
+          v.win_err = r.gap_err;
+          eq_loss = std::max(0.0, rows[0].value - r.value);
+          v.played_win = r.win;
+          v.played_value = r.value;
         }
-        if (c.move.type == MT_PLACE && (!v.has_top || c.move.score > v.top.score)) {
+        if (r.move.type == MT_PLACE && (!v.has_top || r.move.score > v.top.score)) {
           v.has_top = true;
-          v.top = {move_str(P.board, c.move), c.move.score, c.mean_win(), c.mean_eq()};
+          v.top = {move_str(P.board, r.move), r.move.score, r.win, r.value};
         }
       }
     }
@@ -12347,10 +12457,12 @@ inline void App::cmd_selftest(bool quick) {
   }
   // 7h. With 2 to 7 tiles in the bag the choice is among all legal moves (wide).  The deals are as even as they say; every
   //     legal move is tried, the last three or four on every deal and the others to the end of a round; the threads make no
-  //     difference; what is chosen is no worse than the choice among the 30 moves of highest static equity; a search that names
-  //     its moves goes the other way; and with no time at all, or told to stop, it still names a legal move.
+  //     difference; what is chosen is no worse than the choice among the 30 moves of highest static equity; a move asked about is
+  //     tried as often as the best, and moves listed by the caller are tried alone; and with no time at all, or told to stop, it
+  //     still names a legal move.  A hint names the move the engine would play, and a review calls that one the best.
   {
     std::vector<Position> late;  // one position for each number of tiles, from games by static play
+    std::vector<Game> games;
     for (u64 seed = 1; seed < 40 && late.size() < 6; ++seed) {
       Rng rr(seed);
       Game g;
@@ -12360,6 +12472,7 @@ inline void App::cmd_selftest(bool quick) {
         if (P.bag_n < 2) break;
         if (P.bag_n <= 7 && std::none_of(late.begin(), late.end(), [&](const Position& Q) { return Q.bag_n == P.bag_n; })) {
           late.push_back(P);
+          games.push_back(g);
           break;
         }
         g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
@@ -12391,8 +12504,11 @@ inline void App::cmd_selftest(bool quick) {
     std::string err;
     bool ok = EngineConfig::parse("champion:time=600,iters=64,seed=5,inf=0", wide, err) &&
               EngineConfig::parse("champion:time=600,iters=120,seed=5,inf=0,wide=0", narrow, err) && late.size() == 6;
-    int began = 0, tried = 0, same = 0, other = 0, legal_in_time = 0;
+    int began = 0, tried = 0, same = 0, other = 0, legal_in_time = 0, hints = 0, best = 0, judged = 0, worse = 0;
     double gained = 0;
+    const Game game_was = game;
+    const int human_was = ui_human;
+    const EngineConfig cfg_was = cfg;
     for (size_t i = 0; ok && i < late.size(); ++i) {
       const Position& P = late[i];
       std::vector<Move> legal;
@@ -12423,21 +12539,42 @@ inline void App::cmd_selftest(bool quick) {
         gained += win[0] - win[1];
       }
       EngineConfig named = wide, listed = wide, quick = wide;
-      named.include = move_str(P.board, thirty[0]);
+      const Move worst = *std::min_element(legal.begin(), legal.end(), [](const Move& a, const Move& b) { return a.equity < b.equity; });
+      named.include = move_str(P.board, worst);
       listed.cands = thirty;
       quick.sim.time_limit = 0;
-      named.sim.max_iterations = listed.sim.max_iterations = 4;
-      other += S.info.find("\"wide\"") == std::string::npos && eng().choose(P, named).info.find("\"wide\"") == std::string::npos &&
-               eng().choose(P, listed).info.find("\"wide\"") == std::string::npos;
+      const Decision N = eng().choose(P, named), T = eng().choose(P, listed);
+      const auto row = std::find_if(N.rows.begin(), N.rows.end(), [&](const DecisionRow& r) { return r.move.same_as(worst); });
+      other += S.info.find("\"wide\"") == std::string::npos && N.move.same_as(D.move) && row != N.rows.end() && row->iterations == N.rows[0].iterations &&
+               T.info.find(fmt("\"wide\":%d,", (int)thirty.size())) != std::string::npos;
+      cfg = wide;
+      game = games[i];
+      ui_human = game.turn;
+      std::ostringstream said;
+      std::streambuf* const out = std::cout.rdbuf(said.rdbuf());
+      cmd_ui({"hint", "600"}, "hint 600");
+      std::cout.rdbuf(out);
+      hints += said.str().find("\"best\":" + json_str(move_str(P.board, D.move)) + ",") != std::string::npos;
+      ReviewVerdict v, w;
+      best += review_position(P, D.move, 600, v) && v.best.same_as(D.move) && v.win_loss == 0 && v.played_win == v.best_win;
+      judged += review_position(P, worst, 600, w) && w.best.same_as(D.move) && w.win_loss == std::max(0.0, w.best_win - w.played_win) && w.win_err >= 0 && !w.exact;
+      worse += w.win_loss > 0.01;
       legal_in_time += is_legal(eng().choose(P, quick).move);
       g_stopped = steady_s();
       legal_in_time += is_legal(eng().choose(P, wide).move);
       g_stopped = 0;
     }
+    game = game_was;
+    ui_human = human_was;
+    cfg = cfg_was;
     const int m = (int)late.size();
+    // Some of these games are as good as decided, and then no move costs anything: one position where the last move does is enough.
+    check(hints == m && best == m && judged == m && worse >= 1,
+          fmt("2 to 7 tiles in the bag: of %d positions, a hint names the engine's move in %d; a review calls that the best in %d, judges the last by static equity beside it in %d "
+              "and finds that worse in %d", m, hints, best, judged, worse));
     check(ok && !uneven && began == m && tried == m && same == m && other == m && legal_in_time == 2 * m && gained > -0.03 * m,
           fmt("2 to 7 tiles in the bag: all legal moves begin in %d of %d, each to the end of a round in %d, the same on three threads in %d, "
-              "%+.3f a move by other deals; %d uneven deals, %d other searches as before, %d of %d in no time%s",
+              "%+.3f a move by other deals; %d uneven deals, moves named or listed right in %d, %d of %d in no time%s",
               began, m, tried, same, gained / std::max(1, m), uneven, other, legal_in_time, 2 * m, err.c_str()));
   }
   // 7i. With 2 or 3 tiles in the bag and a second for the move, or 4 and three, LateSolver chooses.  It takes all the sets of tiles that there
@@ -12581,6 +12718,11 @@ inline void App::cmd_selftest(bool quick) {
       }
       cfg.threads = cfg.sim.threads = 1;
       cfg.sim.time_limit = 600;
+      if (P.bag_n == 2) {  // a move asked about is among the rows, tried on as many sets as the best
+        const LateResult R = eng().late().solve(P, 600, 1, 5, {legal.back()});
+        const auto row = std::find_if(R.rows.begin(), R.rows.end(), [&](const LateResult::Row& r) { return r.move.same_as(legal.back()); });
+        other += row == R.rows.end() || row->sets != R.sets || R.rows[0].sets != R.sets || std::fabs(row->win - eng().late().chance_after(legal.back())) > 0.03;
+      }
       unready += !eng().late().solve(P, 0, 1).rows.empty();
       g_stopped = steady_s();
       const Decision none = eng().choose(P, cfg);
@@ -12607,7 +12749,11 @@ inline void App::cmd_selftest(bool quick) {
       named.include = move_str(P.board, legal[0]);
       listed.cands = legal;
       known.opp_has.add(1);
-      other += Engine::solves_late(P, named) || Engine::solves_late(P, listed) || Engine::solves_late(P, known);
+      other += !Engine::solves_late(P, named) || Engine::solves_late(P, listed) || Engine::solves_late(P, known);
+      named.sim.time_limit = 0.3;  // about a named move it is asked in less time
+      other += Engine::solves_late(P, named) != (P.bag_n <= 3);
+      named.threads = 2;
+      other += !Engine::solves_late(P, named);
       Position five = P;
       five.bag_n = 5;
       other += Engine::solves_late(five, cfg);
@@ -13399,7 +13545,7 @@ class Siu {
       c.endgame = c.preendgame = c.inference = false;
       c.sim.plies = 4;
       c.sim.playout_bag = 13;
-      c.sim.wide = c.pre = 0;
+      c.pre = 0;
       c.deep_from = c.out_from = c.halve_up_to = 0;
     } else if (!play) {
       c.endgame = true;
@@ -13440,6 +13586,7 @@ class Siu {
         long n = 0;
         if (i >= t.size() || !number(t[i], 1, 999999999, &n)) return error("bad-go", k);
         ++i;
+        if (sim && (k == "depth" || k == "iterations" || k == "cap" || k == "candidates")) c.sim.wide = 0;  // they are about the other simulation
         if (k == "movetime") s.seconds = n / 1000.0;
         else if (k == "threads") c.threads = (int)std::min(256L, n);
         else if (k == "top" && !play && s.mode != "endgame") s.top = (int)n;
@@ -13478,7 +13625,10 @@ class Siu {
     c.opp_has = known_;
     if (known_.n > 0) c.preendgame = false;  // the simulation deals the tiles that are known
     c.cands = s.only;
-    if (sim && s.only.empty() && !s.also.empty()) {
+    if (sim && s.seconds == 0) c.sim.wide = 0;  // it shares out its time, so it has to know it
+    if (sim && Engine::tries_all(P_, c)) {
+      if (s.only.empty()) c.asked = s.also;
+    } else if (sim && s.only.empty() && !s.also.empty()) {
       c.cands = app_.eng().simulator().candidates(P_, c.sim.max_candidates);
       for (const Move& m : s.also)
         if (!listed(c.cands, m)) c.cands.push_back(m);
@@ -13557,10 +13707,10 @@ class Siu {
       const SimCandidate& b = R.cands[0];
       const double t = std::max(0.001, steady_s() - s.start);
       say(fmt("info progress time %ld nodes %ld nps %.0f iters %d wp %.2f eq %.2f best ", ms(), R.positions, R.positions / t, b.n,
-              100 * b.mean_win(), b.mean_eq()) + name(b.move));
+              100 * b.chance_shown(), b.mean_eq()) + name(b.move));
       std::vector<std::pair<Move, std::string>> rows;
       for (const SimCandidate& x : R.cands)
-        rows.push_back({x.move, sim_line(x.move, x.mean_win(), x.se_win(), x.mean_eq(), x.se_eq(), x.n, !x.active)});
+        rows.push_back({x.move, sim_line(x.move, x.chance_shown(), x.se_win(), x.mean_eq(), x.se_eq(), x.n, !x.active)});
       show(rows);
     };
     const Decision D = e.choose(P_, c);

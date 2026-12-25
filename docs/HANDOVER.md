@@ -11,8 +11,8 @@ last, unfinished iteration and need not be the first of the root's list; that is
 **24 December: few tiles in the bag.** Most of what the engine lost, it lost with 2 to 20 tiles in the bag (sections 24 and 25 of `experiments/README.md`). Two parts
 are new. `Simulator::widen` chooses among all legal moves with 2 to 7 tiles: static play-outs to the end on even deals, halving, and a bonus for what such play-outs miss.
 `LateSolver` (§13b) chooses with 2 or 3 tiles if there is a second for the move, and with 4 if there are three seconds of thread time: all sets of tiles the bag may hold, static
-play-outs first, then the endgame solver, which is asked only who wins (`EndgameParams::decided`). Hints, reviews and questions about a named move still use the old
-simulation there, so they can call a move of the engine a mistake. Between 1 and 3 s of thread time play-outs go to the end from 20 tiles in the bag
+play-outs first, then the endgame solver, which is asked only who wins (`EndgameParams::decided`). Hints, reviews and questions about a named move use
+the same two (`EngineConfig::asked`: such a move stays to the end, tried as often as the best); their win% is `SimCandidate::chance`, which the order goes by. Between 1 and 3 s of thread time play-outs go to the end from 20 tiles in the bag
 (`EngineConfig::out_from`; section 25, on since 25 December). The endgame solvers
 of many threads share what they may remember (`EndgameSolver::share`): with 8 threads the browser build used to reach its 1 GB after a few games; `web/memory.js` checks it.
 
@@ -207,6 +207,31 @@ one core, best of six), and one more file to choose wrongly.
 play that looks weaker early on gets few tries, which left 4 points of win% of doubt about a move
 someone had really played: `go SECS include MOVE` and `review` therefore try that move and the best one alone,
 equally often (`App::duel`). The search for a move to play is untouched, as is the browser version's review.
+With 2 to 7 tiles in the bag, where the choice is among all legal plays, they go by the search that chooses the engine's move, and so do the page's hints and
+reviews and SIU's `go sim movetime` (`ui hint`, `App::review_position`, `App::duel`). A move asked about is a player's question, so the solver answers it in less
+time than it needs to choose a move to play: with 2 or 3 tiles always, with 4 from half a second of one thread's time (`LateSolver::FOUR_NAMED`); that and the
+win% shown (`SimCandidate::chance`) were fitted to seed 2100. Play-outs with quick moves think too much of emptying the bag; win% is their share of wins, half of it with the
+final spread blurred, plus what they miss of the move (`Simulator::unseen_worth`) less what they miss of a usual one (`usual_worth`).
+
+Measured on other positions, seed 5300, 624 turns of 403 games, CSW24, with the judge of section 26 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51787098146) of the final code; "before" is from
+[this one](https://github.com/TilefishDev/TileFish/actions/runs/51733119440), which had found the same before the last change; 608 of the positions are the same in both; the
+[first look](https://github.com/TilefishDev/TileFish/actions/runs/51710891938) at 648 turns of seed 2100 had found the same before the change; 95% intervals by games):
+
+| | before | now |
+|---|---|---|
+| A hint names another move than the engine in the same time, 0.75 s and 4 threads (the engine asked twice: 7.7%) | 32.4% (28.5 to 35.9) | 7.5% (5.4 to 9.7) |
+| the same, 1 s and 4 threads (by the judge the hint's move loses 0.0 (-0.0 to 0.1) points of win% more) | 38.8% (35.0 to 42.9) | 16.2% (13.7 to 19.1) |
+| the same, 4 s and 4 threads | 37.8% (33.9 to 41.5) | 9.8% (7.6 to 12.2) |
+| the same, 1.5 s and one thread (asked twice, seed 2100: 20%) | 37.3% (33.3 to 41.5) | 22.0% (18.8 to 24.8) |
+| A review (0.5 s, 4 threads) says of the engine's 4 s move that it costs 3% or more | 9.5% (7.1 to 11.8) | 1.3% (0.5 to 2.2) |
+| ... 6% or more | 4.0% (2.6 to 5.7) | 0.3% (0.0 to 0.8) |
+| A review of the play of highest static equity: 3% or more said, less than 1% by the judge | 5.1% (3.4 to 6.9) | 3.7% (2.3 to 5.3) |
+| ... less than 1% said, 3% or more by the judge | 4.2% (2.6 to 5.8) | 1.4% (0.6 to 2.5) |
+| ... what it says the play costs is off by (points of win%) | 3.0 (2.5 to 3.5) | 1.7 (1.4 to 1.9) |
+| win% of the best move, less the judge's | +3.7 (3.1 to 4.3) | +0.2 (-0.2 to 0.6) |
+
+What is left: the judge finds that the engine's own move costs 3% or more in about 7 of a hundred positions in which a review calls it best, for the review knows no more than the engine does. The cost of
+a move that empties the bag is said a little too high (5.5 against 5.0 on average). Reviews still do not guess what the opponent kept, the engine and hints do.
 
 ## Defaults
 Since 22 December 2026 a search for a move to play that may take up to a second of one thread's
@@ -216,7 +241,8 @@ thread's time are too, four plies deep and played out from 13 tiles in the bag (
 10 s). Since 24 December 2026 a search for a move to play with 2 to 7 tiles in the bag
 chooses among all legal plays (`wide`; section 26: 50.37% at 0.3 s, 50.28% at 0.1 s); with 2 or 3 tiles and a second or more, and with 4 and
 three seconds of thread time, a solver does (`pre`; section 27, both changes together: 50.58% (50.42 to 50.73) at 1 s, 50.78% (50.56 to 51.00) at 3 s). Since 25 December 2026
-the champion's searches of 1 s to 3 s of thread time play out to the end from 20 tiles in the bag (`out_from`; section 25: 50.17% (50.06 to 50.28) at 1 s, in games from 20 tiles in the bag). Hints are unchanged since v2.2.1 (fixed-work checksum `349.2837`); a review finds the best play as a hint does,
+the champion's searches of 1 s to 3 s of thread time play out to the end from 20 tiles in the bag (`out_from`; section 25: 50.17% (50.06 to 50.28) at 1 s, in games from 20 tiles in the bag). With 2 to 7 tiles in the bag hints and reviews use `wide` and `pre` as well
+(`EngineConfig::asked`). With 8 tiles or more, one or none hints are unchanged since v2.2.1 (fixed-work checksum `349.2837`); a review finds the best play as a hint does,
 but `App::duel`, which then compares it with the play that was made, follows `deep_from` and `out_from` like the champion's search of that time. The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
 `keep` (opponent-rack prior, no effect), `egk` (endgame look-ahead in late play-outs: +1.7
 points a game against Macondo, proven, but no extra wins, so not promoted), `deep` (below).

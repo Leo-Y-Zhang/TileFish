@@ -4,6 +4,7 @@
 Run in the repository's folder.  It reads docs/example.gcg with ENABLE.txt and takes about 15 seconds.
 """
 import json
+import math
 import os
 import re
 import subprocess
@@ -76,9 +77,34 @@ class Output(unittest.TestCase):
         self.assertEqual(analysis["moves"][0]["move"], analysis["best"])
         for m in analysis["moves"]:
             self.assertTrue(0 <= m["win"] <= 1 and m["iterations"] == -1 and "winMargin" not in m, m)
-        # A comparison with a move of the reader's is by simulation, and so is a short search.
-        self.assertRegex(run(start, "go 3 include pass"), r"\[simulation\]\nYour move pass against it, \d+ iterations each:\n")
+        # A move of the reader's is solved beside the best; a short search is by simulation.
+        self.assertRegex(run(start, "go 3 include pass"),
+                         r"\[pre-endgame\]\nYour move pass: win \d+\.\d%, value [-+]\d+\.\d; its choice: win \d+\.\d%, value ")
         self.assertIn("[simulation]", run(start, "go 0.3"))
+        # A pass is among the legal plays already: asking about it must not count or show it twice.
+        text = run(f"gcg {GAME} 20", "go 3 include pass", "go 3 json include pass")
+        tried, legal = map(int, re.search(r"(\d+) of (\d+) legal plays tried", text).groups())
+        self.assertLessEqual(tried, legal)
+        listed = [m["move"] for m in json.loads(next(line for line in text.split("\n") if line.startswith("{")))["moves"]]
+        self.assertEqual(len(listed), len(set(listed)), listed)
+
+    def test_my_move_with_few_tiles_in_the_bag(self):  # seven: the best move and mine by the same play-outs, and the same in a review
+        text = run(f"gcg {GAME} 19", "go 2 json include J9 EH")
+        best, mine = json.loads(next(line for line in text.split("\n") if line.startswith("{")))["include"]
+        self.assertEqual(mine["move"], "J9 EH")
+        self.assertEqual(best["iterations"], mine["iterations"])
+        self.assertLess(mine["win"] + mine["gapMargin"], best["win"])
+        self.assertTrue(0.03 < best["win"] < 0.2, best)  # about 10%; without `usual_worth` it said 30%
+        text = run(f"ui import {GAME}", "ui review 18 1", "ui review 2 0.5")
+        few, many = [json.loads(line) for line in text.split("\n") if line.startswith('{"ok":true,"n"')]
+        self.assertEqual((few["played"], few["same"]), ("J9 EH", False))
+        self.assertGreater(few["winLoss"], few["winMargin"])
+        self.assertAlmostEqual(few["winLoss"], few["bestWin"] - few["playedWin"], places=3)
+        # Two searches on draws of their own: apart by no more than their margins (95%) allow in 999 of 1,000 cases.
+        apart = 1.7 * math.hypot(few["winMargin"], mine["gapMargin"])
+        self.assertAlmostEqual(few["winLoss"], best["win"] - mine["win"], delta=max(0.03, apart))
+        self.assertLess(apart, 0.15)  # and the margins are small enough for that to say something
+        self.assertEqual(many["method"], "simulation")
 
     def test_and_my_move(self):
         text = run(f"gcg {GAME} 3", "go 2 include exch E")

@@ -45,7 +45,9 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 - Of `movetime` 3% and 3 ms are kept back. What the engine does only with a second or with three of one thread's time (play-outs
   to the end from 20 tiles in the bag; four plies ahead) therefore begins, with one thread, at `movetime 1035` and `3100`.
 - `go sim` takes `depth`, `iterations`, `candidates`, `top`, `movetime`, `only`, `also`, `useinference`, `seed` and
-  `threads`; without a limit it runs until `stop`.
+  `threads`; without a limit it runs until `stop`. With 2 to 7 tiles in the bag and a `movetime` it tries every legal move, or those of
+  `only`, to the end of the game, as `go auto` does there, and those of `also` as often as the best; `wp` then counts what such play-outs miss.
+  With `depth`, `iterations`, `candidates` or no `movetime` it is the usual simulation there, too.
 - A word list is loaded before the position that needs it is answered, not during a search: `movetime` starts at `go`.
 - `go gen top 10` lists moves by static equity, `go endgame` solves with an empty bag (as deep as `depth` says), `go infer` reads the last move, given
   as `-lm 8G.S(CAT)TER 10` or in `moves`.
