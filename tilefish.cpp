@@ -161,6 +161,26 @@ inline double steady_s() {
 // The clock every search looks at.  A search told to stop (g_stopped: when, by steady_s; 0: it was not)
 // sees it run a billion times as fast from then on, so that all its time limits are over at once.
 inline std::atomic<double> g_stopped{0};
+// work(0) to work(n - 1), side by side: the last of them on the thread that asks, each other one on a thread of its own.  If the system
+// gives fewer threads than that, the thread that asks does the rest, one after another, and no thread is left running: a std::thread
+// that is destroyed while it runs ends the program.
+inline int g_most_threads = 1 << 30;  // for the self-test: the system gives no more at a time
+template <class Work>
+void side_by_side(int n, const Work& work) {
+  std::vector<std::thread> given;
+  given.reserve((size_t)std::max(0, n - 1));
+  int k = 0;
+  try {
+    for (; k < n - 1; ++k) {
+      if (k >= g_most_threads) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+      given.emplace_back([&work, k] { work(k); });
+    }
+  } catch (const std::system_error&) {
+  }
+  for (; k < n; ++k) work(k);
+  for (auto& t : given) t.join();
+}
+
 inline double now_s() {
   const double stopped = g_stopped.load(std::memory_order_relaxed), t = steady_s();
   return stopped > 0 && t > stopped ? t + (t - stopped) * 1e9 : t;  // never a time before the stop
@@ -4815,11 +4835,7 @@ class Simulator {
         }
       };
       if (nthreads == 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int t = 0; t < nthreads; ++t) th.emplace_back(worker, t);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(nthreads, worker);
       per_iter = (now_s() - t_batch) / std::max(1, it1 - it0);
       iters = it1;
       for (auto& c : R.cands)
@@ -4965,11 +4981,7 @@ class Simulator {
         }
       };
       if (nthreads == 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int i = 0; i < nthreads; ++i) th.emplace_back(worker, i);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(nthreads, worker);
       while (n < to && whole[(size_t)(n - from)]) ++n;
       if (n > from) per_deal = (now_s() - t) / (n - from);
       for (size_t i : in) {
@@ -5166,11 +5178,7 @@ class Simulator {
         }
       };
       if (nthreads == 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int t = 0; t < nthreads; ++t) th.emplace_back(worker, t);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(nthreads, worker);
       per_deal = (now_s() - t_batch) / batch;
       L.deals = k1;
       if (L.deals < 16) continue;
@@ -5901,7 +5909,7 @@ class EndgameSolver {
     const std::function<void()> get_help = [&]() {
       sharing_ = true;
       try {
-        for (int i = 1; i < nthreads; ++i) helpers.emplace_back([&, i]() { deepen(*workers_[i], root, zeros, p, t0, nullptr); });
+        for (int i = 1; i < nthreads && i <= g_most_threads; ++i) helpers.emplace_back([&, i]() { deepen(*workers_[i], root, zeros, p, t0, nullptr); });
       } catch (const std::system_error&) {  // the system has no more threads: those that it gave do the work
       }
     };
@@ -7028,11 +7036,7 @@ class PreEndgameSolver {
         }
       };
       if (threads <= 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int i = 0; i < threads; ++i) th.emplace_back(worker, i);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(threads, worker);
     };
     auto complete = [&](int c, int depth) {
       for (int t = 0; t < nt; ++t)
@@ -7586,10 +7590,7 @@ class LateSolver {
   static double open(double share) { return 4 * share * (1 - share); }
 
   void together(const std::function<void(Helper&)>& work) {
-    std::vector<std::thread> th;
-    for (size_t i = 1; i < helpers_.size(); ++i) th.emplace_back(work, std::ref(*helpers_[i]));
-    work(*helpers_[0]);
-    for (auto& x : th) x.join();
+    side_by_side((int)helpers_.size(), [&](int i) { work(*helpers_[(size_t)i]); });
   }
 
   int play_out(Helper& h, const Cand& x, int id) const {
@@ -8210,10 +8211,7 @@ class Engine {
         out[(size_t)i] = sp.win_objective ? win + sp.nn_prior * (e.score() - win) + sp.equity_tiebreak * points : points;
       }
     };
-    std::vector<std::thread> more;
-    for (int k = 1; k < sp.threads; ++k) more.emplace_back(worker);
-    worker();
-    for (auto& x : more) x.join();
+    side_by_side(sp.threads, [&](int) { worker(); });
     const size_t seen = std::min(cands.size(), (size_t)next.load());
     cands.resize(seen);
     out.resize(seen);
@@ -11831,6 +11829,18 @@ inline void App::cmd_selftest(bool quick) {
       same += eq;
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
+  }
+  // The system may refuse a thread at any moment.
+  {
+    bool once = true;
+    for (const int most : {0, 1, 3}) {
+      g_most_threads = most;
+      std::atomic<int> done[4] = {};
+      side_by_side(4, [&](int k) { done[k].fetch_add(1); });
+      for (const auto& d : done) once = once && d.load() == 1;
+    }
+    g_most_threads = 1 << 30;
+    check(once, "work for four threads is done, each part once, when the system gives fewer or none");
   }
   // One solver after another endgame with other tiles: what it remembers of a rack must not serve for a different one.
   {

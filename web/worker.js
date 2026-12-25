@@ -25,10 +25,15 @@ if ((self.name || "").startsWith("em-pthread")) {
   const VECTORS = typeof WebAssembly === "object" && WebAssembly.validate(new Uint8Array(
     [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
   const MT = self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function" && CORES > 1 && VECTORS;
+  // When a memory that threads share grows, Safari's threads can go on with its old size, and the engine stops (web/webkit.js).
+  // So there it has all it may take, 1 GB of addresses, from the start: only what the engine writes to takes up the device's memory.
+  const WEBKIT = /AppleWebKit\//.test(navigator.userAgent) && !/Chrome\//.test(navigator.userAgent);
   let threads = 1;
   function boot(mt) {
     importScripts((mt ? "tilefish-mt.js" : "tilefish.js") + CODE);
-    return (mt ? self.TilefishMT : self.Tilefish)({ locateFile: (file, dir) => dir + file + CODE }).then((m) => {
+    const options = { locateFile: (file, dir) => dir + file + CODE };
+    if (mt && WEBKIT) options.INITIAL_MEMORY = 1 << 30;
+    return (mt ? self.TilefishMT : self.Tilefish)(options).then((m) => {
       threads = mt ? CORES : 1;
       m.ccall("tf_run", "string", ["string"], ["threads " + threads]);
       return m;

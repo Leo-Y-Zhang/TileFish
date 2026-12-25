@@ -292,13 +292,16 @@ textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
 .ctl.file { display: inline-block; position: relative; overflow: hidden; }
 .ctl.file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 .resume { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper-2); font-size: 14px; }
-.summary { font-size: 13px; color: var(--ink-2); margin: 4px 0 8px; min-height: 18px; }
+.start-foot { position: sticky; bottom: -16px; z-index: 1; margin: 14px -24px -20px; padding: 10px 24px max(16px, env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); border-radius: 0 0 14px 14px; }
+.summary { font-size: 13px; color: var(--ink-2); margin: 0 0 6px; min-height: 18px; }
+.seg button small { display: block; font-size: 10.5px; font-weight: 400; color: var(--ink-3); line-height: 1.1; }
+.help-more > summary { cursor: pointer; font-weight: 600; margin: 4px 0 10px; }
 .start { width: 100%; margin-top: 6px; padding: 11px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-weight: 600; font-size: 15px; }
 .start:disabled { opacity: .6; cursor: default; }
 .end-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .end-actions .start { grid-column: 1 / 3; }
 .end-share { display: block; margin: 12px auto 0; }
-.loading { margin-top: 14px; }
+.loading { margin: 0 0 10px; }
 .loading-bar { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; }
 .loading-fill { height: 100%; width: 0; background-color: var(--accent); transition: width .2s; }
 /* A sheen runs along the filled part while work is under way, so the bar visibly lives
@@ -309,7 +312,7 @@ textarea { font: 13px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
   animation: sheen 1.2s linear infinite;
 }
 @keyframes sheen { from { background-position: 150% 0; } to { background-position: -50% 0; } }
-.loading-text { font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+.loading-text { font-size: 13px; color: var(--ink); margin-top: 6px; }
 .letters { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 8px; }
 .letters button { aspect-ratio: 1; border: 0; border-radius: 10%; background: linear-gradient(180deg, var(--tile-hi), var(--tile)); box-shadow: inset 0 -2px 0 var(--tile-edge); font: 800 20px/1 Archivo, system-ui, sans-serif; color: var(--blank-ink); }
 .final { font: 650 44px/1 Fraunces, Georgia, serif; margin: 8px 0 10px; font-variant-numeric: tabular-nums; }
