@@ -14,8 +14,8 @@ case "$1" in
 small)  # against a plain full search, with every place where threads meet slowed down at random
   python3 tools/lab/rev93.py eager chaos
   b eager -O2 -DNEW -DENGINE='"/tmp/v_eager.cpp"' & b chaos -O2 -DNEW -DENGINE='"/tmp/v_chaos.cpp"' & wait
-  r eager_small 1500 /tmp/eager small "$LEXFILE" 700 $((100 + JOB)) & r chaos_small 1500 /tmp/chaos small "$LEXFILE" 500 $((200 + JOB)) & wait
-  r chaos_mid 1300 /tmp/chaos mid "$LEXFILE" /tmp/pos.tsv 37 $((JOB + 3)) 40 1 ;;
+  r eager_small 1500 /tmp/eager small "$LEXFILE" 3000 $((1100 + JOB)) & r chaos_small 1500 /tmp/chaos small "$LEXFILE" 1500 $((1200 + JOB)) & wait
+  r chaos_mid 1300 /tmp/chaos mid "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 3)) 300 1 ;;
 san)
   python3 tools/lab/rev93.py eager chaos norm
   b tsan -O1 -g -fsanitize=thread -DNEW -DENGINE='"/tmp/v_chaos.cpp"' & b asan -O1 -g -fsanitize=address,undefined -DNEW -DENGINE='"/tmp/v_eager.cpp"' & wait

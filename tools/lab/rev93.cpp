@@ -167,7 +167,7 @@ static int small(App& app, int n, u64 seed) {
       ++dead;
     }
     if (rng.below(3) == 0) {  // both blanks
-      for (int b = 0; b < 2; ++b) {
+      for (int b = p.me.c[0] + p.opp.c[0]; b < 2; ++b) {  // there are no more than two
         Rack& r = rng.below(2) ? p.me : p.opp;
         for (int L = 1; L < NLET; ++L)
           if (r.c[L]) {
