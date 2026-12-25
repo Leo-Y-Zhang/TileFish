@@ -1,6 +1,6 @@
 [
-  {"name": "trial-one", "seed": 1101, "a_ref": "af5312b9025e0b61646e676f2d7a751dd96fb42c", "b_ref": "v2.1",
-   "movetime": 100, "shards": 2, "pairs": 4, "lexicon": "ENABLE"},
-  {"name": "trial-two", "seed": 1102, "a_ref": "af5312b9025e0b61646e676f2d7a751dd96fb42c", "b_ref": "v2.1",
-   "a_spec": "static", "b_spec": "static", "movetime": 100, "shards": 2, "pairs": 4, "lexicon": "ENABLE"}
+  {"name": "trial-one", "seed": 1101, "a_ref": "5b06f94fdbe772f3c14e57be1dacf21b8c5319d2", "b_ref": "v2.1",
+   "movetime": 100, "shards": 2, "pairs": 6, "lexicon": "ENABLE"},
+  {"name": "trial-two", "seed": 1102, "a_ref": "5b06f94fdbe772f3c14e57be1dacf21b8c5319d2", "b_ref": "v2.1",
+   "a_spec": "static", "b_spec": "static", "movetime": 100, "shards": 2, "pairs": 6, "lexicon": "ENABLE"}
 ]
