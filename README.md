@@ -968,7 +968,21 @@ tries every word everywhere, the fast best-play search against full generation
 full generation (`verifyendgame`); these checks are not proofs. `benchgen`, `benchsim`
 and `benchendgame` measure speed on fixed positions.
 
-## What changed since 2.2 (not released yet)
+## What changed since 2.2.4 (on the page, not in a release yet)
+
+* **With few tiles in the bag every legal play is looked at.** With 2 to 7 tiles in the bag Tilefish used to simulate the 30 plays
+  of highest static equity, and in half of what it lost there the best play was not among them. Now all of them are played out to the
+  end of the game on the same few draws, the better half on more, and so on. From positions with 2 to 7 tiles in the bag that scored 50.37%
+  (50.23 to 50.51) at 0.3 s a move and 50.28% (50.13 to 50.42) at 0.1 s against the engine before it, 39,904 games each
+  ([section 26](experiments/README.md)).
+* **With two to four tiles in the bag a solver chooses, if there is time for it:** a second for the move with two or three, three seconds with
+  four. It asks the endgame search who wins after each of the leading plays, for the 36, 120 or 330 sets of tiles that the bag may hold.
+  Together with the choice among all plays it scored 50.58% (50.42 to 50.73) at 1 s and 50.78% (50.56 to 51.00) at 3 s
+  against the engine before both, from positions with 2 to 7 tiles in the bag ([section 27](experiments/README.md)).
+* **The browser version no longer runs out of memory on eight cores.** Every search thread remembered up to 95 MB of plays, twice over, and after the
+  ends of a few games the engine reached the browser's limit and had to be started again. More than two threads now share what two may remember.
+
+## What changed from 2.2 to 2.2.4
 
 * **Short searches are stronger.** When Tilefish looks for a move to play and has up to a
   second of one thread's time, it now shares that time out by halves: after each round the

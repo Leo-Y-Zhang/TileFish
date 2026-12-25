@@ -2878,6 +2878,11 @@ class MoveGen {
     u8 ntiles = 0, face = 0;      // tiles played, and their points
     signed char blank = -1, blank2 = -1;  // squares of the line that blanks fill
   };
+  // For `line_plays` it remembers a share-th part of what it may.  What is remembered changes no result.
+  void remember(size_t share) {
+    max_fills_ = MAX_FILLS / share;
+    max_fill_ = share > 1 ? 4 * max_fills_ / 16 * 15 : 0;
+  }
   // Appends every play with those tiles on row `at` (d = 0) or column `at` (d = 1), one for each place a blank can take.
   // A lone tile that makes words both ways is listed with its row.
   void line_plays(const Board& b, const Choices& C, const Choice* choice, int d, int at, std::vector<LinePlay>& out) {
@@ -3841,10 +3846,13 @@ class MoveGen {
   std::vector<Fills> fills_;
   size_t nfills_ = 0;
   static constexpr size_t MAX_FILLS = (size_t)1 << 17;  // before all are forgotten
+  size_t max_fills_ = MAX_FILLS;
+  size_t max_fill_ = 0;  // with less to remember, `fill_` ends a little below a power of two, before it takes twice the room
   Fills fills(const Choices& C, const Choice* choice, const Span& S) {
     const u64 key = S.key + C.salt + (u64)S.k * 0x9E3779B97F4A7C15ULL;
-    if (nfills_ * 2 >= fills_.size()) {  // twice the room, or everything afresh
-      const bool afresh = nfills_ >= MAX_FILLS || fill_.size() > 4 * MAX_FILLS;
+    const bool full = max_fill_ && fill_.size() > max_fill_;
+    if (full || nfills_ * 2 >= fills_.size()) {  // twice the room, or everything afresh
+      const bool afresh = full || nfills_ >= max_fills_ || fill_.size() > 4 * max_fills_;
       std::vector<Fills> old(afresh || fills_.empty() ? (size_t)1 << 12 : fills_.size() * 2);
       old.swap(fills_);
       if (afresh) {
@@ -5692,6 +5700,7 @@ struct EndgameResult {
 class EndgameSolver {
  public:
   explicit EndgameSolver(const Lexicon* lex, int tt_bits = 20) : lex_(lex), default_bits_(tt_bits) {}
+  void beside(int solvers) { beside_ = std::max(1, solvers); }  // of so many it is one, and they share the memory
 
   void resize_tt(int bits) {
     if (bits == tt_bits_ && !tt_.empty()) return;
@@ -5706,7 +5715,7 @@ class EndgameSolver {
   int check_move_source(const Board& b0, const Rack& me, const Rack& opp, Rng& rng, int lines) {
     set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start();
+    workers_[0]->start(share(1));
     Worker& w = *workers_[0];
     MoveGen full(lex_, nullptr);
     int bad = 0;
@@ -5755,7 +5764,7 @@ class EndgameSolver {
   int check_long_list(const Board& b, const Rack& me, const Rack& opp, Rng& rng, int times) {
     set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start();
+    workers_[0]->start(share(1));
     Worker& w = *workers_[0];
     const State s = start(b);
     list_both(w, s, 0);
@@ -5783,7 +5792,7 @@ class EndgameSolver {
   void best_plays(const Board& b, const Rack& hand, const Rack& pool, const MoveGen& gen, int bag, size_t k, std::vector<Move>& out) {
     set_racks(hand, Rack(), &pool);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start();
+    workers_[0]->start(share(1));
     Worker& w = *workers_[0];
     const State s = start(b);
     moves(w, s, 0, w.moved);
@@ -5850,7 +5859,7 @@ class EndgameSolver {
     const State root = start(b);
     const int nthreads = fixed || p.decided[0] ? 1 : std::max(1, p.threads);
     while ((int)workers_.size() < nthreads) workers_.emplace_back(new Worker(lex_));
-    for (int i = 0; i < nthreads; ++i) workers_[i]->start();
+    for (int i = 0; i < nthreads; ++i) workers_[i]->start(share(nthreads));
     sharing_ = trial_ == 1;
     if ((nthreads > 1 || trial_) && !busy_) busy_.reset(new std::atomic<u64>[BUSY]());
     std::vector<std::thread> helpers;
@@ -5933,7 +5942,7 @@ class EndgameSolver {
       u16 best = 0;    // which one that is
     };
     std::vector<List> lists;
-    size_t nlists = 0;
+    size_t nlists = 0, max_plays = MAX_PLAYS;
     std::vector<MoveGen::Choice> choice;  // the choices of tiles from what is left of a rack
     std::vector<MoveGen::Choices> sets;
     std::vector<int> set_at;  // places in `sets`, by their numbers
@@ -5964,7 +5973,9 @@ class EndgameSolver {
       lists.assign((size_t)1 << 13, List());
       nlists = 0;
     }
-    void start() {
+    void start(size_t share) {
+      max_plays = share > 1 ? MAX_PLAYS / share / 16 * 15 : MAX_PLAYS;  // the lists end below a power of two as well
+      gen.remember(share);
       nodes = 0;
       depth = 1;
       std::memset(killer, 0, sizeof killer);
@@ -5978,7 +5989,11 @@ class EndgameSolver {
   static constexpr u16 NO_LIST = 0xFFFF;
   static constexpr size_t LONG_LIST = 1000;
   static constexpr size_t MAX_SETS = 512;  // a solve adds 256 at most: a rack leaves up to 128 different ones
-  static constexpr size_t MAX_PLAYS = (size_t)1 << 19;  // in the lists of a thread, before all are forgotten: 10 MB
+  // In the lists of a thread, before all are forgotten.  With all that goes with them that is up to 95 MB, so more than two
+  // threads share what two may have: in the browser there is 1 GB for everything.
+  static constexpr size_t MAX_PLAYS = (size_t)1 << 19;
+  int beside_ = 1;  // so many solvers are at work at the same time, each on threads of its own
+  size_t share(int nthreads) const { return (size_t)std::max(1, beside_ * nthreads / 2); }
 
   const Lexicon* lex_;
   std::vector<std::unique_ptr<Worker>> workers_;
@@ -6088,7 +6103,7 @@ class EndgameSolver {
   }
   // A place for a new list.
   static Worker::List* add(Worker& w, u64 key) {
-    if (w.plays.size() > MAX_PLAYS || w.nlists > MAX_PLAYS / 2) w.forget();
+    if (w.plays.size() > w.max_plays || w.nlists > w.max_plays / 2) w.forget();
     if (++w.nlists * 2 > w.lists.size()) {  // twice as many places
       std::vector<typename Worker::List> old(w.lists.size() * 2);
       old.swap(w.lists);
@@ -6878,6 +6893,7 @@ class PreEndgameSolver {
   // An endgame solver for each thread, kept from turn to turn.
   const std::vector<std::unique_ptr<EndgameSolver>>& solvers(int threads) {
     while ((int)solvers_.size() < std::max(1, threads)) solvers_.emplace_back(new EndgameSolver(lex_, 18));
+    for (auto& s : solvers_) s->beside(threads);
     return solvers_;
   }
 
@@ -7888,8 +7904,8 @@ struct EngineConfig {
   // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it, with 4 more than with 2 or 3
   // (Engine::solves_late).
   int pre = 0;
-  // The champion's searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag
-  // (section 25).  0: never; the same options turn it off.
+  // Searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag.  0: never, and so
+  // it is until the matches of section 25 have ended.
   double out_from = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
@@ -7929,7 +7945,6 @@ struct EngineConfig {
       c.deep_from = 3.0;
       c.sim.wide = 5000;
       c.pre = LateSolver::MOST;
-      c.out_from = 1.0;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -12558,8 +12573,8 @@ inline void App::cmd_selftest(bool quick) {
               "verdict on %d moves within %.3f of a plain calculation, on %d that leave a tile within %.3f, a search within %.3f:%s%s",
               solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], near, said.c_str(), err.c_str()));
   }
-  // 7j. Which searches play out to the end of the game: the champion's of 1 s to 3 s of one thread's time from 20 tiles in the
-  //     bag, longer ones from 13, all others from 7, unless an option says otherwise.
+  // 7j. Which searches play out to the end of the game: the champion's of 3 s and more of one thread's time from 13 tiles in the
+  //     bag, all others from 7, unless an option says otherwise; and those with `out_from` from 20.
   {
     const struct {
       const char* player;
@@ -12593,6 +12608,7 @@ inline void App::cmd_selftest(bool quick) {
         ec.inference = false;
         ec.threads = c.threads;
         ec.include = c.include;
+        if (c.from == 20) ec.out_from = 1.0;
         const Decision D = eng().choose(at[bag], ec);
         ++tested;
         between += bag > 7 && bag <= 20;

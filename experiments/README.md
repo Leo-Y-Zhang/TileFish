@@ -1994,6 +1994,47 @@ from recorded positions, and it does not turn into wins. A number from the turns
 **What stays open.** On all fresh turns together (2,800 games) the engine as it is loses 1.42 points of winning chance (1.29 to 1.55) a game and player with 2 to 7 tiles in the bag, at 1 s and at 0.3 s alike.
 An order of the plays by what they leave in the bag does not recover it.
 
+## 25. Play-outs from 20 tiles in the bag, for searches of 1 to 3 seconds (registered 24 December 2026, 12:26, before any game)
+
+**Why.** Two studies on positions (`tools/lab/late.cpp` on the branch `late-moves`) looked for the turns in which the engine loses winning chance. With 8 to 20 tiles in the bag it
+loses 0.68 points a game and player at 1 s (0.55 to 0.81; 3,552 games, seed 740061), and as much at 0.3 s; its long search (6 s and 100 plays; from 3 s on it looks four plies ahead and plays out
+from 13 tiles) loses 0.09. Its choice was compared with that of a slow judge, both valued on 400 fresh deals with both sides simulating at every turn.
+
+Then settings were compared on other games. At 1 s a move, playing out to the end of the game from 20 tiles in the bag instead of 7 gains **0.40 points** of winning chance a game (0.30 to 0.50; 3,592
+games, seed 740063) and, on new games again, **0.32** (0.20 to 0.46; 1,976 games, seed 740064). The second number was not used to choose the setting. Four plies on top, 30 tiles instead of 20,
+or more plays gain nothing more. At 0.3 s and at 0.1 s nothing gains.
+
+**What speaks against it.** Section 21 tried play-outs from 13 tiles with four plies: 50.21% (49.89 to 50.53) at 1 s where such a study had promised +0.77. The judge here is another one, but the promise is to be read as an upper limit.
+
+**The change.** The champion's searches for a move to play of 1 s and more of one thread's time, up to 3 s, play out to the end from 20 tiles in the bag. Shorter and longer ones, hints, reviews and the other players are as before.
+
+**Runs.** A is the engine at the commit that adds this section, B the one it is built on (`d833117`, on the page since this morning); both `champion`, CSW24, one thread each, no history, no interim looks.
+In all but the last a static Tilefish plays both seats until 20 tiles are left in the bag, as in section 21. At 0.3 s nothing is played, because nothing changes there.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `late-out-1s-a` | 20 tiles in the bag | 1 s | 40,000 | 9864 |
+| `late-out-1s-b` | 20 tiles in the bag | 1 s | 40,000 | 9865 |
+| `late-out-2s` | 20 tiles in the bag | 2 s | 10,000 | 9866 |
+| `late-out-games-1s` | the first move | 1 s | 6,000 | 9867 |
+
+The first two are one match in two halves, so that the machines can be shared with other work: they are counted together, and the first is not looked at before the second has ended.
+The other two are played after them, and only if condition 1 is met.
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the change becomes the default if
+
+1. the interval of the two halves of `late-out-1s` together lies entirely above 50%;
+2. the lower end of `late-out-2s` is above 49.7%, and the lower end of `late-out-games-1s` is above 49.3%;
+3. in none of the matches it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+Condition 2 asks for no harm, not for proof. If only 2 s fails, the change is made for searches of 1 s to less than 2 s, and the text says so. Otherwise nothing is changed. Whatever is played is reported. A gain of 0.2 points in a
+hundred shows in the first condition with a chance of about 97 in 100, one of 0.15 with 83 in 100, one of 0.1 with 49 in 100.
+
+### Section 25 on 25 December 2026, 00:01: the first condition is met, the rest is still being played
+
+`late-out-1s`, both halves counted together as registered: 160,000 games, **50.17%** (50.06 to 50.28), -0.5 points a game (-0.6 to -0.3), no late move on either side ([a](https://github.com/TilefishDev/TileFish/actions/runs/51584686910), [b](https://github.com/TilefishDev/TileFish/actions/runs/51614813554);
+logs `late-out-1s-a.jsonl.gz` and `late-out-1s-b.jsonl.gz`). The matches at 2 s and over whole games have not ended, so nothing is decided: the change is in the engine, but off (`EngineConfig::out_from`).
+
 ## 26. Two to seven tiles in the bag: a choice among all legal moves (registered 24 December 2026, 18:20, before any game)
 
 **Why.** With 2 to 7 tiles in the bag the engine loses 1.42 points of winning chance a game and player, at 1 s and at 0.3 s alike (section 24). It simulates the 30 plays of highest static equity,
@@ -2046,6 +2087,33 @@ the deals of the play-outs are then drawn from that guess and are not even, whic
 If only 0.1 s fails, the change is made for searches of 0.3 s and more, and the text says so. Otherwise nothing is changed. All three are reported whatever they show.
 Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100, one of 0.2 with 75 in 100.
 
+### Results of section 26 (24 December 2026): the rule is met; the choice among all moves is the default below a second
+
+All three matches were played to full size, 91,808 games, without an illegal move or a crash. Logs without the moves of the games: `wide-0.1s.jsonl.gz`, `wide-0.3s.jsonl.gz`, `wide-games-0.3s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before |
+|---|---|---|---|---|
+| [`wide-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51642789694) | 39,904 | **50.28%** (50.13 to 50.42) | +0.9 (+0.7 to +1.1) | 1 and 0 |
+| [`wide-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51642784768) | 39,904 | **50.37%** (50.23 to 50.51) | +0.9 (+0.7 to +1.1) | 0 and 0 |
+| [`wide-games-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51642794636), whole games with history | 12,000 | 50.23% (49.56 to 50.92) | +0.9 (-0.4 to +2.1) | 0 and 0 |
+
+Condition 1 is met at 0.3 s, and so are conditions 2 and 3: the lower end of the whole games, 49.56%, is above 49.2%. At 0.1 s, where no harm was asked for, the gain is proven too. At 0.3 s it shows with every number of tiles: 50.35% from positions with 2, 50.51% with 3, 50.27, 50.33,
+50.37 and 50.40% with 4 to 7.
+
+**The bench, with the engine as registered** ([run](https://github.com/TilefishDev/TileFish/actions/runs/51635695786)), on the 3,068 judged turns, points of winning chance:
+
+| | lost a turn, before | lost a turn, all moves | gained a game (95%) |
+|---|---|---|---|
+| 0.1 s | 1.97 | 1.31 | 0.50, by the difference of the two |
+| 0.3 s | 1.90 | 1.14 | 0.57 (0.46 to 0.68) |
+| 1 s | 1.89 | 1.09 | 0.60 (0.49 to 0.71) |
+| 3 s | 1.89 | 1.07 | 0.61 (0.50 to 0.72) |
+
+**What the matches make of it.** The bench promised 0.57 at 0.3 s for each player's turns in a game; the match gave 0.37. That is two thirds, more than any forecast before it (section 24: a tenth to a half), as these turns had not chosen the method.
+
+**What it does not say.** Nothing about searches of a second and more, which section 27 decides, and nothing about other engines. Hints and reviews still look at the 30 plays of highest static equity,
+so with 2 to 7 tiles in the bag they can call a move a mistake that the engine itself would play.
+
 ## 27. Two to seven tiles in the bag at 1 s and more: with a solver (registered 24 December 2026, 21:26, before any game)
 
 **Why.** Section 26 tries a choice among all legal moves with 2 to 7 tiles in the bag, and decides it for searches of less than a second. With more time there is a better way for the smallest bags. With 2, 3 or 4 tiles in the bag
@@ -2091,6 +2159,22 @@ tiles of section 25 are in A too, but act only with 8 tiles or more in the bag, 
 
 If only 3 s fails, the change is made for searches from 1 s to less than 3 s, and the text says so. Otherwise nothing is changed for searches of a second and more. Both are reported whatever they show.
 Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100.
+
+### Results of section 27 (25 December 2026): the rule is met; the solver and the choice among all moves are the default for a second and more
+
+Both matches were played to full size, 59,904 games, without an illegal move or a crash. Logs without the moves of the games: `solver-1s.jsonl.gz`, `solver-3s.jsonl.gz`. (The heading of the section says 21:26; the commit that registers it, `88bcecc`, is of 21:23, and the first game was played after it.)
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before |
+|---|---|---|---|---|
+| [`solver-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51669397799) | 39,904 | **50.58%** (50.42 to 50.73) | +0.8 (+0.6 to +1.0) | 0 and 0 |
+| [`solver-3s`](https://github.com/TilefishDev/TileFish/actions/runs/51669401875) | 20,000 | **50.78%** (50.56 to 51.00) | +0.9 (+0.7 to +1.2) | 0 and 0 |
+
+At 1 s it shows with every number of tiles: 51.22% from positions with 2, 50.55% with 3, 50.49, 50.62, 50.52 and 50.50% with 4 to 7. The trial games had said 50.62%. At 3 s it is 51.35, 50.48, 50.91, 50.40, 50.82 and 50.93%
+with 2 to 7. All three conditions are met.
+
+**What is the default now.** The engine that played has the play-outs of section 25 switched on, the default has them off until that section is decided. They act only with 8 tiles or more in the bag, which no position of these matches has: with a clock that counts
+work instead of time (`tools/lab/same.sh` on the branch `lab-fts`) both versions gave the same answer in every number in each of the 111 positions with 2 to 7 tiles, 18 with one and 181 with none that were tried, at 1 and at 3 s ([run](https://github.com/TilefishDev/TileFish/actions/runs/51672038148)).
+In the same way the engine was compared with the one that won section 26, at 0.1, 0.3 and 0.9 s and with fixed work: 12,652 answers to 3,163 positions, the same in every number ([run](https://github.com/TilefishDev/TileFish/actions/runs/51671584247)).
 
 ## Results recorded automatically
 
