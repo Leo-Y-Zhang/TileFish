@@ -213,23 +213,24 @@ time than it needs to choose a move to play: with 2 or 3 tiles always, with 4 fr
 win% shown (`SimCandidate::chance`) were fitted to seed 2100. Play-outs with quick moves think too much of emptying the bag; win% is their share of wins, half of it with the
 final spread blurred, plus what they miss of the move (`Simulator::unseen_worth`) less what they miss of a usual one (`usual_worth`).
 
-Measured on other positions, seed 5300, 624 turns of 404 games, CSW24, with the judge of section 26 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51733119440); the
+Measured on other positions, seed 5300, 624 turns of 404 games, CSW24, with the judge of section 26 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51787098146) of the final code; "before" is from
+[this one](https://github.com/TilefishDev/TileFish/actions/runs/51733119440), which had found the same before the last change; the
 [first look](https://github.com/TilefishDev/TileFish/actions/runs/51710891938) at 648 turns of seed 2100 had found the same before the change; 95% intervals by games):
 
 | | before | now |
 |---|---|---|
-| A hint names another move than the engine in the same time, 0.75 s and 4 threads (the engine asked twice: 7.4%) | 32.4% (28.5 to 35.9) | 8.5% (6.4 to 10.7) |
-| the same, 4 s and 4 threads | 37.8% (33.9 to 41.5) | 9.3% (7.1 to 11.5) |
-| the same, 1.5 s and one thread (asked twice, seed 2100: 20%) | 37.3% (33.3 to 41.5) | 18.4% (15.2 to 21.6) |
-| A review (0.5 s, 4 threads) says of the engine's 4 s move that it costs 3% or more | 9.5% (7.1 to 11.8) | 1.6% (0.8 to 2.7) |
-| ... 6% or more | 4.0% (2.6 to 5.7) | 0.6% (0.2 to 1.3) |
-| A review of the play of highest static equity: 3% or more said, less than 1% by the judge | 5.1% (3.4 to 6.9) | 3.8% (2.6 to 5.4) |
-| ... less than 1% said, 3% or more by the judge | 4.2% (2.6 to 5.8) | 1.3% (0.5 to 2.2) |
-| ... what it says the play costs is off by (points of win%) | 3.0 (2.5 to 3.5) | 1.7 (1.5 to 1.9) |
-| win% of the best move, less the judge's | +3.7 (3.1 to 4.3) | +0.3 (-0.1 to 0.6) |
+| A hint names another move than the engine in the same time, 0.75 s and 4 threads (the engine asked twice: 7.7%) | 32.4% (28.5 to 35.9) | 7.5% (5.4 to 9.7) |
+| the same, 4 s and 4 threads | 37.8% (33.9 to 41.5) | 9.8% (7.6 to 12.2) |
+| the same, 1.5 s and one thread (asked twice, seed 2100: 20%) | 37.3% (33.3 to 41.5) | 22.0% (18.8 to 24.8) |
+| A review (0.5 s, 4 threads) says of the engine's 4 s move that it costs 3% or more | 9.5% (7.1 to 11.8) | 1.3% (0.5 to 2.2) |
+| ... 6% or more | 4.0% (2.6 to 5.7) | 0.3% (0.0 to 0.8) |
+| A review of the play of highest static equity: 3% or more said, less than 1% by the judge | 5.1% (3.4 to 6.9) | 3.7% (2.3 to 5.3) |
+| ... less than 1% said, 3% or more by the judge | 4.2% (2.6 to 5.8) | 1.4% (0.6 to 2.5) |
+| ... what it says the play costs is off by (points of win%) | 3.0 (2.5 to 3.5) | 1.7 (1.4 to 1.9) |
+| win% of the best move, less the judge's | +3.7 (3.1 to 4.3) | +0.2 (-0.2 to 0.6) |
 
-What is left: the judge finds that the engine's own move costs 3% or more in 6 to 7 of a hundred positions in which a review calls it best, for the review knows no more than the engine does. The cost of
-a move that empties the bag is said a little too high (5.4 against 4.8 on average). Reviews still do not guess what the opponent kept, the engine and hints do.
+What is left: the judge finds that the engine's own move costs 3% or more in about 7 of a hundred positions in which a review calls it best, for the review knows no more than the engine does. The cost of
+a move that empties the bag is said a little too high (5.5 against 5.0 on average). Reviews still do not guess what the opponent kept, the engine and hints do.
 
 ## Defaults
 Since 22 December 2026 a search for a move to play that may take up to a second of one thread's
