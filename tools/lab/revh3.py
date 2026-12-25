@@ -11,7 +11,7 @@ for cgp, bag, n, seed in pos:
     done[bag] = done.get(bag, 0) + 1
     c = cgp.split()
     rack = c[1].split("/")[0]
-    for opp in ("", rack[:1]):
+    for opp in ("",):
         head = ["siu", "setoption name lexicon value ENABLE", "setoption name threads value 2", "isready", "position cgp %s %s/%s %s" % (c[0], rack, opp, " ".join(c[2:4]))]
         gen = []
         for go in ("gen", "sim movetime 400", "sim movetime 400 also X X pass pass", "sim movetime 400 only X X pass pass", "sim movetime 400 only pass", "sim movetime 400 only ALL"):

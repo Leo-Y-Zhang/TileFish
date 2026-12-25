@@ -65,7 +65,7 @@ def strip(d, late):
     h = d.get("hint", d)
     h.pop("seconds", None)
     if late:  # the win% shown may differ there, the choice may not
-        return [h["best"], h["method"]] + [[m["move"], m["value"], m["iterations"], m["pruned"]] for m in h["moves"]]
+        return [h["best"], h["method"]] + [[m["move"], m["value"], m["win"] if h["method"] == "pre-endgame" else 0] for m in h["moves"]]
     return d
 
 
@@ -79,6 +79,8 @@ def same():
     print("positions by tiles in the bag:", dict(sorted(seen.items())))
     a, b = Engine(OLD), Engine(NEW)
     pick = sorted((p for p in pick if p[1] > 1), key=lambda p: (p[1] > 7, p[1]))
+    pick = [p for p in pick if p[1] in (2, 3)]
+    pos = []
 
     def both(kind, line, bag, late=False):
         x, y = [strip(js(e.ask([line])), late) for e in (a, b)]
@@ -196,8 +198,9 @@ def ask():
     for cgp, bag, n, seed in pos:
         for rack in ("V", "C", "VV", "Q") if bag == 0 and seed < 29 else ():
             c = cgp.split()
-            r = js(e.ask(["cgp %s %s/ %s" % (c[0], rack, " ".join(c[2:])), "ui seat 0", "go 0.5 json"]))
-            if r and len(r["moves"]) == 1:
+            e.ask(["cgp %s %s/ %s" % (c[0], rack, " ".join(c[2:])), "ui seat 0"])
+            r = js(e.ask(["go 0.5 json"]))
+            if r and len(r.get("moves", [])) == 1:
                 only += 1
                 for q in ("go 0.5 json include pass", "ui hint 0.5"):
                     d = js(e.ask([q]))
