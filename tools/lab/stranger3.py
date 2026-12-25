@@ -85,7 +85,7 @@ with sync_playwright() as p:
 
     def put(cells, drag=False):
         for sq, ch in cells:
-            tile = pg.locator(f'#rack .tile[aria-label="{ch}"]').first; to = pg.locator(f'#board [data-sq="{sq}"]')
+            tile = pg.locator(f'#rack .tile:not(.used)[aria-label="{ch}"]').first; to = pg.locator(f'#board [data-sq="{sq}"]')
             if drag and dev == "laptop":
                 x, y = tile.bounding_box(), to.bounding_box(); pg.mouse.move(x["x"] + x["width"] / 2, x["y"] + x["height"] / 2); pg.mouse.down()
                 pg.mouse.move(y["x"] + 5, y["y"] + 30, steps=6); pg.mouse.move(y["x"] + y["width"] / 2, y["y"] + y["height"] / 2, steps=3); pg.mouse.up()
@@ -99,6 +99,14 @@ with sync_playwright() as p:
             else:
                 act(tile); pg.wait_for_timeout(80); act(to)
             pg.wait_for_timeout(120)
+
+    def write(cells):
+        """Touch the first square, then the tiles in order (or type them on the laptop)."""
+        act(pg.locator(f'#board [data-sq="{cells[0][0]}"]')); pg.wait_for_timeout(200)
+        for sq, ch in cells:
+            if dev == "laptop": pg.keyboard.press(ch.lower())
+            else: act(pg.locator(f'#rack .tile:not(.used)[aria-label="{ch}"]').first)
+            pg.wait_for_timeout(200)
 
     def answer():
         """Wait until it is the visitor's turn again; log every text of the status line on the way."""
@@ -120,19 +128,23 @@ with sync_playwright() as p:
     # mistake 1: a good word in the wrong place (the first word must cover the middle)
     good = sorted(moves([x for x in rk if len(x) == 1], bd), key=lambda m: -len(m[1])) or [([(112, rk[0])], rk[0])]
     say("word", good[0][1]); far = [(sq - 60, ch) for sq, ch in good[0][0]]
-    put(far); say("   off the middle:", status(), "| Play enabled:", playable(), "|", where()); shot("off-middle")
+    # as Help says: "tap a tile and then a square", at a person's speed
+    act(pg.locator("#rack .tile").first); pg.wait_for_timeout(900); say("   touched the tile", rk[0], "-> on the board at once:", [i for i, x in enumerate(board()) if x]); shot("tile-touched")
+    act(pg.locator('#board [data-sq="52"]')); pg.wait_for_timeout(900); say("   then touched square 4H -> tile is at:", [i for i, x in enumerate(board()) if x], status()); shot("then-square"); tap("#btn-recall")
+    act(pg.locator("#rack .tile").first); pg.wait_for_timeout(500); act(pg.locator('#board [data-sq="112"]')); pg.wait_for_timeout(700); say("   after Recall: tile, then the middle square -> tile is at:", [i for i, x in enumerate(board()) if x], status()); shot("second-try"); tap("#btn-recall")
+    write(far); say("   off the middle:", status(), "| Play enabled:", playable(), "|", where()); shot("off-middle")
     if playable(): tap("#btn-play"); say("   pressed Play:", status()); shot("off-middle-played")
     tap("#btn-recall"); say("   after Recall:", status(), rack())
     # mistake 2: a word that does not exist, on the middle
     bad = next((x for x in (rk[2:5], rk[4:7], rk[0:3]) if all(len(y) == 1 for y in x) and "".join(x) not in WORDS), rk[:3])
-    put([(112 + i, ch) for i, ch in enumerate(bad)]); say("   not a word", bad, ":", status(), "| Play enabled:", playable()); shot("not-a-word")
+    write([(112 + i, ch) for i, ch in enumerate(bad)]); say("   not a word", bad, ":", status(), "| Play enabled:", playable()); shot("not-a-word")
     if playable(): tap("#btn-play"); pg.wait_for_timeout(400); say("   pressed Play:", status()); shot("not-a-word-played")
     # taking one tile back by touching it on the board
     act(pg.locator('#board [data-sq="112"]')); pg.wait_for_timeout(250); say("   touched the tile on the board:", "".join(board()[112:115]), rack()); tap("#btn-recall")
     # the first real move, tiles dragged
     put(good[0][0], drag=True); say("   dragged", good[0][1], "board:", "".join(board()), "|", status(), "| Play enabled:", playable(), "|", where()); shot("first-word")
     if "".join(board()) != good[0][1]:
-        say("   DRAG did not put the word down"); tap("#btn-recall"); put(good[0][0])
+        say("   DRAG did not put the word down"); tap("#btn-recall"); write(good[0][0]); say("   written:", "".join(board()), status())
     tap("#btn-play"); say(f"first move played after {time.time() - t0:.1f}s of machine time"); shot("after-play"); answer(); shot("answered"); say("  ", where())
 
     turn = 1; passes = 0; over = False
