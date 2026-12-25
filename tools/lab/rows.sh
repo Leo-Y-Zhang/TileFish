@@ -4,6 +4,7 @@ mkdir -p out
 F="-std=c++17 -pthread"
 MUT="m01_found_always_exact m02_exact_not_asked_at_the_end m03_torn_entries m04_no_check m05_unfinished_is_done m06_other_iterations_order m07_store_when_stopped m08_later_counts_as_bound m09_not_rotated m10_found_place_lost m11_busy_never_ends m12_root_margin_exact m13_no_second_search m14_helpers_no_time m15_iterations_not_left"
 with() { mkdir -p "/tmp/$1/tools"; cp "$2" "/tmp/$1/tilefish.cpp"; cp tools/endgame_check.cpp "/tmp/$1/tools/"; }  # NAME ENGINE: a tree with another engine
+NUMBER=$JOB; JOB=${1:-$JOB}
 case "$JOB" in
 0)
   g++ -O2 $F -Wall -Werror tools/endgame_check.cpp -o endgame_check && g++ -O2 $F -Wall -Werror tilefish.cpp -o tilefish
@@ -35,14 +36,17 @@ put("no_lock", ("        const std::lock_guard<std::mutex> hold(round_.lock);\n 
 EOF
   for n in plain_write no_lock; do with $n /tmp/$n.cpp; g++ -O1 -g $F -fsanitize=thread /tmp/$n/tools/endgame_check.cpp -o ec_$n & done; wait
   for n in plain_write no_lock; do e=0; ./ec_$n ENABLE.txt 100 5 > out/$n.txt 2>&1 || e=$?; echo "== $n: exit $e, $(grep -c 'WARNING: Thread' out/$n.txt) reports"; grep SUMMARY out/$n.txt | sort | uniq -c | sort -rn | head -3 | cut -c1-200; done ;;
-*)  # the faults of the review in the shared search, three a job
+f)  # all faults of the review in the shared search, one processor pair each, two or three a job
   git show origin/lab-rev93:tools/lab/rev93.py > /tmp/rev93.py
-  k=0
-  for n in $MUT; do [ $((k++ % 5)) = $((JOB - 3)) ] || continue
-    python3 /tmp/rev93.py $n && with $n /tmp/v_$n.cpp || { echo "== $n: not planted"; continue; }
-    g++ -O2 $F /tmp/$n/tools/endgame_check.cpp -o ec_$n || { echo "== $n: does not build"; continue; }
-    for t in 30 200; do e=0; ./ec_$n ENABLE.txt $t 1 > out/$n-$t.txt || e=$?
-      echo "== $n, $t s: exit $e, $(grep -c '^BAD' out/$n-$t.txt) bad"; grep '^BAD' out/$n-$t.txt | head -2; tail -1 out/$n-$t.txt; [ $e = 0 ] || break; done
+  k=0; mine=()
+  for n in real $MUT; do [ $((k++ % JOBS)) = "$NUMBER" ] && mine+=("$n"); done
+  for n in "${mine[@]}"; do
+    if [ $n = real ]; then with real tilefish.cpp; else python3 /tmp/rev93.py $n && with $n /tmp/v_$n.cpp; fi
+    g++ -O2 $F -Wall -Werror /tmp/$n/tools/endgame_check.cpp -o ec_$n &
+  done; wait
+  for n in "${mine[@]}"; do
+    for t in 30 90; do e=0; ./ec_$n ENABLE.txt $t 1 > out/$n-$t.txt || e=$?
+      echo "== $n, $t s: exit $e, $(grep -c '^BAD' out/$n-$t.txt) bad, $(grep -c 'cut off:' out/$n-$t.txt) of them cut off"; grep '^BAD' out/$n-$t.txt | head -2 || true; tail -1 out/$n-$t.txt; [ $e = 0 ] || break; done
   done ;;
 esac
 true
