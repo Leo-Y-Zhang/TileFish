@@ -978,7 +978,7 @@ std::string judge_loss(Tools& T, const Pick& x, u64 seed, const std::vector<Play
   } else {
     if (P.bag_n >= 8) {
       std::vector<Move> list = legal;
-      if (list.size() > 200) list.resize(200);
+      if (list.size() > 150) list.resize(150);
       for (const Move& m : pool) put(list, m);
       const int steps[3][2] = {{48, 24}, {300, 6}, {1500, 3}};
       for (int q = 0; q < 3; ++q) {
@@ -987,7 +987,7 @@ std::string judge_loss(Tools& T, const Pick& x, u64 seed, const std::vector<Play
           for (const Move& m : pool) put(list, m);
       }
       best = put(pool, list[0]);
-      for (const Move& m : list) put(pool, m);
+      for (size_t i = 0; i < list.size() && i < 2; ++i) put(pool, list[i]);
     } else {
       bool pass = false;
       for (const Move& m : legal) pass |= m.type == MT_PASS;

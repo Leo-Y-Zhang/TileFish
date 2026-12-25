@@ -22,7 +22,7 @@ at = s.index("\n private:\n", s.index("class Simulator {"))  # the lab plays sin
 s = s[:at] + "\n public:\n" + s[at + 11:]
 open("/tmp/engine.cpp", "w", encoding="utf-8").write(s)
 PY
-g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
+[ -x late ] || g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
 mode=$1; shift
 if [ "$mode" = bank ]; then
   gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" -v h="${HALF:-}" '(s == "" || index(s, $1)) && (h == "" || int($2 / 100) % 2 == h)' > bank.tsv
