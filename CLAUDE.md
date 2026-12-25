@@ -4,7 +4,7 @@ Tilefish is a Scrabble engine in one C++ file (`tilefish.cpp`) with a browser ve
 (`web/`) published on GitHub Pages at https://tilefishdev.github.io/TileFish/ (the repository,
 now TilefishDev/TileFish, was called ScrabbleEngine until 13 October 2026 and moved to the
 TilefishDev organisation on 21 December 2026).
-Read `docs/HANDOVER.md` before engine or experiment work.
+Read `docs/HANDOVER.md` before engine or experiment work. Since version 2.2.6 Tilefish is finished: its strength is frozen, and changes answer what users report.
 
 ## How the owner wants changes shipped
 - Work on a branch, open a pull request, and as soon as CI is green **merge it into

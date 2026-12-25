@@ -287,3 +287,8 @@ Tilefish uses every core; `threads 4` limits it to four.
 - With one tile in the bag it tries the forty most promising plays, and does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.
+
+## Something wrong, or an idea?
+
+Type `report`. It prints the address of the forms on GitHub, the version and the position, to be pasted there. For a wrong play, set the position up
+first (`cgp`, or `gcg` with the number of the move) and say which play is better. Reports are public, and you need a free GitHub account.

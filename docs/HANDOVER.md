@@ -1,6 +1,38 @@
 # Handover (state at 25 December 2026)
 
-Read this first in a new session, then `experiments/README.md` sections 9–14.
+**Tilefish is finished, and may rest.** Version 2.2.6 is the last one planned: the engine's strength is frozen, and what comes now comes from the
+people who use it. The two sections below are all that is needed to keep it running; the rest of this file is for somebody who wants to
+change the engine (with `experiments/README.md`).
+
+## How Tilefish looks after itself
+
+There is no server, no account, no database and no key. The page is a set of files on GitHub Pages; everything runs on the player's device,
+and the puzzles are worked out there from the date. Nothing expires by itself.
+
+| What runs | When | Red means |
+|---|---|---|
+| `nightly.yml`: every reader of outside data is fuzzed, games are played with each move checked, the endgame solver is compared with a plain search and put under the thread checker | every night (GitHub may start it hours late) | A real fault, as a rule. The input that broke something is kept with the run (`broken-...`): make a test of it that fails, then repair. If only `macos` lacked a machine, the run says so with a warning and stays green |
+| `selftest.yml`, `web.yml`, `secret-scan.yml`, CodeQL | at every pull request, and on `main` | Do not merge. If a job had no machine ("not acquired by Runner"), `again.yml` starts it again by itself, twice at most |
+| Dependabot: new versions of GitHub's actions | once a month, one pull request | Merge it when its checks are green; it touches only `.github/` |
+
+What will need a hand one day, and how one notices:
+
+- **GitHub switches the nightly timer off after 60 days without a commit.** Our own daily look switches it on again, as long as that look runs. Without it:
+  Actions, nightly, "Enable workflow". A merged pull request counts as activity.
+- **GitHub retires a machine image** (`ubuntu-22.04`, `macos-15`, ...): the job fails and names the image. Put the next name into the workflow; for the
+  Linux downloads read "Downloads and releases" first, since the image decides on which processors they run.
+- **A browser changes its rules**: `web/ui-test.js` drives the page in the Chrome of GitHub's machine, so the next pull request shows it.
+- **Somebody reports a problem** (Issues): the form brings the version and the position. `cgp POSITION` in the program sets it up, `go 10` shows what Tilefish thinks.
+  A wrong play is a fault only if a long search (`go 60`) or a solved endgame says so too.
+
+## How to make a release
+
+1. A branch with the change. Raise `TILEFISH_VERSION` in `tilefish.cpp`: program, page, SIU and the release workflow take the number from there.
+   Say in the README under "What changed" what a player notices.
+2. A pull request; all checks green; merge. The page is live a few minutes after `web.yml` on `main` has ended.
+3. Rehearse, which publishes nothing: `gh workflow run release.yml --ref main`. It builds the four downloads and tries each on another machine.
+4. Publish: `gh workflow run release.yml --ref main -f tag=vX.Y.Z -f publish=true`. If a machine was missing, start only the failed jobs again
+   (`gh run rerun RUN --failed`); nothing is published before every trial has passed.
 
 **25 December: the endgame on several threads.** The workers of `EndgameSolver::solve` share out one tree: all are at the same iteration (`deepen`), a move that one of them is at is
 left for later by the others (`busy_`, only a hint), and the best move found at the root is known to all (`round_`). Searches that only ask who wins (`EndgameParams::decided`)
@@ -261,18 +293,13 @@ at the end of `experiments/README.md`, and sections 9, 10, 12 and 14 now carry t
 | [38309759460](https://github.com/TilefishDev/TileFish/actions/runs/38309759460) `playout-screen-frozen` | `deep=3,deepplies=40,deepfrac=0.25` vs frozen `v2.2.1`, 20 s, 200 pairs, seed 9600 (12 October) | 47.88%, −1.8: leg not met |
 | [38309764633](https://github.com/TilefishDev/TileFish/actions/runs/38309764633) `playout-screen-macondo` | the same vs Macondo, `fresh-9200` deals | 54.12% ≥ 52.25%: leg met; **section 14's screen fails** |
 
-## Exact next steps
-1. Section 13's first proposal, a different evaluation of the finalists, has failed two
-   screens (section 10's 4-ply look and section 14's play-outs to the end). Its other proposal,
-   stopping once the leader has held under a game clock and keeping the time for harder moves,
-   is not registered; fixed-time matches cannot measure it, so it needs a registered match
-   under a clock. Section 9's result (level at 60 s with four threads, with the 20 s lead in
-   points gone) is the baseline any change has to beat at that budget.
-2. MAGPIE has not been measured at 60 s with four threads; a match there would need its own
-   registered section (rule, seed and size fixed before any game).
-3. Never relax a rule after seeing data; never claim "strongest engine" beyond what section 9
-   and the other registered matches show (section 9 allows only "level within the interval").
-4. A neural evaluator (`docs/NEURAL.md`): its first stage, the training positions, is built
-   (`tools/selfplay.cpp`, `.github/workflows/selfplay-data.yml`); training needs a free GPU
-   account, which only the owner can make. Its registered evaluation (seeds 9700 to 9702) is
-   fixed in that file.
+## Where to go on, if somebody wants to
+Nothing is planned. What is known about what the engine still loses (points of winning chance a game and player at 1 s): 0.58 with 2 to 7 tiles in the
+bag, somewhere between 0.1 and 0.5 with 8 to 20, 0.15 with one, nothing in the endgame. The branches keep what was begun:
+
+- `inner-search`: with 5 to 7 tiles the last few candidates compared by play-outs with a search inside. Not reviewed, not measured.
+- Searches of 3 s and more that play out to the end from 20 tiles in the bag (`halve=1,playout=20`) gained 0.09 (0.02 to 0.17) in a study of 1,016
+  positions; a match would need about a million games to show so little.
+- `nn-*`: a neural evaluator (`docs/NEURAL.md`). It works and has not gained anything in the search so far.
+
+Rules that stay: never relax a rule after seeing data, and never claim more than the registered matches show.
