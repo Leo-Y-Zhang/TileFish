@@ -5,7 +5,8 @@
 // endgame and another endgame puzzle are solved; the cards keep the keyboard focus; a board
 // set up by hand is analysed.  First, input from outside the page (a game file, a backup, a
 // pasted position, the browser's storage, a game link) is shown to run no script, forge no
-// engine answer, break no start-up and be refused at once when it is far too long.
+// engine answer, break no start-up and be refused at once when it is far too long.  A page
+// visited once opens and plays with the site gone (`node web/ui-test.js offline`: only that).
 //   npm install --no-save playwright@1.56.1   (once; it can use the system's Chrome)
 //   node web/ui-test.js
 "use strict";
@@ -274,7 +275,47 @@ async function oldBrowser(server, base) {
   }
 }
 
+// A visitor who has played here before has no network now: the site is really gone (its server is shut), and the page
+// has to open from its own copies, with the engine on several cores and the same word list.
+async function offline(browser) {
+  const server = await serve();
+  const base = "http://localhost:" + server.address().port + "/";
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const play = async (page, label) => {
+    await waitFor(page, label + ": service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+    for (const sel of ['[data-v="practice"]', '[data-v="casual"]', '[data-v="ENABLE"]', '[data-name="clock"] [data-v="0"]']) await page.click("#start " + sel);
+    await page.click("#btn-start");
+    await waitFor(page, label + ": game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
+    await page.click("#btn-hint");
+    await waitFor(page, label + ": hint", () => page.waitForFunction(() => !busy && !document.getElementById("hints").hidden, null, { timeout: 30000 }));
+    return page.evaluate(() => S.rack.length === 7 && S.bag === 86 && S.lexicon === "ENABLE");
+  };
+  try {
+    const first = await ctx.newPage();
+    watch(first, "first visit");
+    await first.goto(base);
+    check(await play(first, "first visit"), "a visitor plays with a network");
+    await first.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    const gone = await new Promise((resolve) => http.get(base, (res) => { res.resume(); resolve(false); }).on("error", () => resolve(true)));
+    check(gone, "then the site is gone");
+    const later = await ctx.newPage(), before = errors.length;
+    later.on("pageerror", (e) => errors.push("without a network, page error: " + e.message));
+    await later.goto(base);
+    check((await play(later, "without a network")) && errors.length === before, "without a network the page opens, starts a game and gives a hint");
+  } finally {
+    if (server.listening) { server.closeAllConnections(); server.close(); }
+    await ctx.close();
+  }
+}
+
 (async () => {
+  if (process.argv[2] === "offline") {
+    const only = await launch();
+    try { await offline(only); } catch (e) { console.error(e.message); process.exitCode = 1; } finally { await only.close(); }
+    return;
+  }
   const server = await serve();
   const base = "http://localhost:" + server.address().port + "/";
   const browser = await launch();
@@ -288,6 +329,7 @@ async function oldBrowser(server, base) {
       (failed.length ? ":\n    " + failed.join("\n    ") : ""));
 
     await oldBrowser(server, base);
+    await offline(browser);
 
     // The page makes itself cross-origin isolated on the first visit (one reload).
     await p.goto(base + "?seed=2026");

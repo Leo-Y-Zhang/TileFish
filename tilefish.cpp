@@ -5835,7 +5835,7 @@ class EndgameSolver {
 
   // Test hook: what happens seldom with several workers, all the time.  1: every move counts as one that another worker is
   // at; 2: the best four moves at the root come in the wrong order, so that the workers find better ones for each other.
-  // Neither may change what a solve proves.  0: as usual.
+  // With both the others help from the start, however short the solve.  Neither may change what a solve proves.  0: as usual.
   void set_trial(int trial) { trial_ = trial; }
 
   // `me` is the side to move.
@@ -6724,7 +6724,7 @@ class EndgameSolver {
         if (who && std::abs(p.lead + round_.value) >= p.decided[(size_t)std::min(round_.depth, 7)]) return;  // beyond doubt
         root = round_.root;
       }
-      if (get_help && now_s() - t0 > SHARE_AFTER) {
+      if (get_help && (trial_ || now_s() - t0 > SHARE_AFTER)) {
         (*get_help)();
         get_help = nullptr;
       }
