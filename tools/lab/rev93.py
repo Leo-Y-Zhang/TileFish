@@ -7,6 +7,32 @@ want = sys.argv[1:]
 CHAOS = "CHAOS" in __import__("os").environ
 
 
+# A self-test that cuts solves off at any moment (GUARD=1: in every version).
+GUARD = "GUARD" in __import__("os").environ
+if GUARD:
+    for a, b in (
+        ("    int n = 0, wrong[3] = {}, helped = 0, open = 0;\n", "    int n = 0, wrong[3] = {}, helped = 0, open = 0, early = 0, false_proof = 0;\n"),
+        ("""        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value || !er.root[0].first.same_as(er.best));
+      }
+""", """        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value || !er.root[0].first.same_as(er.best));
+      }
+      several.set_trial(0);  // ended by the clock at any moment: what is called proven has to be so all the same
+      for (int k = 1; k <= 40; ++k) {
+        ep.threads = 1 + k % 4;
+        ep.time_limit = alone.seconds * k / 30;
+        const EndgameResult er = several.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+        early += !er.solved;
+        false_proof += er.solved && er.value != alone.value;
+      }
+"""),
+        ("    check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,\n",
+         "    check(early > 5 * n && false_proof == 0, fmt(\"%d solves cut off by the clock, none called proven that is not (%d are)\", early, false_proof));\n"
+         "    check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,\n"),
+    ):
+        assert s.count(a) == 1, a
+        s = s.replace(a, b)
+
+
 def m(name, *subs):
     if want and name not in want:
         return
