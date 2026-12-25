@@ -12,7 +12,7 @@ and the puzzles are worked out there from the date. Nothing expires by itself.
 | What runs | When | Red means |
 |---|---|---|
 | `nightly.yml`: every reader of outside data is fuzzed, games are played with each move checked, the endgame solver is compared with a plain search and put under the thread checker | every night (GitHub may start it hours late) | A real fault, as a rule. The input that broke something is kept with the run (`broken-...`): make a test of it that fails, then repair. If only `macos` lacked a machine, the run says so with a warning and stays green |
-| `selftest.yml`, `web.yml`, `secret-scan.yml`, CodeQL | at every pull request, and on `main` | Do not merge. If a job had no machine ("not acquired by Runner"), `again.yml` starts it again by itself, twice at most |
+| `selftest.yml`, `web.yml`, `secret-scan.yml`, CodeQL | at every pull request, and on `main` | Do not merge. If a job of `selftest.yml` or `nightly.yml` had no machine ("not acquired by Runner"), `again.yml` starts it again by itself, twice at most; the others: `gh run rerun RUN --failed` |
 | Dependabot: new versions of GitHub's actions | once a month, one pull request | Merge it when its checks are green; it touches only `.github/` |
 
 What will need a hand one day, and how one notices:

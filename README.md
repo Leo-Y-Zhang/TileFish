@@ -1020,8 +1020,8 @@ The move Tilefish plays is the same as in 2.2.5.
   asked twice differs from itself (8%). With a second it was 39% before and is 16% now (with 2 to 4 tiles, where the page takes about that long, 49% and 21%),
   and by a slow judge the hint's play then loses nothing against Tilefish's. A review of half a second said of Tilefish's own play that it costs 3% or more
   in 9.5% before and in 1.3% now.
-* **Report a problem**, at the foot of the page, in Help, and as the command `report` in the program: it shows the position and the version and opens
-  a form on GitHub with them filled in. Nothing is sent before you send it. The program now also says which release it is (`version`).
+* **Report a problem**, at the foot of the page, in Help, and as the command `report` in the program: it shows the position and the version.
+  The page opens a form on GitHub with them filled in, the program gives its address and the lines to paste. Nothing is sent before you send it. The program now also says which release it is (`version`).
 * **Your own Collins or NWL file:** Tilefish says so if the edition has another number of words than the file. A file saved with a byte order mark
   no longer loses its first word, and a file that was refused is no longer played with in the next game.
 * **More is checked at every change and every night:** the word lists letter for letter, the endgame solver against a plain full search and under a
