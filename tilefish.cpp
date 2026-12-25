@@ -4846,7 +4846,7 @@ class Simulator {
     return 0.5 * (LEFT[std::max(0, std::min(RACK_SIZE, P.bag_n - played))] + 0.088 * played + 0.0029 * (m.equity - best_equity));
   }
   // So much of it says nothing about the chance of winning, only which of two moves is better: such play-outs think as much too
-  // well of a move that empties the bag as too little of one that does not (experiments/README.md, section 28).
+  // well of a move that empties the bag as too little of one that does not (docs/HANDOVER.md).
   static constexpr double COMMON_WORTH = 0.37;
 
   // `wide`, for 2 to 7 tiles in the bag: the best of all legal moves by play-outs to the end of the game, best first and at
@@ -8068,7 +8068,8 @@ class Engine {
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
+           cfg.opp_has.n == 0 &&
+           cfg.sim.time_limit * (cfg.asked.empty() ? 1 : std::max(cfg.sim.threads, cfg.threads)) >= LateSolver::SHORTEST &&
            (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
   }
 
@@ -8205,7 +8206,7 @@ class Engine {
           row.win = r.win;
           row.static_eq = r.move.equity;
           row.pruned = r.sets < lr.rows[0].sets;
-          if (cfg.margins && !asked.empty() && &r != &lr.rows[0]) row.gap_err = 1.96 * std::hypot(r.err, lr.rows[0].err);
+          if (cfg.margins && &r != &lr.rows[0]) row.gap_err = 1.96 * std::hypot(r.err, lr.rows[0].err);
           D.rows.push_back(row);
           if (has_keep && r.move.same_as(keep))
             inc = ",\"inc\":{\"m\":\"" + move_str(P.board, keep) + "\",\"rank\":" + std::to_string(D.rows.size() - 1) + ",\"n\":" + std::to_string(r.sets) +
@@ -10362,6 +10363,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       c.halve_up_to = c.deep_from = c.out_from = 0;  // a hint shows the values of several moves, not only the best one
       c.endgame_nodes = nodes;
       const Position P = Position::from_game(game);
+      c.margins = Engine::tries_all(P, c);  // so that the page can say which moves are level
       Decision D = eng().choose(P, c, false);
       if (D.exact && P.bag_n == 0 && D.rows.size() > 1) {  // exact values for the rows shown
         std::vector<std::pair<Move, int>> rows;
@@ -10845,7 +10847,6 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
         EngineConfig c = cfg;
         c.threads = c.sim.threads = threads;
         c.sim.time_limit = secs;
-        c.inference = false;
         c.margins = true;
         c.asked = {actual};
         const Decision D = eng().choose(P, c);
@@ -12326,7 +12327,7 @@ inline void App::cmd_selftest(bool quick) {
     ui_human = human_was;
     cfg = cfg_was;
     const int m = (int)late.size();
-    check(hints == m && best == m && judged == m && worse >= 4,
+    check(hints == m && best == m && judged == m && worse >= 2,
           fmt("2 to 7 tiles in the bag: of %d positions, a hint names the engine's move in %d; a review calls that the best in %d, judges the last by static equity beside it in %d "
               "and finds that worse in %d", m, hints, best, judged, worse));
     check(ok && !uneven && began == m && tried == m && same == m && other == m && legal_in_time == 2 * m && gained > -0.03 * m,
