@@ -168,8 +168,7 @@ if ((self.name || "").startsWith("em-pthread")) {
     const cache = await caches.open("tilefish-data-1");
     await cache.put(ownUrl(lex, ".kwg"), new Response(data));
     for (const [, url, size] of LISTS[lex].files) if (!url.includes("/own/")) download(url, size).bytes.catch(() => {});
-    const note = said.match(/^note: (.+)$/m);  // the edition has another number of words
-    return { words: +m[1], note: note ? note[1].trim() : "" };
+    return +m[1];
   }
   const rm = (path) => { try { engine.FS.unlink(path); } catch (e) { /* not there */ } };
 

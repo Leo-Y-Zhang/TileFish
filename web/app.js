@@ -3343,11 +3343,10 @@ async function loadOwnCopy(file) {
   $("own-status").textContent = "Reading " + file.name + "...";
   try {
     if (file.size > 64e6) throw new Error("that file is too large to be a word list");
-    const { words, note } = await call({ own: { lex, name: file.name, bytes: await file.arrayBuffer() } });
+    const words = await call({ own: { lex, name: file.name, bytes: await file.arrayBuffer() } });
     loadedLex = null;  // the check replaced the engine's list
     await refreshOnDevice();
-    $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words." +
-      (note ? " " + note.replace(/\d{5,}/g, (n) => (+n).toLocaleString()) + "." : "");
+    $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words.";
   } catch (err) {
     $("own-status").textContent = capital(err.message) + ".";
   }
