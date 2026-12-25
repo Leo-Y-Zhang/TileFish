@@ -84,19 +84,19 @@ tilefish> go 10
 `go 10` thinks for ten seconds:
 
 ```
-simulated 257659 iterations, 4 plies, 10.0s:
+727 of 727 legal plays tried, the best of them on 19745 draws, played out to the end, 10.0s.
+The order also counts what such play-outs miss, above all tiles left in the bag, so it can differ from win%:
   #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters
-  1  9E N(A)H                   21  EQRST      19.5    13.4 ( 0.1)                    +7.5 ( 0.2)  257659
-  2  2L SHR(I)                  29  ENQT       19.3    12.9 ( 0.1)    -0.6 ( 0.1)    +12.3 ( 0.2)  257659
-  3  A11 (H)ETHS                36  NQR        22.9    10.4 ( 2.5)    -3.1 ( 2.5)    +18.0 ( 3.6)     584  dropped
-  4  J9 EH                      30  NQRST      23.8     7.2 ( 4.1)    -6.2 ( 4.1)     +8.8 ( 5.7)     152  dropped
-  5  N5 HER                     19  NQST       13.6    12.5 ( 6.4)    -0.9 ( 6.4)     +8.1 ( 9.4)     104  dropped
-  6  N5 HEN                     19  QRST       14.6    10.6 ( 5.9)    -2.9 ( 5.9)     +6.9 ( 8.4)     104  dropped
-  7  J8 HER                     16  NQST       10.6    12.5 ( 6.4)    -0.9 ( 6.4)    +10.1 ( 9.7)     104  dropped
-  8  14G HE(R)N                 16  QRST       11.6    10.6 ( 5.9)    -2.9 ( 5.9)     +3.1 ( 8.0)     104  dropped
+  1  2L SHR(I)                  29  ENQT       19.3    12.7 ( 0.5)                   +12.0 ( 0.7)   19745
+  2  A11 (H)ETHS                36  NQR        22.9    10.1 ( 0.4)    -2.6 ( 0.5)    +18.0 ( 0.6)   19745
+  3  9E N(A)H                   21  EQRST      19.5    13.4 ( 0.5)    +0.7 ( 0.5)     +7.1 ( 0.7)   19745
+  4  10H H(E)N                   8  EQRST       6.5    15.1 ( 0.7)    +2.4 ( 0.7)     +0.2 ( 1.0)    9869  dropped
+  5  11I (L)EHR                 14  NQST        8.6    11.8 ( 0.6)    -0.9 ( 0.6)     +1.5 ( 1.0)    9869  dropped
+  6  J8 HE                       9  NQRST       2.8    14.8 ( 0.7)    +2.1 ( 0.8)     -3.6 ( 0.9)    9869  dropped
+  7  14A SHR(I)                 14  ENQT        4.3    10.5 ( 0.9)    -2.2 ( 0.8)     +8.0 ( 1.3)    4872  dropped
+  8  N5 HER                     19  NQST       13.6    10.2 ( 0.9)    -2.4 ( 0.8)     -0.1 ( 1.3)    4872  dropped
 (+/-) is the 95% margin of error. dropped = looked weaker early on, so got less of the time.
-Not settled against #1, within the margin: 5, 6, 7, 8.
-best: 9E N(A)H  (21)   [simulation]
+best: 2L SHR(I)  (29)   [simulation]
 ```
 
 Would you have played EH for 30? Ask about your own move. Half of the time then goes to it and the best
@@ -107,10 +107,10 @@ tilefish> go 20 include J9 EH
 ```
 
 ```
-Your move J9 EH against it, 249950 iterations each:
+Your move J9 EH against it, 141569 iterations each:
   #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters
-  1  9E N(A)H                   21  EQRST      19.5    13.4 ( 0.1)                    +7.5 ( 0.2)  249950
-  2  J9 EH                      30  NQRST      23.8     5.1 ( 0.1)    -8.3 ( 0.1)     +3.3 ( 0.1)  249950
+  1  2L SHR(I)                  29  ENQT       19.3    12.9 ( 0.2)                   +12.2 ( 0.3)  141569
+  2  J9 EH                      30  NQRST      23.8     5.1 ( 0.1)    -7.8 ( 0.2)     +3.3 ( 0.2)  141569
 (+/-) is the 95% margin of error.
 ```
 
@@ -124,8 +124,10 @@ tilefish> rack AEINST?
 ### Reading it
 
 - **win%** is the chance to win the game from here. The plays are ranked by it, not by points, which is why
-  21 points can come before 30. With 2 to 7 tiles in the bag there is a second reason: leaving tiles in the bag counts for
-  more than win% shows, so the first play may have a little less of it than the second.
+  29 points can come before 36. With 2 to 7 tiles in the bag, as here, something else counts too. These draws are played
+  out to the end of the game with quick moves, which make too little of tiles left in the bag and of tiles played, so
+  Tilefish adds a little for both. That is why the first play has less win% than three of the others. With 8 tiles or
+  more in the bag the order is that of win%.
 - **vs #1** is the difference in win% from the first play.
 - **(+/-)** is how sure the search is: with 95% confidence the true average lies that close to the number before
   it. If "vs #1" is smaller than its own margin, the search has not settled which play is better, and the
@@ -167,6 +169,25 @@ the seventh on are looked at less deeply.
 **Two to four tiles in the bag.** With a second or more, or with four tiles three seconds, `go` takes the 36, 120 or 330 sets of tiles
 that the bag may hold one after the other, and searches the endgames that follow the leading plays. The last column says with how many of
 the sets it did so: a play that soon looked worse got fewer, and its numbers are rougher. All of them are estimates, given without a margin of error.
+
+```
+tilefish> gcg example.gcg 20
+tilefish> go 10
+```
+
+```
+170 of 170 legal plays tried, the leaders with up to 330 sets of tiles the bag may hold and a search of the endgames, 6.5s.
+win: estimated chance to win; spread: points gained if both then play by static equity, on average.  The first few are
+compared once more by deeper searches, and points count a little, so the order is not quite that of win%:
+  G12 JAV(A)               win  93.3%  spread   -0.8  330 sets
+  13F JIV(E)               win  89.8%  spread   -4.7  330 sets
+  14A FUJ(I)               win  88.9%  spread   -3.1  330 sets
+  G11 AJIV(A)              win  83.1%  spread   +2.4  132 sets
+  13G AV(E)                win  84.3%  spread  -19.0  158 sets
+best: G12 JAV(A)  (15)   [pre-endgame]
+```
+
+JAVA for 15 points wins more often than FUJI for 28.
 
 **The end of the game.** With the bag empty, `endgame 30` solves it. `exact` means that the best play is proven;
 otherwise it is the best found in the time. A value counts the points gained from here on, yours minus the
