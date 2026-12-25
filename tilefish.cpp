@@ -10847,6 +10847,7 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
         EngineConfig c = cfg;
         c.threads = c.sim.threads = threads;
         c.sim.time_limit = secs;
+        c.inference = false;
         c.margins = true;
         c.asked = {actual};
         const Decision D = eng().choose(P, c);
