@@ -95,8 +95,8 @@ function thinkSecs(x) {
   const v = +x;
   return x == null || x === "" || !Number.isFinite(v) || v <= 0 ? "" : String(Math.min(60, Math.max(0.5, v)));
 }
-const settings = {
-  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, "easy"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
+const settings = {  // (until 2.2.5 the level was Strong if nobody had chosen one: it stays so for somebody with finished games from then)
+  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, store.get("stats") ? "strong" : "easy"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
   clock: pick("clock", ["0", "5", "10", "15", "25", "custom"], "0"), customMin: String(Math.max(1, Math.min(120, +store.get("customMin", "20") || 20))),
   first: pick("first", ["first", "second", "alternate"], "first"), overtime: pick("overtime", ["naspa", "wespa", "flag"], "naspa"),
   think: thinkSecs(store.get("think", "")), theme: pick("theme", ["system", "light", "dark"], "system"),
@@ -127,17 +127,18 @@ function startWorker() {
   worker.onmessage = (e) => {
     const m = e.data, w = waiting.get(m.id);
     if (!w) return;
+    if (m.stopped) return engineStopped();
     if (m.progress != null) { if (w.progress) w.progress(m.progress, m); return; }
     waiting.delete(m.id);
     if (m.threads) engineThreads = m.threads;
     if (m.error) w.reject(new Error(m.error)); else w.resolve(m.out);
   };
-  worker.onerror = (e) => {
-    e.preventDefault();
-    for (const w of waiting.values()) w.reject(new Error("the engine stopped"));
-    waiting.clear();
-    engineFailed("The engine stopped unexpectedly.");
-  };
+  worker.onerror = (e) => { e.preventDefault(); engineStopped(); };
+}
+function engineStopped() {
+  for (const w of waiting.values()) w.reject(new Error("the engine stopped"));
+  waiting.clear();
+  engineFailed("The engine stopped unexpectedly.");
 }
 // A command for the engine is one command on one line: the engine takes ';' between
 // commands, and ui() reads the last line of an answer as the answer, so text with either
@@ -199,21 +200,25 @@ async function refreshOnDevice() {
 }
 window.addEventListener("online", () => { if (!$("start").hidden) syncStart(); });
 window.addEventListener("offline", () => { if (!$("start").hidden) syncStart(); });
-// Throw away the running search (if any) and rebuild the engine's game from the record.
+// Throw away the running search (if any) and rebuild the engine's game from the record.  Null: something newer took its place.
 async function restartEngine() {
-  epoch++;
+  const my = ++epoch;
   for (const w of waiting.values()) w.reject(new Error("cancelled"));
   waiting.clear();
-  if (worker) worker.terminate();
+  if (worker) { worker.onmessage = worker.onerror = null; worker.terminate(); }  // what it still has to say is about the old game
   startWorker();
   loadedLex = null;
   busy = false;
-  const my = epoch;
   setStatus("Restarting the engine", "thinking");
-  await loadLexicon(G.lexicon);
-  const st = await replay();
-  if (my !== epoch) return null;
-  return st;
+  try {
+    await loadLexicon(G.lexicon);
+    if (my !== epoch) return null;
+    const st = await replay();
+    return my === epoch ? st : null;
+  } catch (e) {
+    if (my !== epoch) return null;
+    throw e;
+  }
 }
 // Rebuilds the game in the engine: an idle engine (as on a page just opened, which
 // started its engine and word list early) is kept; one still searching is restarted.
@@ -2167,7 +2172,7 @@ async function analyseGame(sec, keep) {
     let r;
     for (let tries = 1; !r; tries++) {
       try { r = await ui("review " + todo[i] + " " + secsFor(sec)); } catch (e) {
-        if (my !== epoch || !/engine stopped/.test(e.message)) return;
+        if (my !== epoch) return;
         // A fresh engine goes on at the same move; a move that stops it twice stays without a verdict.
         $("banner").hidden = true;
         try { if (!(await restartEngine())) return; } catch (err) { return engineFailed(err.message); }
@@ -2383,7 +2388,7 @@ async function openPuzzle(daily, kind, day) {
   $("puzzle").hidden = false;
   $("puzzle").innerHTML = '<div class="panel-head"><span>' + puzzleName(daily, kind) + '</span></div><div class="puzzle-body"><p class="dim">Setting up the position…</p></div>';
   await withLoading(lex, async () => {
-    if (wasBusy) await restartEngine();  // (resetView has cleared busy)
+    if (wasBusy && !(await restartEngine())) return;  // (resetView has cleared busy)
     epoch++;
     const my = epoch;
     busy = true;
@@ -3056,7 +3061,7 @@ boardEl.addEventListener("click", async (e) => {
   }
   if (occupied(sq)) return;
   if (selected >= 0) { if (await place(selected, sq)) { render(); checkPending(); } return; }
-  cursor = cursor && cursor.sq === sq ? { sq, down: !cursor.down } : { sq, down: false };
+  cursor = cursor && cursor.sq === sq && !cursor.offered ? { sq, down: !cursor.down } : { sq, down: false };
   hidePanels();
   render();
 });
@@ -3263,6 +3268,9 @@ function reportText() {
   if (v) {
     lines.push("Position: " + cgp(rvBoards[k], v.rack, ...scoresBefore(k)));
     lines.push("Review: move " + (k + 1) + ", played " + v.played + ", Tilefish's choice " + v.best + ", " + (100 * v.winLoss).toFixed(1) + "% lost");
+  } else if (G && reviewAt >= 0 && rvBoards) {
+    lines.push("Position: " + cgp(rvBoards[Math.max(0, k)], "", ...(k < 0 ? [0, 0] : scoresBefore(k))));
+    lines.push("Review: " + (k < 0 ? "before the first move" : "move " + (k + 1) + ", " + S.history[k].move + ", not judged"));
   } else if (S && S.board) {
     lines.push("Position: " + cgp(S.board, S.rack, S.you, S.bot));
     const last = S.history && S.history[S.history.length - 1];
@@ -3537,11 +3545,12 @@ function resetView() {
 async function startGame() {
   if (settings.mode === "analysis") return openAnalysis();
   const wasBusy = busy;
+  store.set("level", settings.level);
   G = newGameObject();
   resetView();
   await withLoading(G.lexicon, async () => {
     // A new game is a fresh engine state; a search still running for the old one is discarded.
-    if (wasBusy) await restartEngine();
+    if (wasBusy && !(await restartEngine())) return;
     epoch++;
     const r = await ui("new " + (G.firstSide === 0 ? "first" : "second") + " " + G.seed);
     if (!r.ok) throw new Error(r.error);
@@ -3596,7 +3605,7 @@ async function openAnalysis() {
   G = Object.assign(newGameObject(), { mode: "analysis", cgp, clockMin: 0, assisted: true });
   resetView();
   await withLoading(G.lexicon, async () => {
-    if (wasBusy) await restartEngine();  // as in startGame: nothing still running for the old game carries on
+    if (wasBusy && !(await restartEngine())) return;  // as in startGame: nothing still running for the old game carries on
     epoch++;
     const r = await ui("cgp " + G.cgp);
     if (!r.ok) throw new Error(r.error);
@@ -3798,7 +3807,7 @@ $("file-in").onchange = async (e) => {
   else if (lexLine && /^(CEL|ECWL)/i.test(lexLine[1])) G.lexicon = "CEL";
   resetView();
   await withLoading(G.lexicon, async () => {
-    if (wasBusy) await restartEngine();  // as in startGame: nothing still running for the old game carries on
+    if (wasBusy && !(await restartEngine())) return;  // as in startGame: nothing still running for the old game carries on
     epoch++;
     await call({ write: { path: "/data/import.gcg", text } });
     const r = await ui("import /data/import.gcg");

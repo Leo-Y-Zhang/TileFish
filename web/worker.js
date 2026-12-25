@@ -1,7 +1,8 @@
 // Runs the engine (tilefish.js / tilefish.wasm) off the page's main thread, so the
 // board stays responsive while Tilefish thinks.  Messages: {id, load: LEXICON} and
 // {id, run: "commands"}; each is answered with {id, out} or {id, error}, one at a time
-// and in the order they came.  {prefetch: LEXICON} downloads a list's files into the
+// and in the order they came; {id, stopped: true} says that the engine has stopped for good
+// in the middle of a command.  {prefetch: LEXICON} downloads a list's files into the
 // browser's cache in the background, without touching the engine; {id, onDevice: true}
 // answers with the lists already in that cache; {id, own: {lex, name, bytes}} keeps the
 // player's own copy of a tournament list on this device.
@@ -247,7 +248,10 @@ if ((self.name || "").startsWith("em-pthread")) {
         engine.FS.writeFile(data.write.path, data.write.text);
         postMessage({ id, out: "written" });
       } else {
-        postMessage({ id, out: run(data.run) });
+        // The engine answers in words, also when something is wrong: an error thrown out of a command is its end.
+        let out;
+        try { out = run(data.run); } catch (err) { return postMessage({ id, stopped: true }); }
+        postMessage({ id, out });
       }
     } catch (err) {
       postMessage({ id, error: String(err && err.message ? err.message : err) });

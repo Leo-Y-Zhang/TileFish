@@ -336,6 +336,9 @@ async function firstVisit(browser, base) {
     await waitFor(page, "first visit: game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
     const slot = await page.evaluate(() => rack.findIndex((t) => t.ch !== "?")), other = await page.evaluate((s) => rack.findIndex((t, i) => i !== s && t.ch !== "?"), slot);
     const put = () => page.evaluate(() => [...pending.keys()]), press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+    await press('.sq[data-sq="112"]');
+    const across = await page.evaluate(() => { const c = cursor; cursor = { sq: 112, down: false, offered: true }; return c && !c.down; });
+    check(across, where + ": the first touch on the middle square writes across");
     await press('#rack [data-slot="' + slot + '"]');
     const none = await put();
     await press('.sq[data-sq="110"]');
@@ -352,6 +355,22 @@ async function firstVisit(browser, base) {
     check(two.join() === "112,113" && (await put()).length === 0, where + ": tiles follow from a touched square, and Recall forgets it");
     await ctx.close();
   }
+  // The level was Strong for everybody who had not chosen one: it stays so for them, and a new visitor's stays Easy.
+  const ctx = await browser.newContext(), page = await ctx.newPage();
+  watch(page, "returning player");
+  await page.goto(base);
+  await waitFor(page, "returning player: service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+  const level = async () => { await page.reload(); await page.waitForFunction(() => typeof settings === "object"); return page.evaluate(() => settings.level); };
+  await page.evaluate(() => localStorage.setItem("tilefish.stats", "[]"));
+  const before = await level();
+  await page.evaluate(() => { localStorage.removeItem("tilefish.stats"); localStorage.removeItem("tilefish.level"); });
+  await level();
+  await page.click("#btn-start");
+  await waitFor(page, "returning player: game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
+  await page.evaluate(() => localStorage.setItem("tilefish.stats", "[]"));
+  const after = await level();
+  check(before === "strong" && after === "easy", "a player with games from before keeps the level Strong, and one who began at Easy keeps Easy (" + before + ", " + after + ")");
+  await ctx.close();
 }
 
 (async () => {
@@ -361,7 +380,7 @@ async function firstVisit(browser, base) {
       if (process.argv[2] === "offline") await offline(only);
       else { const site = await serve(); await firstVisit(only, "http://localhost:" + site.address().port + "/"); site.closeAllConnections(); site.close(); }
     } catch (e) { console.error(e.message); process.exitCode = 1; } finally { await only.close(); }
-    return;
+    process.exit();  // (a server may still be listening after a failure)
   }
   const server = await serve();
   const base = "http://localhost:" + server.address().port + "/";
@@ -439,24 +458,52 @@ async function firstVisit(browser, base) {
     await waitFor(q, "linked game review judgements", () => q.waitForFunction(() => G && G.mode === "review" && S && S.history.length > 0 && !analysing && unjudged().length === 0, null, { timeout: 240000 }));
     check(await q.evaluate(() => S.history.length) === judged[1] && (await q.evaluate(() => location.hash)) === "", "the link opens the same game, judged, and clears the address");
 
-    // The engine stops in the middle of a review: the review goes on by itself.
+    // The engine stops in the middle of a review: the review goes on by itself.  At one move the command ends in an error inside the
+    // worker, whose answer comes first and the browser's own notice after it, as in Safari; at another there is only the notice.
     await q.evaluate(() => {
-      window.stops = 0;
-      const plain = window.call;
-      window.call = (m, p) => {
-        if (window.stops < 1 && /^ui review 5 /.test(m.run || "")) { window.stops++; setTimeout(() => { worker.terminate(); worker.onerror({ preventDefault() {} }); }, 50); }
-        return plain(m, p);
+      window.stopAt = (moves) => {
+        window.stops = [];
+        const start = window.plainStart = window.plainStart || window.startWorker;
+        const watched = () => {
+          const w = worker, post = w.postMessage.bind(w);
+          w.postMessage = (m) => {
+            const k = +(/^ui review (\d+) /.exec(m.run || "") || [])[1], how = window.stops.includes(k) ? null : moves[k];
+            if (!how) return post(m);
+            window.stops.push(k);
+            if (how === "answer") { post({ id: m.id, run: { length: 1 } }); setTimeout(() => { if (w.onerror) w.onerror({ preventDefault() {} }); }, 400); }
+            else { w.terminate(); w.onerror({ preventDefault() {} }); }
+          };
+        };
+        window.startWorker = () => { start(); watched(); };
+        watched();
+        G.verdicts = {};
+        analyseGame(0.3);
       };
-      G.verdicts = {};
-      analyseGame(0.3);
+      window.stopAt({ 5: "answer", 9: "notice" });
     });
-    await waitFor(q, "review after the engine stopped", () => q.waitForFunction(() => window.stops === 1 && !analysing && !busy && unjudged().length === 0, null, { timeout: 240000 }));
+    await waitFor(q, "review after the engine stopped", () => q.waitForFunction(() => window.stops.length === 2 && !analysing && !busy && unjudged().length === 0, null, { timeout: 120000 }));
     check(await q.evaluate(() => document.getElementById("banner").hidden && Object.values(G.verdicts).every((v) => v.ok) && Object.keys(G.verdicts).length === S.history.length),
       "a review goes on by itself when the engine stops, and no move is left out");
+    // Something newer takes the place of that restart: first Stop, then another game.
+    const restarting = () => waitFor(q, "restart in the review", () => q.waitForFunction(() => window.stops.length === 1 && loadedLex === null, null, { timeout: 60000 }));
+    await q.evaluate(() => window.stopAt({ 2: "answer" }));
+    await restarting();
+    await q.evaluate(() => stopAnalysis());
+    await sleep(500);
+    check(await q.evaluate(() => document.getElementById("banner").hidden && !analysing && !busy && !!S && reviewAt >= 0), "Stop during that restart ends the review without an error");
+    const kept = await q.evaluate(() => { window.kept = Object.assign(snapshotForSave(), { id: "kept" }); window.stopAt({ 2: "answer" }); return S.history.length; });
+    await restarting();
+    await q.evaluate(() => { openSaved(window.kept, true); });
+    await waitFor(q, "a game opened during the restart", () => q.waitForFunction((n) => G.id === "kept" && S && S.history.length === n && !busy && !analysing && unjudged().length === 0, kept, { timeout: 60000 }));
+    check(await q.evaluate(() => document.getElementById("banner").hidden && document.getElementById("start").hidden), "a game opened during that restart is there, whole");
+    await q.evaluate(() => { window.startWorker = window.plainStart; });
 
     // "Analyse from here", then a hint in the analysis.
     await q.evaluate(() => enterReview(6));
     await sleep(200);
+    const unjudgedTold = await q.evaluate(() => { const v = G.verdicts; G.verdicts = {}; const t = reportText(); G.verdicts = v; return [t, S.history[5].move, rvBoards[5].join("/").replace(/\.+/g, (m) => String(m.length))]; });
+    check(unjudgedTold[0].includes("\nReview: move 6, " + unjudgedTold[1] + ", not judged") && unjudgedTold[0].includes("\nPosition: " + unjudgedTold[2] + " "),
+      "a report from a move without a verdict shows the board before that move, not the last one");
     const told = await q.evaluate(() => { const v = verdictAt(5); openReport(); const t = document.getElementById("report-text").textContent; document.getElementById("report").hidden = true; return { t, rack: v.rack, played: v.played }; });
     check(told.t.includes(" " + told.rack + "/ ") && told.t.includes("\nReview: move 6, played " + told.played + ", Tilefish's choice "), "a report from the review names the move shown and its position: " +
       told.t.split("\n").slice(2, 4).join(" | "));

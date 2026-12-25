@@ -31,7 +31,7 @@ Nothing to install. Choose a mode, a word list (Common English, ENABLE, Oxford: 
 English in Oxford spelling, or Collins 2024 or NWL 2023 from your own copy, which stays on
 your device) and a clock:
 
-- **Play** against Tilefish (Casual, Strong or Champion) with no help.
+- **Play** against Tilefish (five levels, from Beginner to Champion) with no help.
 - **Practice** with hints (Tilefish's best moves, with what each keeps and an estimated winning
   chance), take-backs and a pause button. The game is marked as assisted if you use them.
 - **Two players** at one screen, with the rack hidden between turns.
