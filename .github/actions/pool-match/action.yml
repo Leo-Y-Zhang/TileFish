@@ -1,0 +1,30 @@
+name: pool-match
+description: Pools the logs of one match's parts, if they are one match, and analyses them (tools/match_queue.py; for experiment.yml, after the checkout)
+inputs:
+  name: { description: "the match, which names the pooled log", required: true }
+  logs: { description: "pattern of its parts' artifacts in this run", required: true }
+  shards: { description: "how many parts it has", required: true }
+  pairs: { description: "deal pairs in each part", required: true }
+  missing: { description: "while parts are missing: pool the others, wait (do nothing), or fail (analyse the others, leave no pooled log)", default: "pool" }
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        path: logs
+        pattern: ${{ inputs.logs }}
+        merge-multiple: true
+    - id: pool
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        SHARDS: ${{ inputs.shards }}
+        PAIRS: ${{ inputs.pairs }}
+        MISSING: ${{ inputs.missing }}
+      run: python3 tools/match_queue.py pool
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: steps.pool.outputs.pooled == 'true'
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.name }}.jsonl
+        overwrite: true # by a part run again, or by the summary after the match's last part

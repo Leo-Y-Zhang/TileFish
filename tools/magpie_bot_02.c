@@ -75,6 +75,7 @@ void play_chooser_bot_set_seconds(PlayChooser *play_chooser, double seconds);
 static void die_on_error(ErrorStack *es, const char *what) {
   if (!error_stack_is_empty(es)) {
     fprintf(stderr, "magpie_bot: %s failed\n", what);
+    printf("error: magpie_bot: %s failed\n", what);  // for the referee, which does not see stderr
     error_stack_print_and_reset(es);
     exit(1);
   }
@@ -222,6 +223,18 @@ static void print_move(const Game *game, const Move *m) {
   string_builder_destroy(sb);
 }
 
+// The number of KEY=NUMBER.  A setting that is not understood must not be played as another.
+static double number(const char *word) {
+  const char *digits = strchr(word, '=') + 1;
+  char *end;
+  const double value = strtod(digits, &end);
+  if (end == digits || *end || !(value >= 0 && value < 1e6)) {
+    printf("error: magpie_bot: no number in %s\n", word);
+    exit(2);
+  }
+  return value;
+}
+
 int main(int argc, char **argv) {
   const char *lexicon = argc > 1 ? argv[1] : "CSW24";
   const int threads = argc > 2 ? atoi(argv[2]) : 1;
@@ -233,13 +246,13 @@ int main(int argc, char **argv) {
   char set[2048], settings[1024] = "";
   for (int i = 5; i < argc; i++) {
     if (!strncmp(argv[i], "plies=", 6)) {
-      plies = atoi(argv[i] + 6);
+      plies = (int)number(argv[i]);
     } else if (!strncmp(argv[i], "cands=", 6)) {
-      cands = atoi(argv[i] + 6);
+      cands = (int)number(argv[i]);
     } else if (!strncmp(argv[i], "pegbag=", 7)) {
-      pegbag = atoi(argv[i] + 7);
+      pegbag = (int)number(argv[i]);
     } else if (!strncmp(argv[i], "reserve=", 8)) {
-      reserve_ms = atof(argv[i] + 8);
+      reserve_ms = number(argv[i]);
     } else if (!strcmp(argv[i], "book")) {
       use_book = true;
     } else if (!strcmp(argv[i], "infer")) {
@@ -281,7 +294,7 @@ int main(int argc, char **argv) {
   } else if (!strcmp(mode, "static")) {
     pc = chooser_create(config, threads, plies, cands, false, none, none, false);
   } else {
-    fprintf(stderr, "magpie_bot: unknown mode %s\n", mode);
+    printf("error: magpie_bot: unknown mode %s\n", mode);
     return 2;
   }
   if (strcmp(mode, "static")) play_chooser_bot_ready(pc);
