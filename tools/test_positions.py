@@ -312,6 +312,8 @@ for line in sys.stdin:
         print("a line of its own\\nreadyok", flush=True)
     elif words[0] == "quit":
         break
+    else:
+        print("unknown command '%s' (type help)" % words[0], flush=True)
 """
 
 
@@ -319,6 +321,8 @@ for line in sys.stdin:
     ("champion:plies=3", None),
     ("champion:plise=3", "error: unknown option 'plise'"),
     ("champion plies=3", "asked for the player champion plies=3, it plays champion"),
+    ("champion;plies=3", "unknown command 'plies=3' (type help)"),
+    ("", "no setting is named after player"),
 ])
 @pytest.mark.parametrize("side", ["a", "b"])
 def test_an_engine_that_refuses_its_setting_ends_the_match(tmp_path, side, setting, says):

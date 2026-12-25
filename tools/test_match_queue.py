@@ -434,18 +434,19 @@ def test_each_engine_gets_its_own_build_setting_and_time(tmp_path):
     assert [args[k] for k in ("--movetime", "--b-movetime", "--seed", "--games", "--first-pair")] == ["300", "700", "41", "50", "150"]
 
 
-def report(tmp_path, names, failing=False):
+def report(tmp_path, names, failing=False, run_ended="success", jobs=("success", "success")):
     """How far report.yml gets with a run whose artifacts have these names: its output, with GitHub's answers made up."""
     run = script(REPORT, "        run: |\n", "          test -s ")
     stub = """gh() {
   case "$*" in
     *artifacts*) %s; case "$*" in *--paginate*) cat names ;; *) head -n 2 names ;; esac ;;
-    *jobs*) printf 'success\\nsuccess\\n' ;;
+    *jobs*) case "$*" in *--paginate*) cat jobs ;; *) head -n 1 jobs ;; esac ;;
     "run download"*) echo POOLS ;;
-    *) echo success ;;
+    *) echo %s ;;
   esac
 }
-""" % ("echo '{}'; return 1" if failing else ":")
+""" % ("echo '{}'; return 1" if failing else ":", run_ended)
+    (tmp_path / "jobs").write_bytes("".join(j + "\n" for j in jobs).encode())
     (tmp_path / "names").write_text("".join(n + "\n" for n in names))
     r = subprocess.run([BASH, "-e", "-c", stub + run], cwd=tmp_path, capture_output=True, text=True,
                        env={**os.environ, "GITHUB_REPOSITORY": "o/r", "RUN": "1", "RUNNER_TEMP": "."})
@@ -461,6 +462,13 @@ def test_a_list_is_never_recorded_as_one_match(tmp_path):
     assert "name 'one', conclusion success" in said and "POOLS" in said
     code, said = report(tmp_path, ["shard-0"])
     assert code == 0 and "nothing to record" in said and "POOLS" not in said
+
+
+def test_a_failed_part_on_a_later_page_of_the_jobs_counts(tmp_path):
+    code, said = report(tmp_path, ["shard-1", "shard-0", "one"], run_ended="failure", jobs=("success", "failure"))
+    assert "name 'one', conclusion failure" in said
+    code, said = report(tmp_path, ["shard-1", "shard-0", "one"], run_ended="failure")
+    assert "name 'one', conclusion success" in said
 
 
 HOSTILE = "a b;touch pwned $(touch pwned) `touch pwned` "

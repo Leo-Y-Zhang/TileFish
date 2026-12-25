@@ -94,6 +94,8 @@ entry leaves out is the workflow's default, but `name`, `seed` and `a_ref` are n
 - If a part fails, the others are played all the same. Its match has no pooled log and its summary fails until
   "Re-run failed jobs", once the whole run has ended, has played that part. Nor are parts pooled that differ in
   commit, setting, seed, time or word list, or that do not hold both games of each of their pairs once.
+- A setting that an engine does not know stops the match before its first game. A wrong value behind a right word
+  (`champion:plies=abc`) does not: look at the settings once more before a list is committed.
 - A list names the commits and settings of its matches, so once it is committed they are registered. The rule
   that decides still belongs in this file, and so do the results: `report.yml` does not record lists.
 

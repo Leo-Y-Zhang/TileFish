@@ -500,12 +500,15 @@ class Engine:
         self.send("isready")
 
         asked = [c.split(None, 1)[1] for c in self.init if c.startswith("player ")]
+        if "player" in self.init:
+            raise RuntimeError("no setting is named after player")
 
         def ready():
-            # An engine that refuses a setting says "error ..." and would play on as it was: no match with that.
+            # An engine that refuses a setting says "error ..." and would play on as it was: no match with that. A setting with
+            # a ; in it arrives as two commands, of which it does not know the second.
             line = self.readline()
             while line != "readyok":
-                if line.startswith("error"):
+                if line.startswith(("error", "unknown command")):
                     raise RuntimeError(line)
                 if asked and line.startswith("player: ") and line[8:] not in asked:
                     raise RuntimeError("asked for the player %s, it plays %s" % (asked[-1], line[8:]))
