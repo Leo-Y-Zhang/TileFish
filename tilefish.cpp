@@ -639,8 +639,8 @@ class Lexicon {
     }
     std::vector<std::string> words;
     std::string line;
-    for (bool first = true; std::getline(in, line); first = false) {
-      size_t a = first && line.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;  // the mark that some editors put before UTF-8
+    while (std::getline(in, line)) {
+      size_t a = 0;  // the mark that some editors put before UTF-8
       while (a < line.size() && std::isspace((unsigned char)line[a])) ++a;
       if (a == line.size() || line[a] == '#') continue;
       size_t b = a;

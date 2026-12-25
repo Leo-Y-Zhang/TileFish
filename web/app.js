@@ -3388,8 +3388,8 @@ async function loadOwnCopy(file) {
   try {
     if (file.size > 64e6) throw new Error("that file is too large to be a word list");
     const bytes = await file.arrayBuffer();
-    loadedLex = null;  // the check replaces the engine's list, also when the file is refused
     const { words, note } = await call({ own: { lex, name: file.name, bytes } });
+    loadedLex = null;
     await refreshOnDevice();
     $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words." +
       (note ? " " + note.replace(/\d{5,}/g, (n) => (+n).toLocaleString()) + "." : "");
