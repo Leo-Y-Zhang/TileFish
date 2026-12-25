@@ -36,6 +36,11 @@ clock)  # the end by the clock, memory and whole turns, each against the version
   r time_old 900 /tmp/old time "$LEXFILE" /tmp/pos.tsv 60 7 35
   r time2_new 900 /tmp/new time "$LEXFILE" /tmp/two.tsv 11 3 30
   r time2_old 900 /tmp/old time "$LEXFILE" /tmp/two.tsv 11 3 30 ;;
+longest)
+  export TAIL=9
+  python3 tools/lab/rev93.py norm
+  b new -O3 -march=native -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b old -O3 -march=native -DENGINE='"/tmp/v_old.cpp"' & wait
+  for l in 0.02 0.1 0.5; do for v in new old new old; do r longest_$v-$l 600 /tmp/$v longest "$LEXFILE" /tmp/two.tsv 25 $l; done; done ;;
 memory)
   export TAIL=9
   python3 tools/lab/rev93.py norm

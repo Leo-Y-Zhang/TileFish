@@ -452,6 +452,49 @@ static int turns(App& app, double secs, int threads, int n) {
   return 0;
 }
 
+// The endgames with the longest lists of moves: how deep, and how late, on 1 to 64 threads?
+static int longest(App& app, const char* file, int n, double limit) {
+  std::vector<Pos> all;
+  if (!read_all(file, app.lex, 1, 0, 100000, all)) return 2;
+  MoveGen gen(&app.lex, &app.leaves);
+  std::vector<std::pair<int, size_t>> by;
+  for (size_t i = 0; i < all.size(); ++i) {
+    std::vector<Move> legal;
+    gen.generate_all(all[i].b, all[i].me, plain(), legal);
+    by.push_back({-(int)legal.size(), i});
+  }
+  std::sort(by.begin(), by.end());
+  by.resize(std::min(by.size(), (size_t)n));
+  std::printf("longest: %d to %d moves\n", -by.back().first, -by[0].first);
+  for (int threads : {1, 2, 4, 8, 64}) {
+    EndgameSolver eg(&app.lex, 20);
+    std::vector<double> late;
+    double depth = 0;
+    long nodes = 0;
+    int solved = 0;
+    for (int round = 0; round < 3; ++round)
+      for (const auto& x : by) {
+        const Pos& p = all[x.second];
+        EndgameParams ep;
+        ep.threads = threads;
+        ep.time_limit = limit;
+        const double t0 = steady_s();
+        const EndgameResult r = eg.solve(p.b, p.me, p.opp, p.zeros, ep);
+        const double t = steady_s() - t0;
+        if (!round) continue;
+        late.push_back(1000 * (t - limit));
+        solved += r.solved;
+        depth += r.depth;
+        nodes += r.nodes;
+      }
+    std::sort(late.begin(), late.end());
+    std::printf("longest, limit %g ms, %2d threads: %d solved, mean depth %.2f, %ld nodes; past the limit by %.2f ms (half), %.2f (95%%), %.2f at most\n", 1000 * limit, threads, solved,
+                depth / (double)late.size(), nodes / (long)late.size(), late[late.size() / 2], late[(size_t)(.95 * (double)(late.size() - 1))], late.back());
+    std::fflush(stdout);
+  }
+  return 0;
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) return 2;
   App app;
@@ -465,6 +508,7 @@ int main(int argc, char** argv) {
   if (mode == "time") return by_clock(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 10));
   if (mode == "same") return same_as_before(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 10));
   if (mode == "loop") return loop(app, argv[3], (int)num(4, 100), (int)num(5, 8), num(6, 0.05));
+  if (mode == "longest") return longest(app, argv[3], (int)num(4, 20), num(5, 0.1));
   if (mode == "turns") return turns(app, num(3, 1), (int)num(4, 1), (int)num(5, 20));
   return 2;
 }
