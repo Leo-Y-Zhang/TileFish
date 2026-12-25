@@ -214,12 +214,13 @@ win% shown (`SimCandidate::chance`) were fitted to seed 2100. Play-outs with qui
 final spread blurred, plus what they miss of the move (`Simulator::unseen_worth`) less what they miss of a usual one (`usual_worth`).
 
 Measured on other positions, seed 5300, 624 turns of 404 games, CSW24, with the judge of section 26 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51787098146) of the final code; "before" is from
-[this one](https://github.com/TilefishDev/TileFish/actions/runs/51733119440), which had found the same before the last change; the
+[this one](https://github.com/TilefishDev/TileFish/actions/runs/51733119440), which had found the same before the last change; 608 of the positions are the same in both; the
 [first look](https://github.com/TilefishDev/TileFish/actions/runs/51710891938) at 648 turns of seed 2100 had found the same before the change; 95% intervals by games):
 
 | | before | now |
 |---|---|---|
 | A hint names another move than the engine in the same time, 0.75 s and 4 threads (the engine asked twice: 7.7%) | 32.4% (28.5 to 35.9) | 7.5% (5.4 to 9.7) |
+| the same, 1 s and 4 threads (by the judge the hint's move loses 0.0 (-0.0 to 0.1) points of win% more) | 38.8% (35.0 to 42.9) | 16.2% (13.7 to 19.1) |
 | the same, 4 s and 4 threads | 37.8% (33.9 to 41.5) | 9.8% (7.6 to 12.2) |
 | the same, 1.5 s and one thread (asked twice, seed 2100: 20%) | 37.3% (33.3 to 41.5) | 22.0% (18.8 to 24.8) |
 | A review (0.5 s, 4 threads) says of the engine's 4 s move that it costs 3% or more | 9.5% (7.1 to 11.8) | 1.3% (0.5 to 2.2) |

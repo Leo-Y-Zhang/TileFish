@@ -8291,7 +8291,7 @@ class Engine {
     if (has_keep && P.bag_n >= 2 && P.bag_n <= RACK_SIZE)
       for (const Move& m : sim_.candidates(P, 1 << 30))
         if (m.same_as(keep)) asked.push_back(m);
-    if (has_keep && keep.type == MT_PASS) {
+    if (has_keep && keep.type == MT_PASS && std::none_of(asked.begin(), asked.end(), [&](const Move& m) { return m.same_as(keep); })) {
       asked.push_back(keep);
       asked.back().equity = gen.equity_of(keep, P.rack, ctx);
     }

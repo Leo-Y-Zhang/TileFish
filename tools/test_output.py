@@ -81,6 +81,12 @@ class Output(unittest.TestCase):
         self.assertRegex(run(start, "go 3 include pass"),
                          r"\[pre-endgame\]\nYour move pass: win \d+\.\d%, value [-+]\d+\.\d; its choice: win \d+\.\d%, value ")
         self.assertIn("[simulation]", run(start, "go 0.3"))
+        # A pass is among the legal plays already: asking about it must not count or show it twice.
+        text = run(f"gcg {GAME} 20", "go 3 include pass", "go 3 json include pass")
+        tried, legal = map(int, re.search(r"(\d+) of (\d+) legal plays tried", text).groups())
+        self.assertLessEqual(tried, legal)
+        listed = [m["move"] for m in json.loads(next(line for line in text.split("\n") if line.startswith("{")))["moves"]]
+        self.assertEqual(len(listed), len(set(listed)), listed)
 
     def test_my_move_with_few_tiles_in_the_bag(self):  # seven: the best move and mine by the same play-outs, and the same in a review
         text = run(f"gcg {GAME} 19", "go 2 json include J9 EH")
@@ -88,6 +94,7 @@ class Output(unittest.TestCase):
         self.assertEqual(mine["move"], "J9 EH")
         self.assertEqual(best["iterations"], mine["iterations"])
         self.assertLess(mine["win"] + mine["gapMargin"], best["win"])
+        self.assertTrue(0.03 < best["win"] < 0.2, best)  # about 10%; without `usual_worth` it said 30%
         text = run(f"ui import {GAME}", "ui review 18 1", "ui review 2 0.5")
         few, many = [json.loads(line) for line in text.split("\n") if line.startswith('{"ok":true,"n"')]
         self.assertEqual((few["played"], few["same"]), ("J9 EH", False))
