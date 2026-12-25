@@ -2176,6 +2176,31 @@ with 2 to 7. All three conditions are met.
 work instead of time (`tools/lab/same.sh` on the branch `lab-fts`) both versions gave the same answer in every number in each of the 111 positions with 2 to 7 tiles, 18 with one and 181 with none that were tried, at 1 and at 3 s ([run](https://github.com/TilefishDev/TileFish/actions/runs/51672038148)).
 In the same way the engine was compared with the one that won section 26, at 0.1, 0.3 and 0.9 s and with fixed work: 12,652 answers to 3,163 positions, the same in every number ([run](https://github.com/TilefishDev/TileFish/actions/runs/51671584247)).
 
+## 28. The endgame solver on several threads (registered 25 December 2026, 04:55, before any game)
+
+**Why.** With several threads every thread used to search the whole endgame, and four were slower than one. Now they share out one search (`docs/HANDOVER.md`). On 1,147 endgames with four threads 82.8% are proven in 0.1 s
+instead of 77.0%, and 91.0% in 1 s instead of 87.4%; those that both versions prove take 0.49 and 0.36 of the time. On one thread the search is the same, node for node. On 2,294 endgames with up to eight threads every proven value was
+that of one thread. With four threads 2.0% of the moves in endgames are other ones at 0.1 s and 2.4% at 1 s, against 0.0 to 0.2% when the version before is compared with itself. The moves are played, so a match decides.
+
+**What can be expected.** Very little in games won. The whole new solver of section 20 brought 0.35 points in a hundred at 0.1 s in games of nothing but endgames; what is left to win is a small part of that. The matches are there to
+show that nothing is lost, in the choice of moves or in time.
+
+**Runs.** A is the engine at the commit that adds this section, B the one on the page (`7aa9a44`); both `champion`, CSW24, four threads each on machines with four processors, no history, no interim looks. A static Tilefish plays both
+seats until the bag is empty, and the engines play the endgame only, each from both sides, as in section 20. With 1 tile or more in the bag, and with one thread, nothing is changed, so whole games are not played.
+
+| Run | From | Time a move | Threads | Pairs | Seed |
+|---|---|---|---|---|---|
+| `endgame-threads-0.1s` | bag empty | 0.1 s | 4 | 40,000 | 9873 |
+| `endgame-threads-1s` | bag empty | 1 s | 4 | 20,000 | 9874 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the shared search becomes the default if
+
+1. in both matches the lower end of the interval is above 49.95%;
+2. in both matches the lower end of the interval of the points a game is above -0.05;
+3. in neither is it late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+If one of them fails, every thread searches for itself as before. Condition 1 asks for no harm, not for a gain; an interval that lies entirely above 50% will be reported as a gain, nothing else will. Both are reported whatever they show.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
