@@ -41,7 +41,7 @@ jobs:
       - name: Word list
         run: |
           if [ "$LEX" = ENABLE ]; then echo "LEXFILE=ENABLE.txt" >> "$GITHUB_ENV"; else sh tools/research-lexicon.sh "$LEX"; echo "LEXFILE=$LEX.kwg" >> "$GITHUB_ENV"; fi
-          grep -m1 'model name' /proc/cpuinfo; nproc
+          { grep -m1 'model name' /proc/cpuinfo; nproc; } || sysctl -n machdep.cpu.brand_string hw.ncpu
       - name: Run
         run: |
           mkdir -p out
