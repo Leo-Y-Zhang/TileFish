@@ -261,28 +261,30 @@ tilefish> peg                      # pre-endgame: exactly one tile in the bag
 ```
 tilefish> review example.gcg 3
   #  P  rack      played                     score  engine prefers              win% lost (+/-)  spread lost  P1 win%
-  1  1  AELLRSU   8B ALLURES                   66   8D LAURELS                    1.2 ( 0.1)        3.1     68.5
-  2  2  AGNNPRY   F6 PY(R)AN                   18   E7 G(U)NNY                    0.0 ( 0.1)        0.2     74.2
-  3  1  EIINTTU   C2 INTITU(L)E                70   =                             0.0               0.0     85.1
+  1  1  AELLRSU   8B ALLURES                   66   8D LAURELS                    1.1 ( 0.1)        2.7     68.4
+  2  2  AGNNPRY   F6 PY(R)AN                   18   E7 G(U)NNY                    0.0 ( 0.1)        0.1     74.2
+  3  1  EIINTTU   C2 INTITU(L)E                70   =                             0.0               0.0     85.0
   ...
  16  2  AEGIRRS   15D (C)IGAR                  24   =                             0.0               0.0     49.9
- 17  1  EFLNORT   2F FO(A)L                    19   14B FO(I)L                    0.6 ( 0.2)        0.6     47.9
- 18  2  BEELRS?   I9 BELtERS                   71   I9 BELiERS                    0.0 ( 0.2)        0.0     18.4
- 19  1  EHNQRST   J9 EH                        30   9E N(A)H                      8.3 ( 0.2)        3.9     13.4  ??
- 20  2  AAFIJUV   14A FUJ(I)                   28   G12 JAV(A)                    4.0 ( 0.2)        0.7      8.1  ?
+ 17  1  EFLNORT   2F FO(A)L                    19   =                             0.0               0.0     47.8
+ 18  2  BEELRS?   I9 BELtERS                   71   I9 BELiERS                    0.0 ( 0.3)        0.0     18.4
+ 19  1  EHNQRST   J9 EH                        30   A11 (H)ETHS                   7.7 ( 0.4)       14.9      9.1  ??
+ 20  2  AAFIJUV   14A FUJ(I)                   28   G12 JAV(A)                    4.2 ( 0.1)        0.0      7.0  ?
  21  1  INQRST?   13G Qu(E)RIST                50   =                             0.0               0.0     50.0
  22  2  AAAIIVZ   6L IZA(R)                    15   =                             0.0               0.0    100.0
  23  1  NO        2L NO                        10   =                             0.0               0.0    100.0
-Player 1: 12 moves, engine's choice 9 times, total win% lost 10.1, spread lost 7.5 (0.6 per move)
-Player 2: 11 moves, engine's choice 7 times, total win% lost 4.6, spread lost 1.4 (0.1 per move)
+Player 1: 12 moves, engine's choice 10 times, total win% lost 8.7, spread lost 17.5 (1.5 per move)
+Player 2: 11 moves, engine's choice 8 times, total win% lost 4.2, spread lost 0.1 (0.0 per move)
 (? = cost 2-5% win probability, ?? = more than 5%, (?) = that much, but within the margin of error)
 
 The moves that cost most:
- 19  player 1 with EHNQRST played J9 EH for 30: 5.2% to win. Stronger:
-       9E N(A)H                     21    13.4%   +7.5 points
-       2L SHR(I)                    29    12.8%   +12.3 points
- 20  player 2 with AAFIJUV played 14A FUJ(I) for 28: 87.9% to win. Stronger:
-       G12 JAV(A)                   15    91.9%   +2.8 points
+ 19  player 1 with EHNQRST played J9 EH for 30: 1.4% to win. Stronger:
+       A11 (H)ETHS                  36     9.1%   +18.7 points
+       2L SHR(I)                    29     9.5%   +12.4 points
+       10H H(E)N                     8     8.6%   +1.8 points
+ 20  player 2 with AAFIJUV played 14A FUJ(I) for 28: 88.8% to win. Stronger:
+       G12 JAV(A)                   15    93.0%   +1.8 points
+       13F JIV(E)                   15    89.7%   -5.6 points
 To look at one again: gcg example.gcg N, then go 30 include MOVE.
 ```
 
@@ -979,6 +981,10 @@ and `benchendgame` measure speed on fixed positions.
   four. It asks the endgame search who wins after each of the leading plays, for the 36, 120 or 330 sets of tiles that the bag may hold.
   Together with the choice among all plays it scored 50.58% (50.42 to 50.73) at 1 s and 50.78% (50.56 to 51.00) at 3 s
   against the engine before both, from positions with 2 to 7 tiles in the bag ([section 27](experiments/README.md)).
+* **Hints and reviews go by the same searches there.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
+  in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
+  In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 9% now, about as often as Tilefish
+  asked twice differs from itself (7%), and a review of half a second said of Tilefish's own play that it costs 3% or more in 9.5% before and in 1.6% now.
 * **The browser version no longer runs out of memory on eight cores.** Every search thread remembered up to 95 MB of plays, twice over, and after the
   ends of a few games the engine reached the browser's limit and had to be started again. More than two threads now share what two may remember.
 

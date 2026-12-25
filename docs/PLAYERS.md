@@ -84,17 +84,17 @@ tilefish> go 10
 `go 10` thinks for ten seconds:
 
 ```
-727 of 727 legal plays tried, the best of them on 19745 draws, played out to the end, 10.0s.
-The order also counts what such play-outs miss, above all tiles left in the bag, so it can differ from win%:
+727 of 727 legal plays tried, the best of them on 21724 draws, played out to the end, 10.0s.
+win% also counts what such play-outs miss, above all tiles left in the bag; points count a little for the order:
   #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters
-  1  2L SHR(I)                  29  ENQT       19.3    12.7 ( 0.5)                   +12.0 ( 0.7)   19745
-  2  A11 (H)ETHS                36  NQR        22.9    10.1 ( 0.4)    -2.6 ( 0.5)    +18.0 ( 0.6)   19745
-  3  9E N(A)H                   21  EQRST      19.5    13.4 ( 0.5)    +0.7 ( 0.5)     +7.1 ( 0.7)   19745
-  4  10H H(E)N                   8  EQRST       6.5    15.1 ( 0.7)    +2.4 ( 0.7)     +0.2 ( 1.0)    9869  dropped
-  5  11I (L)EHR                 14  NQST        8.6    11.8 ( 0.6)    -0.9 ( 0.6)     +1.5 ( 1.0)    9869  dropped
-  6  J8 HE                       9  NQRST       2.8    14.8 ( 0.7)    +2.1 ( 0.8)     -3.6 ( 0.9)    9869  dropped
-  7  14A SHR(I)                 14  ENQT        4.3    10.5 ( 0.9)    -2.2 ( 0.8)     +8.0 ( 1.3)    4872  dropped
-  8  N5 HER                     19  NQST       13.6    10.2 ( 0.9)    -2.4 ( 0.8)     -0.1 ( 1.3)    4872  dropped
+  1  2L SHR(I)                  29  ENQT       19.3     9.6 ( 0.4)                   +12.3 ( 0.6)   21724
+  2  A11 (H)ETHS                36  NQR        22.9     8.9 ( 0.4)    -0.7 ( 0.5)    +18.8 ( 0.6)   21724
+  3  9E N(A)H                   21  EQRST      19.5     8.6 ( 0.5)    -1.0 ( 0.5)     +7.6 ( 0.7)   21724
+  4  10H H(E)N                   8  EQRST       6.5     8.4 ( 0.7)    -1.2 ( 0.7)     +1.1 ( 1.0)   10672  dropped
+  5  11I (L)EHR                 14  NQST        8.6     7.2 ( 0.6)    -2.4 ( 0.5)     +2.3 ( 1.0)   10672  dropped
+  6  14A SHR(I)                 14  ENQT        4.3     6.2 ( 0.6)    -3.4 ( 0.5)     +8.8 ( 0.9)   10672  dropped
+  7  J8 HE                       9  NQRST       2.8     7.3 ( 1.0)    -2.3 ( 1.0)     -3.4 ( 1.3)    5335  dropped
+  8  N5 HER                     19  NQST       13.6     6.3 ( 0.8)    -3.3 ( 0.8)     +0.7 ( 1.3)    5335  dropped
 (+/-) is the 95% margin of error. dropped = looked weaker early on, so got less of the time.
 best: 2L SHR(I)  (29)   [simulation]
 ```
@@ -107,10 +107,10 @@ tilefish> go 20 include J9 EH
 ```
 
 ```
-Your move J9 EH against it, 141569 iterations each:
+Your move J9 EH against it, 154746 iterations each:
   #  play                      pts  keeps    static    win% (+/-)    vs #1 (+/-)    sim-eq (+/-)   iters
-  1  2L SHR(I)                  29  ENQT       19.3    12.9 ( 0.2)                   +12.2 ( 0.3)  141569
-  2  J9 EH                      30  NQRST      23.8     5.1 ( 0.1)    -7.8 ( 0.2)     +3.3 ( 0.2)  141569
+  1  2L SHR(I)                  29  ENQT       19.3     9.5 ( 0.2)                   +12.2 ( 0.2)  154746
+  2  J9 EH                      30  NQRST      23.8     0.6 ( 0.1)    -9.0 ( 0.2)     +3.3 ( 0.2)  154746
 (+/-) is the 95% margin of error.
 ```
 
@@ -124,10 +124,9 @@ tilefish> rack AEINST?
 ### Reading it
 
 - **win%** is the chance to win the game from here. The plays are ranked by it, not by points, which is why
-  29 points can come before 36. With 2 to 7 tiles in the bag, as here, something else counts too. These draws are played
+  29 points can come before 36. With 2 to 7 tiles in the bag, as here, the draws are played
   out to the end of the game with quick moves, which make too little of tiles left in the bag and of tiles played, so
-  Tilefish adds a little for both. That is why the first play has less win% than three of the others. With 8 tiles or
-  more in the bag the order is that of win%.
+  win% is corrected for both. Among plays that are level in win% the one with more points comes first.
 - **vs #1** is the difference in win% from the first play.
 - **(+/-)** is how sure the search is: with 95% confidence the true average lies that close to the number before
   it. If "vs #1" is smaller than its own margin, the search has not settled which play is better, and the
@@ -168,7 +167,7 @@ the seventh on are looked at less deeply.
 
 **Two to four tiles in the bag.** With a second or more, or with four tiles three seconds, `go` takes the 36, 120 or 330 sets of tiles
 that the bag may hold one after the other, and searches the endgames that follow the leading plays. The last column says with how many of
-the sets it did so: a play that soon looked worse got fewer, and its numbers are rougher. All of them are estimates, given without a margin of error.
+the sets it did so: a play that soon looked worse got fewer, and its numbers are rougher. A play you ask about with `include` gets as many as the best. All of them are estimates, given without a margin of error.
 
 ```
 tilefish> gcg example.gcg 20
@@ -176,14 +175,14 @@ tilefish> go 10
 ```
 
 ```
-170 of 170 legal plays tried, the leaders with up to 330 sets of tiles the bag may hold and a search of the endgames, 6.5s.
+170 of 170 legal plays tried, the leaders with up to 330 sets of tiles the bag may hold and a search of the endgames, 6.0s.
 win: estimated chance to win; spread: points gained if both then play by static equity, on average.  The first few are
 compared once more by deeper searches, and points count a little, so the order is not quite that of win%:
-  G12 JAV(A)               win  93.3%  spread   -0.8  330 sets
-  13F JIV(E)               win  89.8%  spread   -4.7  330 sets
-  14A FUJ(I)               win  88.9%  spread   -3.1  330 sets
-  G11 AJIV(A)              win  83.1%  spread   +2.4  132 sets
-  13G AV(E)                win  84.3%  spread  -19.0  158 sets
+  G12 JAV(A)               win  93.3%  spread   +2.0  330 sets
+  13F JIV(E)               win  89.9%  spread   -2.9  330 sets
+  14A FUJ(I)               win  88.8%  spread   -2.0  330 sets
+  13G AV(E)                win  86.1%  spread  -15.3  316 sets
+  A3 JAVA                  win  81.9%  spread   -0.6   62 sets
 best: G12 JAV(A)  (15)   [pre-endgame]
 ```
 
@@ -230,28 +229,30 @@ Quackle save games as `.gcg`; only moves whose rack is in the record are judged.
 ```
 Reviewing example.gcg: 25 lines, 3.0s per move, 4 thread(s)
   #  P  rack      played                     score  engine prefers              win% lost (+/-)  spread lost  P1 win%
-  1  1  AELLRSU   8B ALLURES                   66   8D LAURELS                    1.2 ( 0.1)        3.1     68.5
-  2  2  AGNNPRY   F6 PY(R)AN                   18   E7 G(U)NNY                    0.0 ( 0.1)        0.2     74.2
-  3  1  EIINTTU   C2 INTITU(L)E                70   =                             0.0               0.0     85.1
+  1  1  AELLRSU   8B ALLURES                   66   8D LAURELS                    1.1 ( 0.1)        2.7     68.4
+  2  2  AGNNPRY   F6 PY(R)AN                   18   E7 G(U)NNY                    0.0 ( 0.1)        0.1     74.2
+  3  1  EIINTTU   C2 INTITU(L)E                70   =                             0.0               0.0     85.0
   ...
  16  2  AEGIRRS   15D (C)IGAR                  24   =                             0.0               0.0     49.9
- 17  1  EFLNORT   2F FO(A)L                    19   14B FO(I)L                    0.6 ( 0.2)        0.6     47.9
- 18  2  BEELRS?   I9 BELtERS                   71   I9 BELiERS                    0.0 ( 0.2)        0.0     18.4
- 19  1  EHNQRST   J9 EH                        30   9E N(A)H                      8.3 ( 0.2)        3.9     13.4  ??
- 20  2  AAFIJUV   14A FUJ(I)                   28   G12 JAV(A)                    4.0 ( 0.2)        0.7      8.1  ?
+ 17  1  EFLNORT   2F FO(A)L                    19   =                             0.0               0.0     47.8
+ 18  2  BEELRS?   I9 BELtERS                   71   I9 BELiERS                    0.0 ( 0.3)        0.0     18.4
+ 19  1  EHNQRST   J9 EH                        30   A11 (H)ETHS                   7.7 ( 0.4)       14.9      9.1  ??
+ 20  2  AAFIJUV   14A FUJ(I)                   28   G12 JAV(A)                    4.2 ( 0.1)        0.0      7.0  ?
  21  1  INQRST?   13G Qu(E)RIST                50   =                             0.0               0.0     50.0
  22  2  AAAIIVZ   6L IZA(R)                    15   =                             0.0               0.0    100.0
  23  1  NO        2L NO                        10   =                             0.0               0.0    100.0
-Player 1: 12 moves, engine's choice 9 times, total win% lost 10.1, spread lost 7.5 (0.6 per move)
-Player 2: 11 moves, engine's choice 7 times, total win% lost 4.6, spread lost 1.4 (0.1 per move)
+Player 1: 12 moves, engine's choice 10 times, total win% lost 8.7, spread lost 17.5 (1.5 per move)
+Player 2: 11 moves, engine's choice 8 times, total win% lost 4.2, spread lost 0.1 (0.0 per move)
 (? = cost 2-5% win probability, ?? = more than 5%, (?) = that much, but within the margin of error)
 
 The moves that cost most:
- 19  player 1 with EHNQRST played J9 EH for 30: 5.2% to win. Stronger:
-       9E N(A)H                     21    13.4%   +7.5 points
-       2L SHR(I)                    29    12.8%   +12.3 points
- 20  player 2 with AAFIJUV played 14A FUJ(I) for 28: 87.9% to win. Stronger:
-       G12 JAV(A)                   15    91.9%   +2.8 points
+ 19  player 1 with EHNQRST played J9 EH for 30: 1.4% to win. Stronger:
+       A11 (H)ETHS                  36     9.1%   +18.7 points
+       2L SHR(I)                    29     9.5%   +12.4 points
+       10H H(E)N                     8     8.6%   +1.8 points
+ 20  player 2 with AAFIJUV played 14A FUJ(I) for 28: 88.8% to win. Stronger:
+       G12 JAV(A)                   15    93.0%   +1.8 points
+       13F JIV(E)                   15    89.7%   -5.6 points
 To look at one again: gcg example.gcg N, then go 30 include MOVE.
 ```
 
@@ -281,8 +282,8 @@ Tilefish uses every core; `threads 4` limits it to four.
 - Before the bag is empty every number is an estimate from random draws, and assumes that the
   opponent plays much as Tilefish does.
 - It looks at the thirty most promising plays by `static`, so a quiet fishing or blocking play may be
-  missing: ask for it with `go 20 include MOVE`. With 2 to 7 tiles in the bag `go` tries every
-  legal play, as far as the time allows; its first line says how many.
+  missing: ask for it with `go 20 include MOVE`. With 2 to 7 tiles in the bag `go` and `review` try every
+  legal play, as far as the time allows; the first line of `go` says how many.
 - With one tile in the bag it tries the forty most promising plays, and does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.
