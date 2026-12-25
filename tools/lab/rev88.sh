@@ -92,6 +92,21 @@ elif [ "$1" = heap2 ]; then
     d=web/dist; [ $v = old ] && d=/tmp/oldtree/web/dist; [ $v = less ] && d=/tmp/lesstree/web/dist
     echo "=== $v: 8 threads, 5 s a turn, as the page's champion"; timeout 900 node tools/lab/rev88_heap.js $d 9 5 8 ${SEED:-101} 2>&1 | tee out/heap-$v.txt | cut -c1-420
   done
+elif [ "$1" = repair ]; then  # two repairs tried: the engine made anew for each game (job 0), twice the memory (job 1)
+  git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+  (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
+  . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
+  if [ "$JOB" = 0 ]; then
+    python3 - <<'PY'
+s = open("tilefish.cpp", encoding="utf-8").read()
+a = """      if (!args.empty()) rng.seed_with(std::strtoull(args[0].c_str(), nullptr, 10));\n      game.reset(rng);\n"""
+assert s.count(a) == 1
+open("tilefish.cpp", "w", encoding="utf-8").write(s.replace(a, a.replace("      game.reset(rng);", "      engine.reset();\n      game.reset(rng);")))
+PY
+  else sed -i 's/MAXIMUM_MEMORY=1GB/MAXIMUM_MEMORY=2GB/' web/build.sh; fi
+  git diff --stat
+  sh web/build.sh > out/build.txt 2>&1 || { tail -30 out/build.txt; exit 1; }
+  for s in 101 11; do echo "=== repair $JOB, games from $s"; timeout 420 node tools/lab/rev88_heap.js web/dist 8 5 8 $s 2>&1 | tee out/heap-$s.txt | cut -c1-420; done
 elif [ "$1" = web ]; then
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
