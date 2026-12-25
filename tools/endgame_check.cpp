@@ -6,8 +6,8 @@
 // scoreless turns, are each solved six times: on 1 to 64 threads, with small and large tables, and
 // with the root's moves in other orders (set_trial).  A plain alpha-beta search over all legal
 // moves, which shares nothing with the solver but the move generator, gives the true value.
-// Checked: the value, the best move, that the list of the root's moves holds every legal move once,
-// and that no move is worth more than the list says.  Three more solves are cut off by the clock at
+// Checked: the value, the best move, that the list of the root's moves holds every legal move and
+// nothing else, and that no move is worth more than the list says.  Three more solves are cut off by the clock at
 // some moment: what one of them calls proven has to be true all the same.
 //
 //   g++ -O2 -std=c++17 -pthread tools/endgame_check.cpp -o endgame_check
