@@ -25,7 +25,7 @@ using namespace tf;
 namespace {
 
 std::map<std::string, double> opt = {{"k1", 10}, {"n1", 90}, {"k2", 30}, {"n2", 600}, {"peg2", 0.15}, {"nodes", 1500}, {"nodes2", 15000},
-                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"lot", 16}, {"jscale", 0.03}, {"jp", 1}, {"s2", 4}, {"s2deals", 100}, {"cands", 30}, {"note", 0}, {"more", 0}};
+                                     {"safe", 40}, {"long", 6}, {"b", 500}, {"b2", 150}, {"decided", 5}, {"scale", 1}, {"batch", 14}, {"deals", 40}, {"each", 5}, {"table", 0}, {"jfrac", 3}, {"jdeals", 200}, {"roll", 10000}, {"only", -1}, {"lot", 16}, {"jscale", 0.03}, {"jp", 1}, {"s2", 4}, {"s2deals", 100}, {"cands", 30}, {"note", 0}, {"more", 0}, {"inner", 0}, {"wide", 0.5}, {"lead", 6}, {"statics", 336}};
 
 SimParams champion(int deals, u64 seed) {
   EngineConfig cfg;
@@ -1163,6 +1163,95 @@ struct Banked {
   std::vector<double> ms;
 };
 
+// What better play-outs say of the first moves of `widen` and of the judged ones, deal by deal, and what they cost.
+void inner(const App& app, const std::vector<Banked>& all, int threads) {
+  using Effort = LateSolver::Effort;
+  const int K = (int)opt.at("deals");
+  // depth, nodes, decided, turns, nested, replies, draws
+  const std::vector<std::pair<const char*, Effort>> style = {
+      {"eg", {2, 600, 3, 1, 0, 10, 8}},      {"egdeep", {4, 3000, 4, 1, 0, 10, 8}},   {"first", {2, 600, 3, 1, 1, 10, 8}},
+      {"full", {2, 600, 3, 1, 1000, 10, 8}}, {"small", {2, 600, 3, 1, 1000, 5, 4}},   {"turns", {2, 600, 3, 7, 1000, 10, 8}},
+      {"wide", {2, 600, 3, 1, 1000, 20, 16}}, {"quick", {0, 200, 3, 1, 1000, 10, 8}}};
+  std::vector<std::unique_ptr<Engine>> engine;
+  for (int t = 0; t < threads; ++t) engine.emplace_back(new Engine(&app.lex, &app.leaves, &app.wm));
+  std::mutex mu;
+  std::printf("{\"styles\":[");
+  for (size_t a = 0; a < style.size(); ++a) std::printf("%s\"%s\"", a ? "," : "", style[a].first);
+  std::printf("]}\n");
+  const double t0 = now_s();
+  parallel(all.size(), threads, [&](size_t i, int t) {
+    const Banked& B = all[i];
+    LateSolver& L = engine[(size_t)t]->late();
+    const Simulator& S = *L.sim_;
+    EngineConfig cfg;
+    std::string err;
+    EngineConfig::parse("champion", cfg, err);
+    SimParams sp = cfg.sim;
+    sp.threads = 1;
+    sp.time_limit = opt.at("wide");
+    sp.seed = mix64(B.seed * 77 ^ (u64)B.id) | 1;
+    const SimResult R = S.widen(B.P, sp, nullptr, 1000);
+    int kinds = 0;
+    for (int l = 0; l < NLET; ++l) kinds += B.P.rack.c[l] + B.P.unseen.c[l] > 0;
+    if (kinds > 16 || R.cands.empty()) return;
+    std::vector<size_t> pick;  // the first few, and all that were judged
+    for (size_t c = 0; c < R.cands.size(); ++c) {
+      bool have = c < (size_t)opt.at("lead");
+      for (const auto& v : B.v) have |= v.known && v.m.same_as(R.cands[c].move);
+      if (have) pick.push_back(c);
+    }
+    L.P_ = &B.P;
+    L.end_ = 1e18;
+    L.pool_ = B.P.rack;
+    L.pool_.add_all(B.P.unseen);
+    L.get_helpers(1);
+    auto& h = *L.helpers_[0];
+    std::vector<double> ms(style.size() + 1, 0);
+    std::string out;
+    float top = -1e9f;
+    for (const auto& c : R.cands) top = std::max(top, c.static_eq);
+    for (size_t c : pick) {
+      const SimCandidate& x = R.cands[c];
+      const auto C = L.as_cand(B.P, x.move);
+      out += fmt("%s{\"m\":\"%s\",\"r\":%d,\"left\":%d,\"nt\":%d,\"type\":%d,\"sc\":%d,\"eq\":%.2f,\"n\":%d,\"w\":%.5f,\"e\":%.2f,\"post\":%.5f,\"uw\":%.5f", c == pick[0] ? "" : ",",
+                 move_str(B.P.board, x.move).c_str(), (int)c, C.left, x.move.type == MT_PLACE ? (int)x.move.ntiles : 0, (int)x.move.type, (int)x.move.score, x.static_eq - top, x.n,
+                 x.mean_win(), x.mean_eq(), x.post, Simulator::unseen_worth(B.P, x.move, top));
+      for (const auto& v : B.v)
+        if (v.known && v.m.same_as(x.move)) out += fmt(",\"judge\":[%.5f,%.2f,%.5f]", v.win, v.points, v.soft);
+      out += ",\"s\":[";
+      const double t1 = now_s();
+      const int more = (int)opt.at("statics");
+      for (int k = 0; k < more; ++k) {  // static play-outs, by the final spread
+        const int e = L.play_out(h, C, LateSolver::deal_set(B.P, sp.seed, k, nullptr));
+        out += fmt("%s%d", k ? "," : "", e);
+      }
+      ms[0] += now_s() - t1;
+      out += "],\"v\":[";
+      for (size_t a = 0; a < style.size(); ++a) {
+        out += a ? ",[" : "[";
+        for (int k = 0; k < K; ++k) {
+          const double t2 = now_s();
+          double w = 0;
+          bool sure = false;
+          L.verdict(h, C, LateSolver::deal_set(B.P, sp.seed, k, nullptr), style[a].second, w, sure);
+          ms[a + 1] += now_s() - t2;
+          out += fmt("%s%d", k ? "," : "", (int)std::lround(100 * w));
+        }
+        out += "]";
+      }
+      out += "]}";
+    }
+    std::string cost;
+    for (size_t a = 0; a < ms.size(); ++a) cost += fmt("%s%.4f", a ? "," : "", 1000 * ms[a] / (double)pick.size() / (a ? K : opt.at("statics")));
+    out = fmt("{\"s\":%d,\"i\":%d,\"bag\":%d,\"w\":%.4f,\"spread\":%d,\"jd\":%d,\"best\":\"%s\",\"ms\":[%s],\"c\":[", (int)B.seed, B.id, B.bag, B.weight, B.P.spread(), B.n,
+              B.v[(size_t)B.best].text.c_str(), cost.c_str()) + out + "]}\n";
+    std::lock_guard<std::mutex> lock(mu);
+    std::fputs(out.c_str(), stdout);
+    std::fflush(stdout);
+  });
+  std::fprintf(stderr, "done after %.0f s\n", now_s() - t0);
+}
+
 int bank(const App& app, const char* file, int piece, int pieces, int threads, const std::vector<std::string>& names,
          const std::vector<EngineConfig>& ask) {
   std::vector<Banked> all;
@@ -1214,6 +1303,10 @@ int bank(const App& app, const char* file, int piece, int pieces, int threads, c
     all.push_back(B);
   }
   std::fprintf(stderr, "%d turns, %d not read\n", (int)all.size(), bad);
+  if (opt.at("inner") > 0) {
+    inner(app, all, threads);
+    return 0;
+  }
   std::vector<std::unique_ptr<Engine>> engine;
   std::vector<std::unique_ptr<Tools>> tools;
   for (int t = 0; t < threads; ++t) {
@@ -1366,7 +1459,8 @@ int main(int argc, char** argv) {
   std::streambuf* const buf = std::cout.rdbuf(nullptr);
   if (!app.load_lexicon(argv[2], true)) return 1;
   std::cout.rdbuf(buf);
-  if (mode == "bank") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..."
+  if (mode == "inner") opt["inner"] = 1;
+  if (mode == "bank" || mode == "inner") {  // LEXICON FILE PIECE PIECES THREADS "SPEC;SPEC..."
     if (argc < 8) return 2;
     std::vector<std::string> names;
     std::vector<EngineConfig> ask;

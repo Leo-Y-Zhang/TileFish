@@ -18,8 +18,9 @@ sub("const bool fixed = p.max_nodes > 0;", "const bool fixed = p.max_nodes > 0 &
 sub("  const Rack* pool = nullptr;\n", "  const Rack* pool = nullptr;\n  int base = 0, safe = 0;\n")
 stop = "      const bool last = all_exact || now_s() > deadline_;\n"
 sub(stop, stop[:-2] + " || (p.safe && depth >= 2 && (depth >= 4 ? 2 : 1) * std::abs(p.base + it_val) >= p.safe);\n")
-at = s.index("\n private:\n", s.index("class Simulator {"))  # the lab plays single play-outs
-s = s[:at] + "\n public:\n" + s[at + 11:]
+for name in ("class Simulator {", "class LateSolver {"):  # the lab plays single play-outs
+    at = s.index(name); end = s.index("\n};\n", at)
+    s = s[:at] + s[at:end].replace("\n private:\n", "\n public:\n").replace("class LateSolver {\n", "class LateSolver {\n public:\n") + s[end:]
 open("/tmp/engine.cpp", "w", encoding="utf-8").write(s)
 PY
 [ -x late ] || g++ -O3 -march=native -std=c++17 -pthread -DENGINE='"/tmp/engine.cpp"' tools/lab/late.cpp -o late
@@ -27,6 +28,15 @@ mode=$1; shift
 if [ "$mode" = bank ]; then
   gzip -dc tools/lab/bank.tsv.gz | awk -F'\t' -v s="${2:-}" -v h="${HALF:-}" '(s == "" || index(s, $1)) && (h == "" || int($2 / 100) % 2 == h)' > bank.tsv
   ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl; wc -l out/bank-$JOB.jsonl; exit
+fi
+# late.sh few "SPECS": players on the judged turns with 5 to 7 tiles in the bag (bank57.tsv.gz knows more values); HALF=0 or 1
+# late.sh inner [KEY=VALUE...]: what better play-outs say of the first moves of `widen` there, deal by deal
+if [ "$mode" = few ] || [ "$mode" = inner ]; then
+  B=tools/lab/bank57.tsv.gz; [ -f $B ] || B=tools/lab/bank.tsv.gz
+  gzip -dc $B | awk -F'\t' -v h="${HALF:-}" -v b="${BAGS:-567}" 'index(b, $3) && (h == "" || int($2 / 100) % 2 == h)' > bank.tsv; wc -l bank.tsv
+  if [ $mode = few ]; then ./late bank "$LEXFILE" bank.tsv $JOB $JOBS 4 "$1" > out/bank-$JOB.jsonl
+  else ./late inner "$LEXFILE" bank.tsv $JOB $JOBS 4 "champion:time=1" "$@" > out/inner-$JOB.jsonl; fi
+  wc out/*; exit
 fi
 # late.sh mid SEED GAMES SECS "SPECS" [KEY=VALUE...]: a random turn with 8 to 20 tiles in the bag of each game, and players on them
 # late.sh midbank FILE.tsv.gz "SPECS" [KEY=VALUE...]: players on such turns that were judged before (tools/lab/mid.py adds up); HALF=0 or 1: even or odd games
