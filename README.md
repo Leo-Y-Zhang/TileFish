@@ -979,6 +979,8 @@ and `benchendgame` measure speed on fixed positions.
   four. It asks the endgame search who wins after each of the leading plays, for the 36, 120 or 330 sets of tiles that the bag may hold.
   Together with the choice among all plays it scored 50.58% (50.42 to 50.73) at 1 s and 50.78% (50.56 to 51.00) at 3 s
   against the engine before both, from positions with 2 to 7 tiles in the bag ([section 27](experiments/README.md)).
+* **The browser version no longer runs out of memory on eight cores.** Every search thread remembered up to 95 MB of plays, twice over, and after the
+  ends of a few games the engine reached the browser's limit and had to be started again. More than two threads now share what two may remember.
 
 ## What changed from 2.2 to 2.2.4
 

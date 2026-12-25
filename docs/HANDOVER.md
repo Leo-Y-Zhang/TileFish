@@ -7,7 +7,8 @@ are new. `Simulator::widen` chooses among all legal moves with 2 to 7 tiles: sta
 `LateSolver` (§13b) chooses with 2 or 3 tiles if there is a second for the move, and with 4 if there are three seconds of thread time: all sets of tiles the bag may hold, static
 play-outs first, then the endgame solver, which is asked only who wins (`EndgameParams::decided`). Hints, reviews and questions about a named move still use the old
 simulation there, so they can call a move of the engine a mistake. Play-outs from 20 tiles between 1 and 3 s (section 25) are in the code but off
-(`EngineConfig::out_from`): two of their four matches had not ended.
+(`EngineConfig::out_from`): two of their four matches had not ended. The endgame solvers
+of many threads share what they may remember (`EndgameSolver::share`): with 8 threads the browser build used to reach its 1 GB after a few games; `web/memory.js` checks it.
 
 **23 December: the search for the best play rewritten (2.6 to 3.8 times as fast, the same play).**
 `MoveGen::generate_best`, which play-outs call all the time, gives bit for bit what it gave
