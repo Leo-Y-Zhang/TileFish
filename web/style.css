@@ -230,11 +230,6 @@ summary::-webkit-details-marker { display: none; }
 .toast { position: absolute; left: 50%; bottom: 74px; box-shadow: 0 10px 24px -10px rgba(0,0,0,.5); transform: translate(-50%, 8px); opacity: 0; background: var(--ink); color: var(--paper); padding: 7px 12px; border-radius: 7px; font-size: 13.5px; pointer-events: none; transition: opacity .18s, transform .18s; white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; z-index: 5; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.ok { background: var(--accent); color: var(--accent-ink); }
-.foot-report { margin: 0 0 8px; font-size: 14px; color: var(--ink-2); }
-.report-kinds { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
-.report-kinds .ctl { text-decoration: none; color: var(--ink); }
-.report-text { margin: 0 0 8px; padding: 10px 12px; max-height: 32vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
-  font: 12px/1.6 ui-monospace, Consolas, Menlo, monospace; color: var(--ink-2); border: 1px solid var(--line); border-radius: 9px; }
 .foot { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); line-height: 1.6; }
 
 /* ---------- sheets ---------- */

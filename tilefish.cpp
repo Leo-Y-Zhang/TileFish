@@ -83,9 +83,6 @@
  * =====================================================================================
  */
 
-// The number of the release.  Program, page, SIU and .github/workflows/release.yml all take it from here (docs/HANDOVER.md, "How to make a release").
-#define TILEFISH_VERSION "2.2.6"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -640,7 +637,7 @@ class Lexicon {
     std::vector<std::string> words;
     std::string line;
     while (std::getline(in, line)) {
-      size_t a = 0;  // the mark that some editors put before UTF-8
+      size_t a = 0;
       while (a < line.size() && std::isspace((unsigned char)line[a])) ++a;
       if (a == line.size() || line[a] == '#') continue;
       size_t b = a;
@@ -5870,7 +5867,7 @@ class EndgameSolver {
 
   // Test hook: what happens seldom with several workers, all the time.  1: every move counts as one that another worker is
   // at; 2: the best four moves at the root come in the wrong order, so that the workers find better ones for each other.
-  // With both the others help from the start, however short the solve.  Neither may change what a solve proves.  0: as usual.
+  // Neither may change what a solve proves.  0: as usual.
   void set_trial(int trial) { trial_ = trial; }
 
   // `me` is the side to move.
@@ -6759,7 +6756,7 @@ class EndgameSolver {
         if (who && std::abs(p.lead + round_.value) >= p.decided[(size_t)std::min(round_.depth, 7)]) return;  // beyond doubt
         root = round_.root;
       }
-      if (get_help && (trial_ || now_s() - t0 > SHARE_AFTER)) {
+      if (get_help && now_s() - t0 > SHARE_AFTER) {
         (*get_help)();
         get_help = nullptr;
       }
@@ -9548,19 +9545,6 @@ struct App {
   // Folders that hold Tilefish's own data files (the current one, then the program's).
   std::vector<std::string> data_dirs{""};
 
-  // The two editions players bring themselves, by the name of the file (CSW2024.txt is CSW24 too), and how many words they have.
-  struct Edition {
-    const char* name;
-    const char* year;  // the other way to write it
-    const char* title;
-    size_t words;
-  };
-  static const Edition* edition(const std::string& list) {
-    static const Edition known[] = {{"CSW24", "CSW2024", "Collins 2024", 280887}, {"NWL23", "NWL2023", "NWL 2023", 196601}};
-    for (const Edition& e : known)
-      if (starts_with(to_upper(list), e.name) || starts_with(to_upper(list), e.year)) return &e;
-    return nullptr;
-  }
   bool load_lexicon(const std::string& path, bool auto_data) {
     std::string err;
     const double t0 = now_s();
@@ -9575,9 +9559,6 @@ struct App {
     engine.reset();
     std::cout << fmt("lexicon %s: %zu words, %zu graph nodes, %s in %.1fs\n", lex.name.c_str(), lex.nwords, lex.nodes.size(),
                      kwg ? "loaded" : "built", now_s() - t0);
-    const Edition* const ed = edition(lex.name);
-    if (ed && lex.nwords != ed->words)
-      std::cout << fmt("note: %s has %zu words and this file %zu: it may be another edition, or not complete\n", ed->title, ed->words, lex.nwords);
     if (auto_data) {
       std::string stem = path;
       const size_t dot = stem.find_last_of('.');
@@ -9588,7 +9569,11 @@ struct App {
       // player's own copy of CSW24, saved as CSW24.txt or CSW2024.txt, say) in the current
       // folder or the program's.
       std::vector<std::string> stems{stem};
-      for (const std::string& dir : data_dirs) stems.push_back(dir + (ed ? ed->name : lex.name));
+      std::string canon = to_upper(lex.name);
+      if (starts_with(canon, "CSW24") || starts_with(canon, "CSW2024")) canon = "CSW24";
+      else if (starts_with(canon, "NWL23") || starts_with(canon, "NWL2023")) canon = "NWL23";
+      else canon = lex.name;
+      for (const std::string& dir : data_dirs) stems.push_back(dir + canon);
       bool leaves_found = false, win_found = false;
       for (const std::string& st : stems) {
         for (const char* ext : {".leaves", ".klv2", ".klv"}) {
@@ -9647,25 +9632,6 @@ struct App {
     if (game.over) std::cout << "Game over.\n";
   }
 
-  // What a report needs, to be pasted into a form of .github/ISSUE_TEMPLATE.  Nothing is sent from here.
-  void print_report() {
-#if defined(_WIN32)
-    const char* const on = "Windows";
-#elif defined(__APPLE__)
-    const char* const on = "macOS";
-#elif defined(__EMSCRIPTEN__)
-    const char* const on = "a browser";
-#else
-    const char* const on = "Linux";
-#endif
-    std::cout << "Something wrong, or an idea?  Open https://github.com/TilefishDev/TileFish/issues/new/choose\n"
-                 "and paste these lines into the form (it is public, and needs a free GitHub account):\n\n"
-              << "Tilefish " TILEFISH_VERSION " on " << on << fmt(", %zu-bit, %d threads\n", 8 * sizeof(void*), threads);
-    if (!lex.loaded()) return;
-    std::cout << fmt("Word list: %s, %zu words\n", lex.name.c_str(), lex.nwords);
-    std::cout << "Position: " << to_cgp(game, lex.name, game.bag.n > 0) << "\n";
-  }
-
   void print_help() {
     std::cout << R"(Tilefish commands
   Setup
@@ -9679,8 +9645,6 @@ struct App {
     threads N             worker threads (now )" << threads << R"()
     player SPEC           engine settings, e.g. champion, sim, static, champion:time=20
     color on|off          ANSI colours in the board display
-    report                something wrong, or an idea: where to write, and the lines to paste there
-    version               the version of this program
   Play
     play [SPEC] [first|second]    play a game against the engine in this terminal
   Analysis (the current position)
@@ -11237,8 +11201,6 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       return true;
     }
     if (cmd == "help" || cmd == "?" || cmd == "h") print_help();
-    else if (cmd == "version") std::cout << "Tilefish " TILEFISH_VERSION "\n";
-    else if (cmd == "report") print_report();
     else if (cmd == "lexicon" || cmd == "lex") {
       if (args.empty()) std::cout << (lex.loaded() ? "lexicon: " + lex.name + fmt(" (%zu words)\n", lex.nwords) : "no lexicon\n");
       else load_lexicon(rest, true);
@@ -13372,7 +13334,7 @@ class Siu {
   }
 
   void hello() {
-    say("id name Tilefish " TILEFISH_VERSION "\nid author the Tilefish authors\nid protocol siu 0.3\n"
+    say("id name Tilefish 2.2\nid author the Tilefish authors\nid protocol siu 0.3\n"
         "capability gen sim infer endgame auto stream stop seed top\n"
         "option name Lexicon type string default " + lexicon_ + "\n"
         "option name DataPath type string default\n"
@@ -13823,10 +13785,7 @@ int main(int argc, char** argv) {
     else if (a == "--threads" || a == "-t") app.threads = to_int(next(), 1, MAX_THREADS);
     else if (a == "--color" || a == "--colour") app.color = true;
     else if (a == "--quiet" || a == "-q") quiet = true;
-    else if (a == "--version" || a == "-V") {
-      std::cout << "Tilefish " TILEFISH_VERSION "\n";
-      return 0;
-    } else if (a == "--help" || a == "-h") {
+    else if (a == "--help" || a == "-h") {
       std::cout << "usage: tilefish [--lexicon FILE(.txt|.kwg)] [--leaves FILE] [--win FILE] [--threads N] [--color] [--quiet] "
                    "[COMMAND...]\n"
                    "Without a command, starts the interactive prompt (type help).  Commands separated by ';'.\n"
@@ -13846,7 +13805,7 @@ int main(int argc, char** argv) {
   // Programs that speak SIU start an engine without arguments and send "siu" first, before anything is printed.
   std::string line;
   const bool piped = cmds.empty() && !quiet && input_is_piped();
-  if (piped) std::cerr << "Tilefish " TILEFISH_VERSION " - type a command, or help\n";  // a person in Git Bash has a pipe here as well
+  if (piped) std::cerr << "Tilefish 2.2 - type a command, or help\n";  // a person in Git Bash has a pipe here as well
   const bool peeked = piped && std::getline(std::cin, line);
   if ((peeked && trim(line) == "siu") || (cmds.size() == 1 && cmds[0] == "siu")) {
     const std::string self = argc > 0 ? argv[0] : "";
@@ -13858,7 +13817,7 @@ int main(int argc, char** argv) {
   std::streambuf* saved = nullptr;
   std::ostringstream sink;
   if (quiet) saved = std::cout.rdbuf(sink.rdbuf());  // silence start-up messages
-  std::cout << "Tilefish " TILEFISH_VERSION " - crossword game engine (" << app.threads << " threads)\n";
+  std::cout << "Tilefish 2.2 - crossword game engine (" << app.threads << " threads)\n";
   if (lexpath.empty()) {
     // A tournament lexicon placed in the folder wins over the bundled ENABLE list.  The
     // folder is the current one or else the program's own, since a program started by

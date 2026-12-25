@@ -52,9 +52,7 @@ hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a
 CODE=$(cat tilefish.cpp web/index.html web/style.css web/app.js web/boot.js web/worker.js web/build.sh | hash)
 DATA=$(cd "$OUT/data" && cat ENABLE.kwg ENABLE.klv2 ENABLE.win OXENDICT.kwg OXENDICT.klv2 OXENDICT.win CEL.kwg CEL.klv2 CEL.win CSW24.klv2 CSW24.win NWL23.klv2 NWL23.win | hash)
 sed -e "s|href=\"style.css\"|href=\"style.css?v=$CODE\"|" -e "s|src=\"app.js\"|src=\"app.js?v=$CODE\"|" -e "s|src=\"boot.js\"|src=\"boot.js?v=$CODE\"|" web/index.html > "$OUT/index.html"
-RELEASE=$(tr -d '\r' < tilefish.cpp | sed -n 's/^#define TILEFISH_VERSION "\([0-9.]*\)".*/\1/p')
-sed -e "s|^const VERSION = \"\";|const VERSION = \"?v=$CODE\&d=$DATA\";|" -e "s|^const RELEASE = \"\";|const RELEASE = \"$RELEASE\";|" web/app.js > "$OUT/app.js"
-[ -n "$RELEASE" ] && grep -q "^const RELEASE = \"$RELEASE\";" "$OUT/app.js" || { echo "error: could not set the release"; exit 1; }
+sed -e "s|^const VERSION = \"\";|const VERSION = \"?v=$CODE\&d=$DATA\";|" web/app.js > "$OUT/app.js"
 grep -q "style.css?v=$CODE" "$OUT/index.html" && grep -q "app.js?v=$CODE" "$OUT/index.html" && grep -q "boot.js?v=$CODE" "$OUT/index.html" &&
   grep -q "^const VERSION = \"?v=$CODE&d=$DATA\";" "$OUT/app.js" || { echo "error: could not set the version"; exit 1; }
 echo "built $OUT (version $CODE, data $DATA)"

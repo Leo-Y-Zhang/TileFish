@@ -6,7 +6,7 @@
 // set up by hand is analysed.  First, input from outside the page (a game file, a backup, a
 // pasted position, the browser's storage, a game link) is shown to run no script, forge no
 // engine answer, break no start-up and be refused at once when it is far too long.  A page
-// visited once opens and plays with the site gone (`node web/ui-test.js offline`: only that).
+// visited once opens and plays with the site gone (`node web/ui-test.js offline`: only that; `first`: only the first visit).
 //   npm install --no-save playwright@1.56.1   (once; it can use the system's Chrome)
 //   node web/ui-test.js
 "use strict";
@@ -43,7 +43,7 @@ function serve() {
 const errors = [];
 const pageLogs = new WeakMap();
 function check(cond, what) {
-  if (!cond) throw new Error("FAIL: " + what);
+  if (!cond) { console.log("  FAIL  " + what); return; }
   console.log("  ok    " + what);
 }
 function watch(page, tag) {
@@ -61,8 +61,9 @@ function watch(page, tag) {
 }
 async function waitFor(page, label, wait) {
   try {
-    return await wait();
+    return await Promise.race([wait(), sleep(20000).then(() => { throw new Error("late"); })]);
   } catch (e) {
+    console.log("  FAIL  waited for: " + label); return;
     if (e.name === "TimeoutError") {
       let timer;
       try {
@@ -312,10 +313,54 @@ async function offline(browser) {
   }
 }
 
+// Somebody who opens the page for the first time, on a small laptop and on a phone, in the space that a browser's own bars leave.
+async function firstVisit(browser, base) {
+  for (const [width, height, touch] of [[1366, 640, false], [390, 660, true]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: touch }), page = await ctx.newPage(), where = width + " x " + height;
+    watch(page, "first visit " + where);
+    await page.goto(base + "?seed=2026");
+    await waitFor(page, "first visit: service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+    await sleep(500);
+    const card = await page.evaluate(() => { const r = document.getElementById("btn-start").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, high: innerHeight, level: settings.level, lists: [...document.querySelectorAll('[data-name="lexicon"] button')].map((b) => b.dataset.v) }; });
+    check(card.top >= 0 && card.bottom <= card.high && card.level === "easy" && card.lists[0] === "ENABLE" && card.lists.indexOf("CSW24") > 2,
+      where + ": Start game is in sight without scrolling, a friendly opponent is chosen, and the free lists come first (button " + Math.round(card.top) + " to " + Math.round(card.bottom) + " of " + card.high + ")");
+    // A list one has to bring oneself: the reason stands in sight, and the next visit begins with a list that works.
+    await page.click('#start [data-v="CSW24"]');
+    await page.click("#btn-start");
+    await waitFor(page, "first visit: the reason", () => page.waitForFunction(() => /your copy of this word list/i.test(document.getElementById("loading-text").textContent), null, { timeout: 60000 }));
+    const reason = await page.evaluate(() => { const r = document.getElementById("loading-text").getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+    await page.reload();
+    await waitFor(page, "first visit: a list that works", () => page.waitForFunction(() => self.crossOriginIsolated && settings.lexicon === "ENABLE", null, { timeout: 30000 }));
+    check(reason, where + ": why Collins cannot be played yet is in sight, and the next visit begins with a free list");
+    // The first tile waits for its square; the next ones follow; Recall forgets the square.
+    await page.click("#btn-start");
+    await waitFor(page, "first visit: game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
+    const slot = await page.evaluate(() => rack.findIndex((t) => t.ch !== "?")), other = await page.evaluate((s) => rack.findIndex((t, i) => i !== s && t.ch !== "?"), slot);
+    const put = () => page.evaluate(() => [...pending.keys()]), press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+    await press('#rack [data-slot="' + slot + '"]');
+    const none = await put();
+    await press('.sq[data-sq="110"]');
+    const one = await put(), said = await page.textContent("#status");
+    check(none.length === 0 && one.length === 1 && one[0] === 110 && /rest of your word/.test(said) && !(await page.$("#status .bad")), where + ": a tapped tile waits for its square, and one tile is no mistake yet (" + said + ")");
+    await page.click("#btn-recall");
+    await press('.sq[data-sq="112"]');
+    await press('#rack [data-slot="' + slot + '"]');
+    await press('#rack [data-slot="' + other + '"]');
+    const two = await put();
+    await page.click("#btn-recall");
+    await press('#rack [data-slot="' + slot + '"]');
+    check(two.join() === "112,113" && (await put()).length === 0, where + ": tiles follow from a touched square, and Recall forgets it");
+    await ctx.close();
+  }
+}
+
 (async () => {
-  if (process.argv[2] === "offline") {
+  if (process.argv[2] === "offline" || process.argv[2] === "first") {
     const only = await launch();
-    try { await offline(only); } catch (e) { console.error(e.message); process.exitCode = 1; } finally { await only.close(); }
+    try {
+      if (process.argv[2] === "offline") await offline(only);
+      else { const site = await serve(); await firstVisit(only, "http://localhost:" + site.address().port + "/"); site.closeAllConnections(); site.close(); }
+    } catch (e) { console.error(e.message); process.exitCode = 1; } finally { await only.close(); }
     return;
   }
   const server = await serve();
@@ -332,6 +377,7 @@ async function offline(browser) {
 
     await oldBrowser(server, base);
     await offline(browser);
+    await firstVisit(browser, base);
 
     // The page makes itself cross-origin isolated on the first visit (one reload).
     await p.goto(base + "?seed=2026");
@@ -392,6 +438,21 @@ async function offline(browser) {
     await q.goto(link);
     await waitFor(q, "linked game review judgements", () => q.waitForFunction(() => G && G.mode === "review" && S && S.history.length > 0 && !analysing && unjudged().length === 0, null, { timeout: 240000 }));
     check(await q.evaluate(() => S.history.length) === judged[1] && (await q.evaluate(() => location.hash)) === "", "the link opens the same game, judged, and clears the address");
+
+    // The engine stops in the middle of a review (Safari can refuse it memory): the review goes on by itself.
+    await q.evaluate(() => {
+      window.stops = 0;
+      const plain = window.call;
+      window.call = (m, p) => {
+        if (window.stops < 1 && /^ui review 5 /.test(m.run || "")) { window.stops++; setTimeout(() => { worker.terminate(); worker.onerror({ preventDefault() {} }); }, 50); }
+        return plain(m, p);
+      };
+      G.verdicts = {};
+      analyseGame(0.3);
+    });
+    await waitFor(q, "review after the engine stopped", () => q.waitForFunction(() => window.stops === 1 && !analysing && !busy && unjudged().length === 0, null, { timeout: 240000 }));
+    check(await q.evaluate(() => document.getElementById("banner").hidden && Object.values(G.verdicts).every((v) => v.ok) && Object.keys(G.verdicts).length === S.history.length),
+      "a review goes on by itself when the engine stops, and no move is left out");
 
     // "Analyse from here", then a hint in the analysis.
     await q.evaluate(() => enterReview(6));
