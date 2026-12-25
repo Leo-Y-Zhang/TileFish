@@ -32,27 +32,24 @@ r() { local n=$1 e=$2; shift 2; timeout $LIM "/tmp/$e" ENABLE.txt /tmp/pos.tsv "
 git show $S:web/build.sh | sed '/EXPORT_NAME=Tilefish /d' > web/build.sh
 git show $S:web/memory.js > web/memory.js
 sh web/build.sh > out/build.txt 2>&1 || tail -5 out/build.txt
-mkdir -p /tmp/small /tmp/old
-tar --exclude=.git --exclude=out -cf /tmp/all.tar . && tar -xf /tmp/all.tar -C /tmp/small && tar -xf /tmp/all.tar -C /tmp/old
-(cd /tmp/small && sed -i 's/MAXIMUM_MEMORY=1GB/MAXIMUM_MEMORY=320MB/' web/build.sh && sh web/build.sh > b.txt 2>&1 || tail -5 b.txt) & w1=$!
-(cd /tmp/old && cp /tmp/before.cpp tilefish.cpp && sh web/build.sh > b.txt 2>&1 || tail -5 b.txt) & w2=$!
-wait $w1 $w2 $q1 $q2 $q3; say "browser builds and first checks done"
+mkdir -p /tmp/old
+tar --exclude=.git --exclude=out -cf /tmp/all.tar . && tar -xf /tmp/all.tar -C /tmp/old
+(cd /tmp/old && rm -rf web/dist && cp /tmp/before.cpp tilefish.cpp && sh web/build.sh > b.txt 2>&1; tail -1 b.txt; cmp web/dist/tilefish-mt.wasm $OLDPWD/web/dist/tilefish-mt.wasm) & w2=$!
+wait $w2 $q1 $q2 $q3; say "browser builds and first checks done"
 { r tiny_solve8 tiny solve 8 12; } & q1=$!
 { r tiny_solve64 tiny solve 64 12; } & q2=$!
 { r tiny_bag8 tiny bag 8 4; r tsan_bag8 tsan bag 8 3; } & q3=$!
 { r tiny_bag64 tiny bag 64 4; r tsan_bag64 tsan bag 64 2; } & q4=$!
 wait $q1 $q2 $q3 $q4; say "second checks done"
-# web/memory.js: does it fail when it should?
-sed 's/player champion:time=5/player champion:tme=5/' web/memory.js > web/memory_nosearch.js
-diff web/memory.js web/memory_nosearch.js
-(timeout 165 node web/memory_nosearch.js 2 > out/js_nosearch.txt 2>&1; echo "exit $?" >> out/js_nosearch.txt) & j0=$!
-js=""
-for s in 11 12 14; do
-  (a=$SECONDS; cd /tmp/small && timeout 165 node web/memory.js 2 $s > /tmp/js_small$s.txt 2>&1; echo "exit $? after $((SECONDS - a)) s" >> /tmp/js_small$s.txt) & js="$js $!"
+# speed with the normal limits, by the share: the same nodes, alone on the machine
+gzip -dc tools/lab/eg_twoblanks.tsv.gz > /tmp/two.tsv
+for f in pos two; do for T in 1 8 16 64 256 1; do
+  e=40; [ $f = two ] && e=$(( $(wc -l < /tmp/two.tsv) / 25 + 1 ))
+  NODES=1500 timeout 60 /tmp/norm ENABLE.txt /tmp/$f.tsv fixed $T $e > out/speed_${f}_$T.txt 2> out/speed_${f}_$T.err; echo "speed $f, as with $T threads: exit $?, $(tail -1 out/speed_${f}_$T.err), same answers as with 1: $(cmp -s out/speed_${f}_1.txt out/speed_${f}_$T.txt && echo yes || echo no)"
+done; done; say "speed done"
+for k in 1 2 3 4 5 6; do
+  (cd /tmp/old && timeout 170 node web/memory.js 3; echo "exit $?") > out/js_old$k.txt 2>&1; echo "before, run $k: $(tr '\n' ' ' < out/js_old$k.txt | cut -c1-330)"
+  [ $k -gt 3 ] && continue
+  (timeout 170 node web/memory.js 3; echo "exit $?") > out/js_new$k.txt 2>&1; echo "new, run $k: $(tr '\n' ' ' < out/js_new$k.txt | cut -c1-330)"
 done
-wait $j0 $js; cp /tmp/js_small*.txt out/
-for f in out/js_*.txt; do echo "== $f"; tail -4 "$f" | cut -c1-300; done; say "memory.js mutants done"
-h() { echo "== $1 $2 threads"; LIST=$1 timeout 170 node tools/lab/heap.js web/dist 3 5 $2 11 2>&1 | tee -a out/heap_$1_$2.txt | cut -c1-260; }
-h ENABLE 3; h OXENDICT 3; h OXENDICT 8; say "heaps done"
-(cd /tmp/old && timeout 170 node web/memory.js 3; echo "exit $?") 2>&1 | tee out/js_old.txt | tail -5
 say end

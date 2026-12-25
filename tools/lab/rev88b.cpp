@@ -14,7 +14,7 @@ int main(int argc, char** argv) {
   Rng rng(1);
   if (mode == "bag") {
     PreEndgameSolver one(&app.lex, &app.leaves);
-    Simulator sim(&app.lex, &app.leaves);
+    Simulator sim(&app.lex, &app.leaves, &app.wm);
     LateSolver late(&app.lex, &app.leaves, &sim, &one);
     EndgameSolver es(&app.lex, 18);
     es.beside(T);
@@ -57,6 +57,8 @@ int main(int argc, char** argv) {
   EndgameSolver es(&app.lex, 18);
   if (mode != "solve") es.beside(T);
   int n = 0, bad = 0, done = 0;
+  double spent = 0;
+  long total = 0;
   for (std::string line; std::getline(in, line);) {
     const size_t t = line.find('\t');
     if (t == std::string::npos || n++ % every) continue;
@@ -75,17 +77,20 @@ int main(int argc, char** argv) {
     }
     EndgameParams ep;
     if (mode == "fixed") {  // the same work whatever is remembered: value, nodes and move have to be the same
-      ep.max_nodes = 60;
+      ep.max_nodes = std::getenv("NODES") ? std::atoi(std::getenv("NODES")) : 60;
     } else {
       if (P.rack.n + P.unseen.n > 9) continue;
       ep.time_limit = 8;
       ep.threads = T;
     }
     const EndgameResult er = es.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+    spent += er.seconds;
+    total += er.nodes;
     if (mode == "fixed") std::printf("%d %d %d %d %ld %s\n", i, (int)er.solved, er.value, er.depth, er.nodes, move_str(P.board, er.best).c_str());
     else std::printf("%d %d %d\n", i, (int)er.solved, er.value);
     std::fflush(stdout);
   }
+  if (mode == "fixed") std::fprintf(stderr, "seconds %.2f nodes %ld\n", spent, total);
   if (mode == "lists") std::printf("lists: %d positions, %d mismatches\n", done, bad);
   return 0;
 }
