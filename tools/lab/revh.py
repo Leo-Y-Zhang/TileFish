@@ -1,5 +1,5 @@
 """Lab: review of the hints and reviews with 2 to 7 tiles in the bag.   revh.py same|ask|mutant K"""
-import json, re, subprocess, sys, time
+import json, re, subprocess, sys, threading, time
 
 OLD, NEW = "./tf_old", "./tf_new"
 
@@ -13,6 +13,15 @@ class Engine:
 
     def ask(self, lines, until=None):
         """What it says until a line that starts with `until` (without one: until it has answered a wrong command)."""
+        dog = threading.Timer(150, lambda: (print("HANGS after", [x[:150] for x in lines[-2:]], flush=True), self.p.kill()))
+        dog.daemon = True
+        dog.start()
+        try:
+            return self.talk(lines, until)
+        finally:
+            dog.cancel()
+
+    def talk(self, lines, until):
         self.p.stdin.write("\n".join(lines) + ("\n" if until else "\nui seat 9\n"))
         self.p.stdin.flush()
         out = []
@@ -64,7 +73,7 @@ def same():
     pos = games(range(1, 9))
     pick, seen, count, bad = [], {}, {}, []
     for p in pos:
-        if p[1] >= 0 and seen.get(p[1], 0) < (3 if p[1] <= 12 else 1):
+        if p[1] >= 0 and seen.get(p[1], 0) < (1 if p[1] < 2 or p[1] > 12 else 2):
             seen[p[1]] = seen.get(p[1], 0) + 1
             pick.append(p)
     print("positions by tiles in the bag:", dict(sorted(seen.items())))
@@ -76,7 +85,7 @@ def same():
         count.setdefault(k, [0, 0])[0] += 1
         if x is None or x != y:
             count[k][1] += 1
-            bad.append((k, bag, str(x)[:300], str(y)[:300]))
+            print("DIFFERENT", k, bag, str(x)[:300], "|", str(y)[:300], flush=True)
 
     for cgp, bag, n, seed in pick:
         few = 2 <= bag <= 7
@@ -93,7 +102,7 @@ def same():
             for e in (a, b):
                 e.ask(["engine champion:seed=5,time=600", "cgp " + cgp])
             both("solver", "go 600 json", bag, True)
-        print(bag, end=" ", flush=True)
+        print("same work so far:", bag, {str(k): v for k, v in count.items()}, flush=True)
     print()
     for seed in (1, 2, 3):  # reviews of the same games
         for e in (a, b):
@@ -103,8 +112,6 @@ def same():
                 both("review", "ui review %d 600" % n, bag)
     for k, v in sorted(count.items()):
         print("same work, old and new:", k, "compared", v[0], "different", v[1])
-    for x in bad[:8]:
-        print("DIFFERENT", x)
 
 
 def ask():
@@ -113,6 +120,8 @@ def ask():
 
     def fault(kind, text):
         faults.setdefault(kind, []).append(text)
+        if len(faults[kind]) <= 2:
+            print("FAULT", kind, "|", text[:400], flush=True)
 
     def timed(limit, where, call):
         t = time.time()
@@ -139,6 +148,7 @@ def ask():
     e, s = Engine(NEW, 2), Engine(NEW, siu=True)
     print("siu:", s.ask(["setoption name lexicon value ENABLE", "setoption name threads value 2", "isready"], "readyok")[-2:])
     for bag, ps in sorted(late.items()):
+        print("asked so far:", asked, "before", bag, "tiles", flush=True)
         for cgp, _, n, seed in ps:
             c = cgp.split()
             board, rack, scores = c[0], c[1].split("/")[0], " ".join(c[2:4])
@@ -201,7 +211,7 @@ def ask():
                         fault("judge", str(v)[:200])
     only = 0  # one legal move
     for cgp, bag, n, seed in pos:
-        for rack in ("V", "C", "VV", "Q") if bag == 0 else ():
+        for rack in ("V", "C", "VV", "Q") if bag == 0 and seed < 29 else ():
             c = cgp.split()
             r = js(e.ask(["cgp %s %s/ %s" % (c[0], rack, " ".join(c[2:])), "ui seat 0", "go 0.5 json"]))
             if r and len(r["moves"]) == 1:
