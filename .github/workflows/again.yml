@@ -1,11 +1,12 @@
 name: again
-# Starts a run again whose only trouble was that GitHub had no machine for a job. That ended many runs of the self-test and
-# the release in December 2026, on macOS: after about 15 minutes GitHub gives such a job up and notes "The job was not
+# Starts a run again whose only trouble was that GitHub had no machine for a job. That ended many runs of the self-test in
+# December 2026, on macOS: after about 15 minutes GitHub gives such a job up and notes "The job was not
 # acquired by Runner of type hosted even after multiple attempts". A job that failed by itself, or that somebody cancelled,
-# is left as it is; one that began a step had a machine, whatever it wrote. It starts a run again twice at most.
+# is left as it is; one that began a step had a machine, whatever it wrote. It starts a run again twice at most. A release
+# is not among them: whether publishing goes on is for a person to say.
 on:
   workflow_run:
-    workflows: [selftest, release, nightly]
+    workflows: [selftest, nightly]
     types: [completed]
 permissions:
   actions: write

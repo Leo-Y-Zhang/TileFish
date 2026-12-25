@@ -14,7 +14,8 @@ concurrency:
   group: selftest-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 jobs:
-  # A pull request that touches only texts and the record of experiments needs no builds; skipped jobs count as passed.
+  # A pull request that touches only texts and the record of experiments needs no builds; skipped jobs count as passed (no check is
+  # required by name on main: a skipped matrix would not report its jobs' names).
   what:
     runs-on: ubuntu-latest
     outputs:
@@ -26,10 +27,12 @@ jobs:
       - id: w
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          ONTO: ${{ github.base_ref }}
         run: |
-          if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
+          # No base: a push to main, or started by hand. Onto another branch: it may bring main more than the change itself.
+          if [ -z "$BASE" ] || [ "$ONTO" != main ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
           git diff --name-only --no-renames "$BASE...HEAD" > changed.txt # a program renamed to a text still counts
-          if grep -Evq '^(experiments|results)/|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
+          if grep -Evq '^experiments/.*\.jsonl(\.gz)?$|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
   build-and-test:
     needs: what
     if: needs.what.outputs.code == 'true'

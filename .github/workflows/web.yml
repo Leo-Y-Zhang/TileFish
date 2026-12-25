@@ -24,10 +24,12 @@ jobs:
       - id: w
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          ONTO: ${{ github.base_ref }}
         run: |
-          if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
+          # No base: a push to main, or started by hand. Onto another branch: it may bring main more than the change itself.
+          if [ -z "$BASE" ] || [ "$ONTO" != main ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
           git diff --name-only --no-renames "$BASE...HEAD" > changed.txt # a program renamed to a text still counts
-          if grep -Evq '^(experiments|results)/|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
+          if grep -Evq '^experiments/.*\.jsonl(\.gz)?$|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
   build:
     needs: what
     if: needs.what.outputs.code == 'true'
