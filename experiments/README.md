@@ -2030,10 +2030,28 @@ The other two are played after them, and only if condition 1 is met.
 Condition 2 asks for no harm, not for proof. If only 2 s fails, the change is made for searches of 1 s to less than 2 s, and the text says so. Otherwise nothing is changed. Whatever is played is reported. A gain of 0.2 points in a
 hundred shows in the first condition with a chance of about 97 in 100, one of 0.15 with 83 in 100, one of 0.1 with 49 in 100.
 
-### Section 25 on 25 December 2026, 00:01: the first condition is met, the rest is still being played
+### Results of section 25 (25 December 2026): all three conditions are met, and the change is the default
 
-`late-out-1s`, both halves counted together as registered: 160,000 games, **50.17%** (50.06 to 50.28), -0.5 points a game (-0.6 to -0.3), no late move on either side ([a](https://github.com/TilefishDev/TileFish/actions/runs/51584686910), [b](https://github.com/TilefishDev/TileFish/actions/runs/51614813554);
-logs `late-out-1s-a.jsonl.gz` and `late-out-1s-b.jsonl.gz`). The matches at 2 s and over whole games have not ended, so nothing is decided: the change is in the engine, but off (`EngineConfig::out_from`).
+All four matches were played to full size, 192,000 games, without an illegal move or a crash. Logs without the moves of the games: `late-out-*.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before |
+|---|---|---|---|---|
+| `late-out-1s`, both halves ([a](https://github.com/TilefishDev/TileFish/actions/runs/51584686910), [b](https://github.com/TilefishDev/TileFish/actions/runs/51614813554)) | 160,000 | **50.17%** (50.06 to 50.28) | -0.5 (-0.6 to -0.3) | 0 and 0 |
+| [`late-out-2s`](https://github.com/TilefishDev/TileFish/actions/runs/51657962100) | 20,000 | 50.18% (49.86 to 50.49) | -0.5 (-0.9 to -0.1) | 0 and 0 |
+| [`late-out-games-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51657966344), whole games | 12,000 | 50.17% (49.54 to 50.79) | -0.7 (-1.8 to +0.4) | 0 and 0 |
+
+1. The interval of the two halves together lies above 50%. The first half was not looked at before the second had ended.
+2. The lower ends at 2 s and over whole games, 49.86% and 49.54%, are above 49.7% and 49.3%. These two matches show no harm; a gain of their own they do not prove.
+3. No move was late on either side.
+
+**What it is worth.** Little, and at 1 s it is proven: 0.17 points in a hundred, where the two studies had promised 0.40 and 0.32. The games are won by a little less, half a point of score: the play-outs to the end
+choose for the win, not for the points. It acts only where time times threads lies between 1 s and 3 s, so not at the times the browser version's champion has by default. All matches were played with one thread each;
+with several threads and the same product (0.5 s on four, say) it acts too, and that was not measured.
+
+**The engine that has it now is not the one that played.** Between the two came the choice among all moves with 2 to 7 tiles in the bag, the solver and the repair of the memory (sections 26 and 27), which act only
+with 7 tiles or fewer. With a clock that counts work instead of time (`tools/lab/same.sh` on the branch `lab-fts`) the two were compared on 307 positions at 1 and at 2 s: the same answer in every number in all 534
+with 8 tiles or more, one or none in the bag, other numbers only with 2 to 7. Against the version on the page (`0d8bfb0`), at 0.3, 1 and 3 s, it differs only at 1 s with 8 to 20 tiles, where it chose another move in 39 of 94
+positions; one answer among the 100 with more tiles ended one play-out sooner by the rounding of that clock, with the same move ([run](https://github.com/TilefishDev/TileFish/actions/runs/51698719777)).
 
 ## 26. Two to seven tiles in the bag: a choice among all legal moves (registered 24 December 2026, 18:20, before any game)
 
@@ -2172,7 +2190,7 @@ Both matches were played to full size, 59,904 games, without an illegal move or 
 At 1 s it shows with every number of tiles: 51.22% from positions with 2, 50.55% with 3, 50.49, 50.62, 50.52 and 50.50% with 4 to 7. The trial games had said 50.62%. At 3 s it is 51.35, 50.48, 50.91, 50.40, 50.82 and 50.93%
 with 2 to 7. All three conditions are met.
 
-**What is the default now.** The engine that played has the play-outs of section 25 switched on, the default has them off until that section is decided. They act only with 8 tiles or more in the bag, which no position of these matches has: with a clock that counts
+**What is the default now.** The engine that played has the play-outs of section 25 switched on, the default had them off until that section was decided; since 25 December they are on. They act only with 8 tiles or more in the bag, which no position of these matches has: with a clock that counts
 work instead of time (`tools/lab/same.sh` on the branch `lab-fts`) both versions gave the same answer in every number in each of the 111 positions with 2 to 7 tiles, 18 with one and 181 with none that were tried, at 1 and at 3 s ([run](https://github.com/TilefishDev/TileFish/actions/runs/51672038148)).
 In the same way the engine was compared with the one that won section 26, at 0.1, 0.3 and 0.9 s and with fixed work: 12,652 answers to 3,163 positions, the same in every number ([run](https://github.com/TilefishDev/TileFish/actions/runs/51671584247)).
 

@@ -981,6 +981,8 @@ and `benchendgame` measure speed on fixed positions.
   against the engine before both, from positions with 2 to 7 tiles in the bag ([section 27](experiments/README.md)).
 * **The browser version no longer runs out of memory on eight cores.** Every search thread remembered up to 95 MB of plays, twice over, and after the
   ends of a few games the engine reached the browser's limit and had to be started again. More than two threads now share what two may remember.
+* **Searches of 1 to 3 seconds of one thread's time play out to the end from 20 tiles in the bag** instead of 7: 50.17% (50.06 to 50.28) over
+  160,000 games at 1 s a move on one thread ([section 25](experiments/README.md)). Shorter and longer ones, hints and reviews are as before.
 
 ## What changed from 2.2 to 2.2.4
 
