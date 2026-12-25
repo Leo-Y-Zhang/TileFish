@@ -33,7 +33,7 @@ jobs:
   build:
     needs: what
     if: needs.what.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright's WebKit runs on this one
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
@@ -54,6 +54,11 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --silent playwright@1.56.1
           node web/ui-test.js
+      - name: Safari's engine judges moves with few tiles in the bag
+        timeout-minutes: 12
+        run: |
+          npx playwright install --with-deps webkit > webkit.txt 2>&1 || { tail -20 webkit.txt; exit 1; }
+          node web/webkit.js
       - name: Native and browser builds agree on fixed work
         run: |
           g++ -O2 -std=c++17 -pthread tilefish.cpp -o tf_native

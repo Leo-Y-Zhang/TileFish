@@ -18,13 +18,13 @@ const NOTES = {
   CSW24: "Collins Scrabble Words 2024, the list of WESPA, the ABSP and the World Championship. It is HarperCollins' copyright, so Tilefish does not provide it: if you have a copy you are entitled to use (a word list, one word per line, or a .kwg file), load it here. It stays on this device.",
   NWL23: "The NASPA Word List 2023, North America's tournament list. It is NASPA's copyright, so Tilefish does not provide it: if you have a copy you are entitled to use (a word list, one word per line, or a .kwg file), load it here. It stays on this device.",
   CEL: "The Common English Lexicon: about 68,000 everyday words, without the obscure ones tournament lists allow. A free list (MIT licence) that comes with Tilefish, good for friendly games and new players.",
-  ENABLE: "A free public-domain list that comes with Tilefish.",
+  ENABLE: "A free North American list, 168,551 words long. The lists of clubs and tournaments, NWL and Collins, have more words.",
   OXENDICT: "British English in Oxford spelling (realize, colour), a free list that comes with Tilefish. Built from the English Speller Database: not the Oxford English Dictionary's own list.",
   beginner: "Plays short, everyday words, scores modestly and rarely bingos: a gentle game for learning.",
   easy: "A friendly club player: sound moves, the odd bingo, and now and then a slip.",
-  casual: "Plays at once, from its evaluation of each move, with an endgame search. Already strong.",
-  strong: "Simulates its 15 best candidates up to 600 times each: about a second a move on one core, less on several.",
-  champion: "Its full search, up to 10 seconds a move (about half that on a multi-core device, searching more).",
+  casual: "Plays at once, judging each move as it stands, and works out the end of the game. Already strong.",
+  strong: "Thinks ahead for up to a second or so before each move. Hard to beat.",
+  champion: "The strongest: up to 10 seconds a move, about half that on a device with several cores.",
   play: "A game against Tilefish with no help. Your clock keeps running if you switch tabs.",
   practice: "Against Tilefish with hints, take-backs and a pause button. Games where you use them are marked as assisted.",
   duo: "Two people at one screen. The rack is hidden between turns.",
@@ -37,7 +37,7 @@ const NOTES = {
 // phony): Tilefish, which knows every word, challenges it off and the turn scores nothing.
 // The player may challenge Tilefish's plays; Tilefish plays only words in the list, so such
 // a challenge fails and costs what the rules say.  Words are not marked as they are placed.
-const RULES_NAME = { checked: "Casual", naspa: "NASPA rules", wespa: "WESPA rules" };
+const RULES_NAME = { checked: "Friendly", naspa: "NASPA rules", wespa: "WESPA rules" };
 const RULES_NOTE = {
   checked: "Words are checked as you place them: a word not in the list cannot be played, so there are no phonies and no challenges.",
   naspa: "North American tournament rules. You may play a word that is not in the list; Tilefish challenges it off and you score nothing that turn. You may challenge Tilefish's plays: with Collins an unsuccessful challenge gives it 5 points a word, otherwise it costs your turn (double challenge). Words are not marked as you place them.",
@@ -95,8 +95,8 @@ function thinkSecs(x) {
   const v = +x;
   return x == null || x === "" || !Number.isFinite(v) || v <= 0 ? "" : String(Math.min(60, Math.max(0.5, v)));
 }
-const settings = {
-  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, "strong"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
+const settings = {  // (until 2.2.5 the level was Strong if nobody had chosen one: it stays so for somebody with finished games from then)
+  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, store.get("stats") ? "strong" : "easy"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
   clock: pick("clock", ["0", "5", "10", "15", "25", "custom"], "0"), customMin: String(Math.max(1, Math.min(120, +store.get("customMin", "20") || 20))),
   first: pick("first", ["first", "second", "alternate"], "first"), overtime: pick("overtime", ["naspa", "wespa", "flag"], "naspa"),
   think: thinkSecs(store.get("think", "")), theme: pick("theme", ["system", "light", "dark"], "system"),
@@ -111,8 +111,10 @@ applyTheme();
 
 // ---------- engine ----------
 const ENGINE_OK = typeof WebAssembly === "object" && typeof Worker === "function";
+const RELEASE = "";  // and the number of the release, from tilefish.cpp
 const VERSION = "";  // web/build.sh sets "?v=CODE&d=DATA", passed on to the worker's files
 let worker = null, nextId = 1, waiting = new Map(), loadedLex = null, epoch = 0;
+let held = null;  // the game (G) that is in the engine
 // Search threads the engine got (worker.js: one per core where the page is cross-origin
 // isolated).  With several, timed searches are shortened and still search more than one
 // core did in the full time: the levels answer sooner, and hints, ratings, reviews and
@@ -126,17 +128,32 @@ function startWorker() {
   worker.onmessage = (e) => {
     const m = e.data, w = waiting.get(m.id);
     if (!w) return;
+    if (m.stopped) return engineStopped();
     if (m.progress != null) { if (w.progress) w.progress(m.progress, m); return; }
     waiting.delete(m.id);
     if (m.threads) engineThreads = m.threads;
     if (m.error) w.reject(new Error(m.error)); else w.resolve(m.out);
   };
-  worker.onerror = (e) => {
-    e.preventDefault();
-    for (const w of waiting.values()) w.reject(new Error("the engine stopped"));
-    waiting.clear();
-    engineFailed("The engine stopped unexpectedly.");
-  };
+  worker.onerror = (e) => { e.preventDefault(); engineStopped(); };
+}
+// It is not used again: whatever comes next, Retry or another game, starts a fresh one and loads the word list.
+function engineStopped() {
+  dropWorker();
+  for (const w of waiting.values()) w.reject(new Error("the engine stopped"));
+  waiting.clear();
+  engineFailed("The engine stopped unexpectedly.");
+}
+function freshEngine() {
+  epoch++;
+  for (const w of waiting.values()) w.reject(new Error("cancelled"));
+  waiting.clear();
+  dropWorker();
+  startWorker();
+  busy = false;
+}
+function dropWorker() {
+  if (worker) { worker.onmessage = worker.onerror = null; worker.terminate(); }  // what it still has to say is about the old game
+  worker = loadedLex = held = null;
 }
 // A command for the engine is one command on one line: the engine takes ';' between
 // commands, and ui() reads the last line of an answer as the answer, so text with either
@@ -145,6 +162,12 @@ const ONE_COMMAND = /^[^;\x00-\x1f\x7f]*$/;
 function call(msg, progress) {
   return new Promise((resolve, reject) => {
     if (msg.run != null && (typeof msg.run !== "string" || !ONE_COMMAND.test(msg.run))) { reject(new Error("not a command the engine takes")); return; }
+    if (!worker && msg.run != null) {  // the engine has stopped, and the game shown is in no other yet
+      reject(new Error("the engine stopped"));
+      engineFailed("The engine stopped unexpectedly.");
+      return;
+    }
+    if (!worker) startWorker();
     const id = nextId++;
     waiting.set(id, { resolve, reject, progress });
     worker.postMessage(Object.assign({ id }, msg));
@@ -165,9 +188,8 @@ async function loadLexicon(lex, progress) {
     timer = setTimeout(() => {
       for (const w of waiting.values()) w.reject(new Error("the word list stopped loading; check the connection and try again"));
       waiting.clear();
-      worker.terminate();
+      dropWorker();
       startWorker();
-      loadedLex = null;
     }, STALL_MS);
   };
   arm();
@@ -198,21 +220,23 @@ async function refreshOnDevice() {
 }
 window.addEventListener("online", () => { if (!$("start").hidden) syncStart(); });
 window.addEventListener("offline", () => { if (!$("start").hidden) syncStart(); });
-// Throw away the running search (if any) and rebuild the engine's game from the record.
+// Throw away the running search (if any) and rebuild the engine's game from the record.  Null: something newer took its place.
 async function restartEngine() {
-  epoch++;
-  for (const w of waiting.values()) w.reject(new Error("cancelled"));
-  waiting.clear();
-  if (worker) worker.terminate();
-  startWorker();
-  loadedLex = null;
-  busy = false;
+  freshEngine();
   const my = epoch;
+  busy = true;  // a move made now would get between those of the record
   setStatus("Restarting the engine", "thinking");
-  await loadLexicon(G.lexicon);
-  const st = await replay();
-  if (my !== epoch) return null;
-  return st;
+  try {
+    await loadLexicon(G.lexicon);
+    const st = my === epoch ? await replay() : null;
+    if (my !== epoch) return null;
+    busy = false;
+    return st;
+  } catch (e) {
+    if (my !== epoch) return null;
+    busy = false;
+    throw e;
+  }
 }
 // Rebuilds the game in the engine: an idle engine (as on a page just opened, which
 // started its engine and word list early) is kept; one still searching is restarted.
@@ -793,6 +817,8 @@ function pendingStatus() {
   if (checked.words && checked.words.length && bd && (checked.ok || /lexicon/.test(checked.error || ""))) return wordChips(bd, checked);
   if (checked.ok) return "<b>" + esc(pretty(mv.text)) + "</b> scores " + int(checked.score) + ".";
   if (tournament() && isPhonyError(checked)) return "<b>" + esc(pretty(mv.text)) + "</b>" + (bd ? " scores " + int(bd.total) : "") + ".";
+  // One tile is a word begun, no mistake.
+  if (pending.size === 1) return /cent(re|er)|middle/.test(checked.error) ? "Now the rest of your word. The first word covers the middle square." : "Now the rest of your word.";
   return '<span class="bad">' + esc(capital(checked.error)) + "</span>";
 }
 // The words a move forms, each with its points and the bonus squares it uses, worked out
@@ -994,6 +1020,7 @@ function recall() {
 }
 function advanceCursor() {
   if (!cursor) return;
+  cursor.offered = false;
   const step = cursor.down ? N : 1;
   let s = cursor.sq;
   while (occupied(s)) {
@@ -1039,6 +1066,7 @@ function showState(state, mover) {
   const plan = sameView && mover != null && !humanSide(mover) && !state.over && pending.size ? [...pending.entries()] : [];
   const kept = sameView ? rack.filter((r, i) => r && (plan.length || !r.used) && !xsel.has(i)) : [];
   S = state;
+  held = G;
   shownBoard = state.board;
   rack = rackFrom(state, kept.map((r) => ({ ch: r.ch, id: r.id })));
   pending = new Map();
@@ -1104,9 +1132,9 @@ async function playPhony(text) {
   busy = true;
   renderControls();
   let r;
-  try { r = await ui("phony " + text); } catch (e) { busy = false; if (my === epoch) engineFailed(e.message); return; }
+  try { r = await ui("phony " + text); } catch (e) { if (my === epoch) engineFailed(e.message); return; }
+  if (my !== epoch) return;  // (`busy` is then about something newer)
   busy = false;
-  if (my !== epoch) return;
   if (!r.ok) { toast(capital(r.error)); render(); return; }
   hidePanels();
   $("rating").hidden = true;
@@ -1172,13 +1200,14 @@ async function challenge(only) {
   render();
 }
 async function playMove(text) {
+  if (busy) return;
   const my = epoch, mover = S.turn;
   busy = true;
   renderControls();
   let r;
-  try { r = await ui("move " + text); } catch (e) { busy = false; if (my === epoch) engineFailed(e.message); return; }
-  busy = false;
+  try { r = await ui("move " + text); } catch (e) { if (my === epoch) engineFailed(e.message); return; }
   if (my !== epoch) return;
+  busy = false;
   if (!r.ok) { toast(capital(r.error)); render(); return; }
   hidePanels();
   $("rating").hidden = true;
@@ -2014,12 +2043,16 @@ function wireCoach(v, k) {
 function analyseFromReview(k) {
   const v = verdictAt(k);
   if (!rvBoards || !rvBoards[k]) return;
+  const [you, them] = scoresBefore(k);
+  openSetup({ board: rvBoards[k], rack: v ? v.rack : "", you, them });
+}
+function scoresBefore(k) {  // the mover's, the other's
   const side = moverOf(k), score = [0, 0], seen = [false, false];
   for (let i = k - 1; i >= 0 && !(seen[0] && seen[1]); i--) {
     const s = moverOf(i);
     if (!seen[s]) { score[s] = S.history[i].total; seen[s] = true; }
   }
-  openSetup({ board: rvBoards[k], rack: v ? v.rack : "", you: score[side], them: score[1 - side] });
+  return [score[side], score[1 - side]];
 }
 function startExplore(k) {
   const v = verdictAt(k);
@@ -2146,7 +2179,7 @@ async function analyseGame(sec, keep) {
   if (!S || busy) return;
   if (G.gcg == null && !G.record.length) return;
   await reviewBoards();
-  const my = epoch;
+  let my = epoch;
   busy = true;
   if (!keep) G.verdicts = {};
   G.noVerdict = {};  // why a move could not be judged (an imported record without its racks)
@@ -2157,7 +2190,17 @@ async function analyseGame(sec, keep) {
   renderReviewPanel();
   for (let i = 0; i < todo.length; i++) {
     let r;
-    try { r = await ui("review " + todo[i] + " " + secsFor(sec)); } catch (e) { return; }
+    for (let tries = 1; !r; tries++) {
+      try { r = await ui("review " + todo[i] + " " + secsFor(sec)); } catch (e) {
+        if (my !== epoch) return;
+        // A fresh engine goes on at the same move; a move that stops it twice stays without a verdict.
+        $("banner").hidden = true;
+        try { if (!(await restartEngine())) return; } catch (err) { analysing = null; renderReviewPanel(); return engineFailed(err.message); }
+        my = epoch;
+        busy = true;
+        if (tries > 1) r = { ok: false, error: "the engine stopped" };
+      }
+    }
     if (my !== epoch) return;
     if (r.ok) G.verdicts[todo[i]] = r; else G.noVerdict[todo[i]] = r.error;
     analysing.done = i + 1;
@@ -2365,7 +2408,7 @@ async function openPuzzle(daily, kind, day) {
   $("puzzle").hidden = false;
   $("puzzle").innerHTML = '<div class="panel-head"><span>' + puzzleName(daily, kind) + '</span></div><div class="puzzle-body"><p class="dim">Setting up the position…</p></div>';
   await withLoading(lex, async () => {
-    if (wasBusy) await restartEngine();  // (resetView has cleared busy)
+    if (wasBusy && !(await restartEngine())) return;  // (resetView has cleared busy)
     epoch++;
     const my = epoch;
     busy = true;
@@ -2379,12 +2422,13 @@ async function openPuzzle(daily, kind, day) {
       pz = kind === "endgame" ? await findEndgame(base, !!daily) : await findPuzzle(base);
       if (pz && daily && kind === "endgame" && my === epoch) saveDailyEndgame(lex, key, pz);
     }
-    busy = false;
     if (my !== epoch) return;
+    busy = false;
     if (!pz) throw new Error("no puzzle could be set up; try again");
     G.seed = pz.seed;
     G.human = pz.turn;
     G.record = pz.moves.map((m, i) => ({ move: m, side: i % 2, used: [0, 0] }));
+    G.puzzle.at = G.record.length;
     G.puzzle.answer = pz.hint.moves[0].move;
     G.puzzle.alts = pz.hint.moves.slice(0, 5);
     G.puzzle.line = pz.hint.exact && pz.hint.line ? pz.hint.line : null;
@@ -2404,8 +2448,8 @@ async function puzzleCheck() {
   let r;
   const eg = pz.kind === "endgame";
   try { r = await ui("review " + k + " " + (eg ? 6 : secs(1.5))); } catch (e) { return; }
-  busy = false;
   if (my !== epoch || G.mode !== "puzzle") return;
+  busy = false;
   pz.tries++;
   pz.last = r.ok ? r : null;
   const cls = r.ok ? classify(r) : null;
@@ -3010,7 +3054,8 @@ async function tap(from) {
   if (from.slot != null) {
     const i = from.slot;
     if (exchanging) { if (xsel.has(i)) xsel.delete(i); else xsel.add(i); }
-    else if (cursor && !occupied(cursor.sq) && canArrange()) { if (await place(i, cursor.sq)) { advanceCursor(); checkPending(); } }
+    // Onto the square the player has touched.  The one in the middle that a game begins with is there for the keyboard only.
+    else if (cursor && !cursor.offered && !occupied(cursor.sq) && canArrange()) { if (await place(i, cursor.sq)) { advanceCursor(); checkPending(); } }
     else selected = selected === i ? -1 : i;
     render();
     if (selected >= 0 && canArrange()) setStatus("Now click a square for " + (rack[i].ch === "?" ? "the blank" : esc(rack[i].ch)) + ".");
@@ -3037,7 +3082,7 @@ boardEl.addEventListener("click", async (e) => {
   }
   if (occupied(sq)) return;
   if (selected >= 0) { if (await place(selected, sq)) { render(); checkPending(); } return; }
-  cursor = cursor && cursor.sq === sq ? { sq, down: !cursor.down } : { sq, down: false };
+  cursor = cursor && cursor.sq === sq && !cursor.offered ? { sq, down: !cursor.down } : { sq, down: false };
   hidePanels();
   render();
 });
@@ -3067,14 +3112,14 @@ document.querySelectorAll(".sheet").forEach((sheet) => {
       const back = sheetOpener.get(sheet);
       sheetOpener.delete(sheet);
       const inside = document.activeElement === document.body || sheet.contains(document.activeElement);
-      if (sheet.id === "games" || sheet.id === "help") { if (back && back.isConnected && inside) back.focus({ preventScroll: true }); }
+      if (sheet.id === "games" || sheet.id === "help" || sheet.id === "report") { if (back && back.isConnected && inside) back.focus({ preventScroll: true }); }
       else if (sheet.contains(document.activeElement)) document.activeElement.blur();
     }
   }).observe(sheet, { attributes: true, attributeFilter: ["hidden"] });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Tab") return;
-  const sheet = [...document.querySelectorAll(".sheet")].find((x) => !x.hidden);
+  const sheet = [...document.querySelectorAll(".sheet")].filter((x) => !x.hidden).pop();  // the uppermost
   if (!sheet) return;
   const items = visibleIn(sheet);
   if (!items.length) return;
@@ -3084,10 +3129,11 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 // ---------- keyboard ----------
-const sheetOpen = () => ["start", "end", "blank-picker", "handover", "games", "help"].some((id) => !$(id).hidden);
+const sheetOpen = () => ["start", "end", "blank-picker", "handover", "games", "help", "report"].some((id) => !$(id).hidden);
 document.addEventListener("keydown", (e) => {
   if (sheetOpen()) {
     if (e.key === "Escape") {
+      if (!$("report").hidden) { $("report").hidden = true; return; }  // it may lie on another card
       for (const id of ["games", "help", "end"]) $(id).hidden = true;
       if (!$("start").hidden && !$("btn-start-close").hidden) $("btn-start-close").click();
     }
@@ -3185,7 +3231,7 @@ function animateRack(before) {
 
 // ---------- buttons ----------
 $("btn-shuffle").onclick = shuffle;
-$("btn-recall").onclick = () => { recall(); render(); };
+$("btn-recall").onclick = () => { recall(); cursor = null; selected = -1; render(); };
 $("btn-play").onclick = submit;
 $("btn-hint").onclick = () => hint();
 $("btn-exchange").onclick = () => { recall(); hidePanels(); exchanging = !exchanging; xsel = new Set(); cursor = null; render(); };
@@ -3230,19 +3276,73 @@ $("btn-install").onclick = async () => {
   p.prompt();
   try { await p.userChoice; } catch (e) { /* dismissed */ }
 };
+// ---------- report a problem ----------
+// The card shows the lines a report needs, word for word, and opens one of GitHub's forms (.github/ISSUE_TEMPLATE) with them
+// filled in.  The page itself sends nothing.  The engine is not asked, since it may be what broke; the rack is the player's own.
+const FORMS = "https://github.com/TilefishDev/TileFish/issues/new";
+function reportText() {
+  const cgp = (board, rack, own, other) => board.map((row) => row.replace(/\.+/g, (m) => String(m.length))).join("/") + " " + rack + "/ " + own + "/" + other + " 0";
+  const lines = ["Tilefish " + (RELEASE || "(not built)") + " on the page" + VERSION.replace(/^\?v=(\w+).*$/, ", build $1")];
+  if (G) lines.push("Game: " + describe(G));
+  if (G && G.puzzle) lines.push("Puzzle: " + [G.puzzle.kind || "move", G.puzzle.daily || "", "seed " + G.puzzle.seed, "turn " + G.puzzle.turn].filter(Boolean).join(", "));
+  const k = reviewAt - 1, v = G && k >= 0 ? verdictAt(k) : null;  // the review speaks of the move last made on its board
+  if (v) {
+    lines.push("Position: " + cgp(rvBoards[k], v.rack, ...scoresBefore(k)));
+    lines.push("Review: move " + (k + 1) + ", played " + v.played + ", Tilefish's choice " + v.best + ", " + (100 * v.winLoss).toFixed(1) + "% lost");
+  } else if (G && reviewAt >= 0 && rvBoards) {
+    lines.push("Position: " + cgp(rvBoards[Math.max(0, k)], "", ...(k < 0 ? [0, 0] : scoresBefore(k))));
+    lines.push("Review: " + (k < 0 ? "before the first move" : "move " + (k + 1) + ", " + S.history[k].move + ", not judged"));
+  } else if (S && S.board) {
+    lines.push("Position: " + cgp(S.board, S.rack, S.you, S.bot));
+    const last = S.history && S.history[S.history.length - 1];
+    if (last) lines.push("Last move: " + last.move);
+  }
+  lines.push("Browser: " + navigator.userAgent + ", " + innerWidth + " x " + innerHeight + ", " + (engineThreads || "no") + " engine threads");
+  return lines.join("\n");
+}
+function openReport() {
+  let text;
+  try { text = reportText(); } catch (e) { text = "Tilefish " + RELEASE + " on the page\nThe page could not describe its position: " + e.message; }
+  $("report-text").textContent = text;
+  $("report").querySelectorAll("[data-form]").forEach((a) => { a.href = FORMS + "?template=" + a.dataset.form + ".yml&details=" + encodeURIComponent(text); });
+  $("report").hidden = false;
+  $("btn-report-close").focus();
+}
+for (const id of ["btn-report", "help-report", "banner-report"]) $(id).onclick = openReport;
+$("btn-report-close").onclick = () => { $("report").hidden = true; };
+$("report-copy").onclick = async () => {
+  const text = $("report-text").textContent;
+  try { await navigator.clipboard.writeText(text); toast("Copied.", true); } catch (e) { getSelection().selectAllChildren($("report-text")); toast("Select and copy the lines.", true); }
+};
 $("btn-help").onclick = () => { $("help").hidden = false; $("btn-help-close").focus(); };
 $("btn-help-close").onclick = () => { $("help").hidden = true; };
 $("btn-games").onclick = () => openGames();
 $("btn-puzzle").onclick = () => openPuzzle(true);
 $("btn-start-puzzle").onclick = () => { $("start").hidden = true; openPuzzle(true); };
 $("btn-games-close").onclick = () => { $("games").hidden = true; };
-$("banner-retry").onclick = async () => {
+$("banner-retry").onclick = () => backToGame();
+// Puts the game shown into a fresh engine and goes on with it.
+async function backToGame() {
   $("banner").hidden = true;
-  try { const st = await restartEngine(); if (st) { S = null; showState(st, null); nextTurn(); } } catch (e) { engineFailed(e.message); }
-};
+  if (!G) return openStart();
+  const pz = G.mode === "puzzle" ? G.puzzle : null;
+  if (pz && !pz.answer) return openPuzzle(!!pz.daily, pz.kind, pz.daily);  // the engine stopped while it was set up
+  if (pz && !pz.solved) G.record = G.record.slice(0, pz.at);               // or while it judged a move, which does not count then
+  const at = reviewAt;
+  analysing = null;
+  try {
+    const st = await restartEngine();
+    if (!st) return;
+    S = null;
+    showState(st, null);
+    if (at >= 0) return enterReview(at);
+    if (pz) renderPuzzle();
+    nextTurn();
+  } catch (e) { engineFailed(e.message); }
+}
 function engineFailed(msg) {
   busy = false;
-  $("banner-text").textContent = msg + " Your game is kept.";
+  $("banner-text").textContent = capital(msg).replace(/[^.!?]$/, "$&.") + " Your game is kept.";
   $("banner").hidden = false;
   if (G && !G.over) { stopClocksForFailure(); save(); }
   render();
@@ -3330,9 +3430,14 @@ function openStart() {
   $("resume").hidden = !cur;
   if (cur) $("resume-text").textContent = describe(cur) + ", " + cur.record.length + " moves";
   $("start").hidden = false;
+  lexChosen = false;
   syncStart();
-  refreshOnDevice();
+  // Collins or NWL chosen some time ago, but no copy of it here: a free list, so that Start game starts one.
+  refreshOnDevice().then(() => {
+    if (!lexChosen && OWN.has(settings.lexicon) && !onDevice.has(settings.lexicon)) { settings.lexicon = "ENABLE"; syncStart(); }
+  });
 }
+let lexChosen = false;  // on the card that is open now
 function lexNote(lex) {
   if (OWN.has(lex)) return onDevice.has(lex) ? (LEX_NAME[lex] || lex) + ": your own copy is on this device. Tilefish's own leave values and win model come with the page." : NOTES[lex];
   if (onDevice.has(lex)) return NOTES[lex] + " Kept on this device, so it loads without a connection.";
@@ -3342,20 +3447,26 @@ function lexNote(lex) {
 async function loadOwnCopy(file) {
   const lex = settings.lexicon;
   if (!OWN.has(lex) || !file) return;
-  if (!worker) startWorker();
+  // The check replaces the engine's list, and the game in it, also when the file is refused: whatever the engine is doing for the
+  // game shown ends here, and closing the card brings that game back into it (gameBehindCard).
+  freshEngine();
+  const my = epoch;
   $("own-status").textContent = "Reading " + file.name + "...";
   try {
     if (file.size > 64e6) throw new Error("that file is too large to be a word list");
-    const words = await call({ own: { lex, name: file.name, bytes: await file.arrayBuffer() } });
-    loadedLex = null;  // the check replaced the engine's list
+    const bytes = await file.arrayBuffer();
+    if (my !== epoch) throw new Error("a game was started meanwhile, so choose the file again");  // never under that game
+    const { words, note } = await call({ own: { lex, name: file.name, bytes } });
     await refreshOnDevice();
-    $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words.";
+    $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words." +
+      (note ? " " + note.replace(/\d{5,}/g, (n) => (+n).toLocaleString()) + "." : "");
   } catch (err) {
     $("own-status").textContent = capital(err.message) + ".";
   }
   syncStart();
 }
-$("own-file").onchange = (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; loadOwnCopy(f); };
+$("own-file").onchange = (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; ownCopy = loadOwnCopy(f); };
+let ownCopy = null;  // the copy being read
 $("btn-own").onclick = () => $("own-file").click();
 function syncStart() {
   document.querySelectorAll(".seg").forEach((seg) => {
@@ -3393,7 +3504,7 @@ document.querySelectorAll(".seg").forEach((seg) => {
     settings[seg.dataset.name] = b.dataset.v;
     store.set(seg.dataset.name, b.dataset.v);
     if (seg.dataset.name === "theme") applyTheme();
-    if (seg.dataset.name === "lexicon") prefetch(b.dataset.v);
+    if (seg.dataset.name === "lexicon") { lexChosen = true; prefetch(b.dataset.v); }
     // Tournament rules come with a tournament's clock: 25 minutes each, and that body's overtime rule.
     if (seg.dataset.name === "rules" && b.dataset.v !== "checked") {
       settings.clock = "25";
@@ -3475,17 +3586,18 @@ function resetView() {
 async function startGame() {
   if (settings.mode === "analysis") return openAnalysis();
   const wasBusy = busy;
+  store.set("level", settings.level);
   G = newGameObject();
   resetView();
   await withLoading(G.lexicon, async () => {
     // A new game is a fresh engine state; a search still running for the old one is discarded.
-    if (wasBusy) await restartEngine();
+    if (wasBusy && !(await restartEngine())) return;
     epoch++;
     const r = await ui("new " + (G.firstSide === 0 ? "first" : "second") + " " + G.seed);
     if (!r.ok) throw new Error(r.error);
     const st = (await ui("seat " + viewSeat(r.state))).state;
     showState(st, null);
-    if (humanTurn()) cursor = { sq: 7 * N + 7, down: false };
+    if (humanTurn()) cursor = { sq: 7 * N + 7, down: false, offered: true };
     startClock(st.turn);
     save();
     render();
@@ -3534,7 +3646,7 @@ async function openAnalysis() {
   G = Object.assign(newGameObject(), { mode: "analysis", cgp, clockMin: 0, assisted: true });
   resetView();
   await withLoading(G.lexicon, async () => {
-    if (wasBusy) await restartEngine();  // as in startGame: nothing still running for the old game carries on
+    if (wasBusy && !(await restartEngine())) return;  // as in startGame: nothing still running for the old game carries on
     epoch++;
     const r = await ui("cgp " + G.cgp);
     if (!r.ok) throw new Error(r.error);
@@ -3706,9 +3818,8 @@ $("setup-clear").onclick = () => { if (!setup) return; setup.board.fill("."); cu
 $("setup-cancel").onclick = () => { closeSetup(); render(); openStart(); };
 $("btn-setup").onclick = async () => {
   const lex = settings.lexicon;
-  await withLoading(lex, async () => {
-    if (busy) await restartEngine();
-  });
+  if (busy) freshEngine();  // closing the card brings the game back (gameBehindCard)
+  await withLoading(lex, async () => {});
   if (loadedLex === lex) openSetup(null);
 };
 $("file-in").onchange = async (e) => {
@@ -3736,7 +3847,7 @@ $("file-in").onchange = async (e) => {
   else if (lexLine && /^(CEL|ECWL)/i.test(lexLine[1])) G.lexicon = "CEL";
   resetView();
   await withLoading(G.lexicon, async () => {
-    if (wasBusy) await restartEngine();  // as in startGame: nothing still running for the old game carries on
+    if (wasBusy && !(await restartEngine())) return;  // as in startGame: nothing still running for the old game carries on
     epoch++;
     await call({ write: { path: "/data/import.gcg", text } });
     const r = await ui("import /data/import.gcg");
@@ -3747,7 +3858,16 @@ $("file-in").onchange = async (e) => {
   });
 };
 $("btn-start").onclick = startGame;
-$("btn-start-close").onclick = () => { $("start").hidden = true; $("loading").hidden = true; };
+$("btn-start-close").onclick = () => { $("start").hidden = true; $("loading").hidden = true; gameBehindCard(); };
+// The start card is closed, and the engine no longer has the game behind it, or not its word list: the game goes into it again first.
+async function gameBehindCard() {
+  if (!G || !S || setup || (held === G && loadedLex === G.lexicon)) return;
+  const my = epoch;
+  busy = true;
+  render();
+  await ownCopy;
+  if (my === epoch) backToGame();
+}
 
 // Zoom (phones): the board grows inside a window you can pan with a finger, and follows
 // the cursor as you type.  The magnifier button, or a double tap on the board.

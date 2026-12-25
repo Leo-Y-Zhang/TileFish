@@ -5,7 +5,8 @@
 // endgame and another endgame puzzle are solved; the cards keep the keyboard focus; a board
 // set up by hand is analysed.  First, input from outside the page (a game file, a backup, a
 // pasted position, the browser's storage, a game link) is shown to run no script, forge no
-// engine answer, break no start-up and be refused at once when it is far too long.
+// engine answer, break no start-up and be refused at once when it is far too long.  A page
+// visited once opens and plays with the site gone (`node web/ui-test.js offline`: only that; `first`: only the first visit).
 //   npm install --no-save playwright@1.56.1   (once; it can use the system's Chrome)
 //   node web/ui-test.js
 "use strict";
@@ -276,7 +277,111 @@ async function oldBrowser(server, base) {
   }
 }
 
+// A visitor who has played here before has no network now: the site is really gone (its server is shut), and the page
+// has to open from its own copies, with the engine on several cores and the same word list.
+async function offline(browser) {
+  const server = await serve();
+  const base = "http://localhost:" + server.address().port + "/";
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const play = async (page, label) => {
+    await waitFor(page, label + ": service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+    for (const sel of ['[data-v="practice"]', '[data-v="casual"]', '[data-v="ENABLE"]', '[data-name="clock"] [data-v="0"]']) await page.click("#start " + sel);
+    await page.click("#btn-start");
+    await waitFor(page, label + ": game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
+    await page.click("#btn-hint");
+    await waitFor(page, label + ": hint", () => page.waitForFunction(() => !busy && !document.getElementById("hints").hidden, null, { timeout: 30000 }));
+    return page.evaluate(() => S.rack.length === 7 && S.bag === 86 && S.lexicon === "ENABLE");
+  };
+  try {
+    const first = await ctx.newPage();
+    watch(first, "first visit");
+    await first.goto(base);
+    check(await play(first, "first visit"), "a visitor plays with a network");
+    await first.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    const gone = await new Promise((resolve) => http.get(base, (res) => { res.resume(); resolve(false); }).on("error", () => resolve(true)));
+    check(gone, "then the site is gone");
+    const later = await ctx.newPage(), before = errors.length;
+    later.on("pageerror", (e) => errors.push("without a network, page error: " + e.message));
+    await later.goto(base);
+    check((await play(later, "without a network")) && errors.length === before, "without a network the page opens, starts a game and gives a hint");
+  } finally {
+    if (server.listening) { server.closeAllConnections(); server.close(); }
+    await ctx.close();
+  }
+}
+
+// Somebody who opens the page for the first time, on a small laptop and on a phone, in the space that a browser's own bars leave.
+async function firstVisit(browser, base) {
+  for (const [width, height, touch] of [[1366, 640, false], [390, 660, true]]) {
+    const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: touch }), page = await ctx.newPage(), where = width + " x " + height;
+    watch(page, "first visit " + where);
+    await page.goto(base + "?seed=2026");
+    await waitFor(page, "first visit: service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+    await sleep(500);
+    const card = await page.evaluate(() => { const r = document.getElementById("btn-start").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, high: innerHeight, level: settings.level, lists: [...document.querySelectorAll('[data-name="lexicon"] button')].map((b) => b.dataset.v) }; });
+    check(card.top >= 0 && card.bottom <= card.high && card.level === "easy" && card.lists[0] === "ENABLE" && card.lists.indexOf("CSW24") > 2,
+      where + ": Start game is in sight without scrolling, a friendly opponent is chosen, and the free lists come first (button " + Math.round(card.top) + " to " + Math.round(card.bottom) + " of " + card.high + ")");
+    // A list one has to bring oneself: the reason stands in sight, and the next visit begins with a list that works.
+    await page.click('#start [data-v="CSW24"]');
+    await page.click("#btn-start");
+    await waitFor(page, "first visit: the reason", () => page.waitForFunction(() => /your copy of this word list/i.test(document.getElementById("loading-text").textContent), null, { timeout: 60000 }));
+    const reason = await page.evaluate(() => { const r = document.getElementById("loading-text").getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+    await page.reload();
+    await waitFor(page, "first visit: a list that works", () => page.waitForFunction(() => self.crossOriginIsolated && settings.lexicon === "ENABLE", null, { timeout: 30000 }));
+    check(reason, where + ": why Collins cannot be played yet is in sight, and the next visit begins with a free list");
+    // The first tile waits for its square; the next ones follow; Recall forgets the square.
+    await page.click("#btn-start");
+    await waitFor(page, "first visit: game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
+    const slot = await page.evaluate(() => rack.findIndex((t) => t.ch !== "?")), other = await page.evaluate((s) => rack.findIndex((t, i) => i !== s && t.ch !== "?"), slot);
+    const put = () => page.evaluate(() => [...pending.keys()]), press = (sel) => (touch ? page.tap(sel) : page.click(sel));
+    await press('.sq[data-sq="112"]');
+    const across = await page.evaluate(() => { const c = cursor; cursor = { sq: 112, down: false, offered: true }; return c && !c.down; });
+    check(across, where + ": the first touch on the middle square writes across");
+    await press('#rack [data-slot="' + slot + '"]');
+    const none = await put();
+    await press('.sq[data-sq="110"]');
+    await waitFor(page, "first visit: the engine's word on one tile", () => page.waitForFunction(() => checked, null, { timeout: 20000 }));
+    const one = await put(), said = await page.textContent("#status");
+    check(none.length === 0 && one.length === 1 && one[0] === 110 && /rest of your word/.test(said) && !(await page.$("#status .bad")), where + ": a tapped tile waits for its square, and one tile is no mistake yet (" + said + ")");
+    await page.click("#btn-recall");
+    await press('.sq[data-sq="112"]');
+    await press('#rack [data-slot="' + slot + '"]');
+    await press('#rack [data-slot="' + other + '"]');
+    const two = await put();
+    await page.click("#btn-recall");
+    await press('#rack [data-slot="' + slot + '"]');
+    check(two.join() === "112,113" && (await put()).length === 0, where + ": tiles follow from a touched square, and Recall forgets it");
+    await ctx.close();
+  }
+  // The level was Strong for everybody who had not chosen one: it stays so for them, and a new visitor's stays Easy.
+  const ctx = await browser.newContext(), page = await ctx.newPage();
+  watch(page, "returning player");
+  await page.goto(base);
+  await waitFor(page, "returning player: service worker isolation", () => page.waitForFunction(() => self.crossOriginIsolated, null, { timeout: 30000 }));
+  const level = async () => { await page.reload(); await page.waitForFunction(() => typeof settings === "object"); return page.evaluate(() => settings.level); };
+  await page.evaluate(() => localStorage.setItem("tilefish.stats", "[]"));
+  const before = await level();
+  await page.evaluate(() => { localStorage.removeItem("tilefish.stats"); localStorage.removeItem("tilefish.level"); });
+  await level();
+  await page.click("#btn-start");
+  await waitFor(page, "returning player: game starts", () => page.waitForFunction(() => S && !busy && humanTurn(), null, { timeout: 60000 }));
+  await page.evaluate(() => localStorage.setItem("tilefish.stats", "[]"));
+  const after = await level();
+  check(before === "strong" && after === "easy", "a player with games from before keeps the level Strong, and one who began at Easy keeps Easy (" + before + ", " + after + ")");
+  await ctx.close();
+}
+
 (async () => {
+  if (process.argv[2] === "offline" || process.argv[2] === "first") {
+    const only = await launch();
+    try {
+      if (process.argv[2] === "offline") await offline(only);
+      else { const site = await serve(); await firstVisit(only, "http://localhost:" + site.address().port + "/"); site.closeAllConnections(); site.close(); }
+    } catch (e) { console.error(e.message); process.exitCode = 1; } finally { await only.close(); }
+    process.exit();  // (a server may still be listening after a failure)
+  }
   const server = await serve();
   const base = "http://localhost:" + server.address().port + "/";
   const browser = await launch();
@@ -290,6 +395,8 @@ async function oldBrowser(server, base) {
       (failed.length ? ":\n    " + failed.join("\n    ") : ""));
 
     await oldBrowser(server, base);
+    await offline(browser);
+    await firstVisit(browser, base);
 
     // The page makes itself cross-origin isolated on the first visit (one reload).
     await p.goto(base + "?seed=2026");
@@ -351,9 +458,87 @@ async function oldBrowser(server, base) {
     await waitFor(q, "linked game review judgements", () => q.waitForFunction(() => G && G.mode === "review" && S && S.history.length > 0 && !analysing && unjudged().length === 0, null, { timeout: 240000 }));
     check(await q.evaluate(() => S.history.length) === judged[1] && (await q.evaluate(() => location.hash)) === "", "the link opens the same game, judged, and clears the address");
 
+    // The engine stops in the middle of a review: the review goes on by itself.  At one move the command ends in an error inside the
+    // worker, whose answer comes first and the browser's own notice after it, as in Safari; at another there is only the notice.
+    await q.evaluate(() => {
+      window.stopAt = (moves) => {
+        window.stops = [];
+        const start = window.plainStart = window.plainStart || window.startWorker;
+        const watched = () => {
+          const w = worker, post = w.postMessage.bind(w);
+          w.postMessage = (m) => {
+            const k = +(/^ui review (\d+) /.exec(m.run || "") || [])[1], how = window.stops.includes(k) ? null : moves[k];
+            if (!how) return post(m);
+            window.stops.push(k);
+            if (how === "answer") { post({ id: m.id, run: { length: 1 } }); setTimeout(() => { if (w.onerror) w.onerror({ preventDefault() {} }); }, 400); }
+            else { w.terminate(); w.onerror({ preventDefault() {} }); }
+          };
+        };
+        window.startWorker = () => { start(); watched(); };
+        watched();
+        G.verdicts = {};
+        analyseGame(0.3);
+      };
+      window.stopAt({ 5: "answer", 9: "notice" });
+    });
+    await waitFor(q, "review after the engine stopped", () => q.waitForFunction(() => window.stops.length === 2 && !analysing && !busy && unjudged().length === 0, null, { timeout: 120000 }));
+    check(await q.evaluate(() => document.getElementById("banner").hidden && Object.values(G.verdicts).every((v) => v.ok) && Object.keys(G.verdicts).length === S.history.length),
+      "a review goes on by itself when the engine stops, and no move is left out");
+    // Something newer takes the place of that restart: first Stop, then another game.
+    const restarting = () => waitFor(q, "restart in the review", () => q.waitForFunction(() => window.stops.length === 1 && loadedLex === null, null, { timeout: 60000 }));
+    await q.evaluate(() => window.stopAt({ 2: "answer" }));
+    await restarting();
+    await q.evaluate(() => stopAnalysis());
+    await sleep(500);
+    check(await q.evaluate(() => document.getElementById("banner").hidden && !analysing && !busy && !!S && reviewAt >= 0), "Stop during that restart ends the review without an error");
+    const kept = await q.evaluate(() => { window.kept = Object.assign(snapshotForSave(), { id: "kept" }); window.stopAt({ 2: "answer" }); return S.history.length; });
+    await restarting();
+    await q.evaluate(() => { openSaved(window.kept, true); });
+    await waitFor(q, "a game opened during the restart", () => q.waitForFunction((n) => G.id === "kept" && S && S.history.length === n && !busy && !analysing && unjudged().length === 0, kept, { timeout: 60000 }));
+    check(await q.evaluate(() => document.getElementById("banner").hidden && document.getElementById("start").hidden), "a game opened during that restart is there, whole");
+    await q.evaluate(() => { window.startWorker = window.plainStart; window.kept = snapshotForSave(); });
+    // It stops in a hint, in the setting-up of a puzzle and while it judges a move there.  Without Retry the next game has a fresh engine.
+    const stopIn = (command) => q.evaluate((command) => {
+      const w = worker, post = w.postMessage.bind(w);
+      window.old = w;
+      w.postMessage = (m) => { if ((m.run || "").startsWith(command)) { w.postMessage = post; post({ id: m.id, run: { length: 1 } }); } else post(m); };
+    }, command);
+    const banner = (what) => waitFor(q, what, () => q.waitForFunction(() => !document.getElementById("banner").hidden, null, { timeout: 60000 }));
+    const mine = (what) => waitFor(q, what, () => q.waitForFunction(() => S && !busy && humanTurn() && document.getElementById("banner").hidden, null, { timeout: 60000 }));
+    await q.evaluate(() => { settings.mode = "practice"; settings.level = "beginner"; settings.first = "first"; return startGame(); });
+    await mine("a game after the review");
+    await stopIn("ui hint");
+    await q.evaluate(() => { hint(); });
+    await banner("the engine stops in a hint");
+    await q.evaluate(() => { startGame(); });
+    await mine("the next game after a stop");
+    await q.evaluate(() => { hint(); });
+    await waitFor(q, "a hint in the next game", () => q.waitForFunction(() => hintState && !busy, null, { timeout: 60000 }));
+    check(await q.evaluate(() => worker !== window.old && document.getElementById("banner").hidden), "after a stop the next game has a fresh engine, also without Retry");
+    await stopIn("ui hint");
+    await q.evaluate(() => { openPuzzle(true, "move"); });
+    await banner("the engine stops while a puzzle is set up");
+    await q.click("#banner-retry");
+    await mine("the puzzle after Retry");
+    const ready = await q.evaluate(() => !!G.puzzle.answer && G.puzzle.daily === dayKey(new Date()) && G.record.length === G.puzzle.at && S.history.length === G.puzzle.at);
+    await stopIn("ui review");
+    await q.evaluate(() => { playMove(G.puzzle.answer); });
+    await banner("the engine stops while it judges a move of the puzzle");
+    await q.click("#banner-retry");
+    await mine("the puzzle after the second Retry");
+    check(ready && (await q.evaluate(() => G.puzzle.tries === 0 && S.history.length === G.puzzle.at)), "a puzzle comes back whole when the engine stops, and the move it was judging does not count");
+    await q.evaluate(() => { openSaved(window.kept, true); });
+    await waitFor(q, "back to the review", () => q.waitForFunction((n) => G.id === "kept" && S && S.history.length === n && !busy && !analysing && unjudged().length === 0, kept, { timeout: 60000 }));
+
     // "Analyse from here", then a hint in the analysis.
     await q.evaluate(() => enterReview(6));
     await sleep(200);
+    const unjudgedTold = await q.evaluate(() => { const v = G.verdicts; G.verdicts = {}; const t = reportText(); G.verdicts = v; return [t, S.history[5].move, rvBoards[5].join("/").replace(/\.+/g, (m) => String(m.length))]; });
+    check(unjudgedTold[0].includes("\nReview: move 6, " + unjudgedTold[1] + ", not judged") && unjudgedTold[0].includes("\nPosition: " + unjudgedTold[2] + " "),
+      "a report from a move without a verdict shows the board before that move, not the last one");
+    const told = await q.evaluate(() => { const v = verdictAt(5); openReport(); const t = document.getElementById("report-text").textContent; document.getElementById("report").hidden = true; return { t, rack: v.rack, played: v.played }; });
+    check(told.t.includes(" " + told.rack + "/ ") && told.t.includes("\nReview: move 6, played " + told.played + ", Tilefish's choice "), "a report from the review names the move shown and its position: " +
+      told.t.split("\n").slice(2, 4).join(" | "));
     await q.click("#rv-analyse");
     await q.click("#setup-go");
     await waitFor(q, "analysis from review", () => q.waitForFunction(() => G && G.mode === "analysis" && S && !busy, null, { timeout: 60000 }));
@@ -436,6 +621,20 @@ async function oldBrowser(server, base) {
     await waitFor(p, "hand-set board analysis", () => p.waitForFunction(() => G && G.mode === "analysis" && S && !busy, null, { timeout: 60000 }));
     check(await p.evaluate(() => S.board[7].includes("QUIZ") && S.rack === "AEINRST"), "a board set up by hand is analysed as entered");
 
+    // A report: the card shows what goes into GitHub's form, word for word, and only links to it (they are not followed here).
+    await p.click("#btn-report");
+    const report = await p.evaluate(() => ({ text: document.getElementById("report-text").textContent,
+      links: [...document.querySelectorAll("#report [data-form]")].map((a) => ({ to: new URL(a.href), kind: a.dataset.form, safe: a.target === "_blank" && a.rel === "noopener" }))
+        .map((l) => ({ kind: l.kind, safe: l.safe, form: l.to.origin + l.to.pathname, template: l.to.searchParams.get("template"), details: l.to.searchParams.get("details") })) }));
+    const release = /^#define TILEFISH_VERSION "([0-9.]+)"/m.exec(fs.readFileSync(path.join(__dirname, "..", "tilefish.cpp"), "utf8"))[1];
+    check(report.text.startsWith("Tilefish " + release + " on the page, build ") && report.text.includes("\nPosition: 15/15/15/15/15/15/15/6QUIZ5/15/15/15/15/15/15/15 AEINRST/ 0/0 0\n"),
+      "a report names the release and the position: " + report.text.replace(/\n/g, " | "));
+    check(report.links.length === 3 && report.links.every((l) => l.safe && l.form === "https://github.com/TilefishDev/TileFish/issues/new" && l.template === l.kind + ".yml" && l.details === report.text &&
+      /^ +id: details$/m.test(fs.readFileSync(path.join(__dirname, "..", ".github", "ISSUE_TEMPLATE", l.template), "utf8"))), "three forms open with exactly the lines the card shows");
+    await p.keyboard.press("Escape");
+    await sleep(100);
+    check(await p.evaluate(() => document.getElementById("report").hidden && document.activeElement.id === "btn-report"), "Escape closes the report card and gives the focus back");
+
     // Tournament rules (WESPA, 5 points a word): words are not marked as they are placed, a
     // phony can be played and comes off, and challenging Tilefish's play costs 5 points a word.
     await p.click("#btn-new");
@@ -494,9 +693,70 @@ async function oldBrowser(server, base) {
     await p.click('#start [data-v="NWL23"]');
     check(await p.evaluate(() => !document.getElementById("own-row").hidden && /does not provide it/.test(document.getElementById("lex-note").textContent)),
       "NWL 2023 is not provided: the start card offers to load your own copy");
+    // A file that is refused must not stay in the engine: the next game is played with the list chosen for it.
+    await p.setInputFiles("#own-file", { name: "part.txt", mimeType: "text/plain", buffer: Buffer.from("AA\nAB\nQI\nZA\n") });
+    await waitFor(p, "part of a list refused", () => p.waitForFunction(() => /not a word list/.test(document.getElementById("own-status").textContent), null, { timeout: 60000 }));
+    await p.click('#start [data-v="ENABLE"]');
+    await p.click("#btn-start");
+    await myTurn("game after a refused list starts");
+    const after = (await p.evaluate(() => call({ run: "lexicon" }))).trim();
+    check(/ENABLE \(168551 words\)/.test(after), "a refused file leaves nothing in the engine: the next game has " + after);
+    // The card is closed instead: the game behind it goes on as it was, also if Tilefish was thinking when the file was chosen.
+    const part = { name: "part.txt", mimeType: "text/plain", buffer: Buffer.from("AA\nAB\nQI\nZA\n") };
+    const inEngine = () => p.evaluate(async () => { const st = (await ui("state")).state; return st.lexicon === "ENABLE" && st.rack === S.rack && st.history.length === G.record.length && S.history.length === G.record.length; });
+    const chooseList = async () => { await p.click("#btn-new"); await p.click('#start [data-v="NWL23"]'); await p.setInputFiles("#own-file", part); };
+    const was = await p.evaluate(() => S.rack);
+    await chooseList();
+    await waitFor(p, "part of a list refused again", () => p.waitForFunction(() => /not a word list/.test(document.getElementById("own-status").textContent), null, { timeout: 60000 }));
+    await p.click("#btn-start-close");
+    await myTurn("the game behind the card");
+    const same = (await p.evaluate(() => S.rack)) === was && (await inEngine());
+    const think = async () => {
+      const turns = await p.evaluate(async () => {
+        const m = (await ui("moves 1")).moves[0].move, n = G.record.length, post = worker.postMessage.bind(worker);
+        worker.postMessage = (x) => { if (!/^ui (bot|moves)/.test(x.run || "")) post(x); };  // this engine thinks for ever
+        playMove(m);
+        return n;
+      });
+      await waitFor(p, "Tilefish thinks", () => p.waitForFunction((n) => busy && G.record.length === n + 1 && S.turn !== G.human, turns, { timeout: 30000 }));
+      await sleep(300);
+      check(await p.evaluate(() => busy), "Tilefish is still thinking");
+      return turns;
+    };
+    const turns = await think();
+    await chooseList();
+    await p.click("#btn-start-close");
+    await myTurn("Tilefish's answer after the card");
+    check(same && (await p.evaluate(() => G.record.length)) === turns + 2 && (await inEngine()), "a list loaded in the middle of a game leaves that game whole when the card is closed, also while Tilefish is thinking");
+    // The same when the board editor is asked for with a list that is not here, while Tilefish thinks.
+    const later = await think();
+    await p.click("#btn-new");
+    await p.click('#start [data-v="NWL23"]');
+    await p.click('#start [data-v="analysis"]');
+    await p.click("#btn-setup");
+    await waitFor(p, "the editor's list is missing", () => p.waitForFunction(() => /your copy of this word list/i.test(document.getElementById("loading-text").textContent), null, { timeout: 30000 }));
+    await p.click('#start [data-v="practice"]');
+    await p.click("#btn-start-close");
+    await myTurn("Tilefish's answer after the board editor");
+    check((await p.evaluate(() => G.record.length)) === later + 2 && (await inEngine()), "the board editor, asked for while Tilefish is thinking and without its list, leaves the game whole");
+    // A file that is read slowly: a game started meanwhile keeps its list.
+    await p.click("#btn-new");
+    await p.click('#start [data-v="NWL23"]');
+    await p.evaluate(() => { window.plainRead = File.prototype.arrayBuffer; File.prototype.arrayBuffer = async function () { await new Promise((r) => setTimeout(r, 2500)); return window.plainRead.call(this); }; });
+    await p.setInputFiles("#own-file", part);
+    await p.click('#start [data-v="ENABLE"]');
+    await p.click("#btn-start");
+    await myTurn("game started while a file is read");
+    await waitFor(p, "the file that came too late", () => p.waitForFunction(() => /choose the file again|not a word list/.test(document.getElementById("own-status").textContent), null, { timeout: 30000 }));
+    await p.evaluate(() => { File.prototype.arrayBuffer = window.plainRead; });
+    check(/ENABLE \(168551 words\)/.test(await p.evaluate(() => call({ run: "lexicon" }))) && (await inEngine()), "a file that is read slowly does not get under a game started meanwhile");
+    await p.click("#btn-new");
+    await p.click('#start [data-v="practice"]');
+    await p.click('#start [data-v="NWL23"]');
     await p.setInputFiles("#own-file", { name: "my-nwl.txt", mimeType: "text/plain", buffer: fs.readFileSync(path.join(__dirname, "..", "ENABLE.txt")) });
     await waitFor(p, "own word list compiled", () => p.waitForFunction(() => /is ready: 168,551 words/.test(document.getElementById("own-status").textContent), null, { timeout: 120000 }));
-    check(true, "your own copy is read, compiled and kept on this device (168,551 words)");
+    check(await p.evaluate(() => /NWL 2023 has 196,601 words and this file 168,551: it may be another edition, or not complete\.$/.test(document.getElementById("own-status").textContent)),
+      "your own copy is read, compiled and kept on this device (168,551 words), and the page says that the edition has another number of words");
     await p.click('#start [data-name="rules"] [data-v="checked"]');
     await p.click('#start [data-name="clock"] [data-v="0"]');
     await p.click("#btn-start");

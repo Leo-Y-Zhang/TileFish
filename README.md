@@ -1,6 +1,6 @@
 # Tilefish
 
-*A championship-style crossword game engine in one C++ file, for SCRABBLE® players. Stockfish, but for tiles.*
+*Play it, practise with it, and have your games reviewed: a crossword game engine for SCRABBLE® players. Stockfish, but for tiles.*
 
 ### ▶ **[Play it in your browser: tilefishdev.github.io/TileFish](https://tilefishdev.github.io/TileFish/)**, nothing to install
 
@@ -11,60 +11,18 @@
 
 <sub>The daily puzzle in the browser version.</sub>
 
-Everything is in **`tilefish.cpp`**: the lexicon compiler, move generator, evaluation,
-Monte-Carlo simulation, endgame and pre-endgame solvers, opponent-rack inference,
-self-play training, engine-vs-engine matches, game-record import/export and a terminal
-UI. It uses only the C++ standard library.
+**Free, no account, nothing to install, no advertising.** Everything runs on your own device, and once opened it works offline.
 
-**Tilefish 2.2** plays tournament lexicons (CSW24, NWL23) straight from `.kwg` files.
-Since December 2026 its simulation runs at about 70,000 positions a second on one server core,
-2.6 times as fast as before and with exactly the same moves ([speed](#speed-csw24-one-thread-same-machine));
-differential tests compare optimized searches with brute force or full generation on sampled
-positions, but are not proofs.
-In December 2026 it met the current versions of five other engines under a neutral referee, with
-0.1, 0.3 and 1 second a move on one core. It was **stronger than Quackle, Wolges and Crab** at all three times.
-The version of 23 December is also **stronger than Macondo 1.0.8 and MAGPIE at 0.1 seconds a move**, by almost two points of
-score in a hundred and by about half a point; at 1 second it is **level with both**, and at 0.3 seconds nothing is proven
-([the tables](#24-december-2026-against-macondo-and-magpie-140000-games)).
-Longer times were last played in October, against older versions of both: against Macondo with the settings of
-BestBot, which Woogles calls the best crossword-game engine it knows of, it was level on wins at 20 seconds a move
-(49.9% of 400 games, then 52.3% of 400 more on fresh deals) and, with **four threads each and 60 seconds a move**,
-level within the interval (48.6% of 832 games, 45.8% to 51.4%). The first matches of all, against MAGPIE,
-came out higher, but their engine versions and game logs were not recorded, so no claim rests on them. What each match
-does and does not prove is set out in [How strong is it?](#how-strong-is-it).
+- **Play** against five strengths, from Beginner to Champion, or with somebody at the same screen.
+- **Practise** with hints that come in steps and a rating of each of your moves, or solve the **daily puzzle** and the **daily endgame**.
+- **Review** a game, played here or loaded as a `.gcg` file: Tilefish judges every move, shows the better one on the board and says why.
+- **Word lists:** ENABLE, Oxford spelling and Common English come with it; Collins 2024 and NWL 2023 you load from your own copy.
 
-**Fresh matches against pinned current versions** (October 2026, CSW24, one thread each,
-200 deal pairs per match, versions recorded in every log): against MAGPIE `375ad95`,
-Tilefish 2.2 scored 55.8% at 5 s a move and 59.6% at 20 s. Against Macondo `14c080b`
-with BestBot's settings it scored 60.0% at 5 s and **49.9% at 20 s, level on wins**, while
-still ahead on points. So the earlier 55.0% against BestBot's settings at 20 s did not
-reproduce against today's Macondo. Details and raw games:
-[experiments/](experiments/README.md#3-fresh-versioned-baselines-against-current-magpie-and-macondo-registered-3-october-2026-before-any-game).
+**How strong is it?** In matches of December 2026 under a neutral referee, one core each, it beat Quackle, Wolges and Crab at 0.1, 0.3 and 1 second a
+move, and at 0.1 seconds Macondo, the engine behind Woogles' BestBot, and MAGPIE too. At 1 second it is level with those two. What each match
+shows and does not show is [set out below](#how-strong-is-it); the raw games are in [experiments/](experiments/README.md).
 
-**Why level on wins at 20 s** (audit of the 20 s Macondo match replayed with every move
-recorded, 4 October 2026): the replay reproduced it (49.75%, +13.8 points a game).
-Tilefish's lead in the opening and middle game shrinks with more time because its
-search settles early. It seemed to lose more of the close games, mainly late, but a
-reanalysis of every logged game (section 11) found otherwise: its extra points come partly
-after a game is already settled, games still open late are level (50.3% of 298), Macondo's
-own late-game estimates run as high as Tilefish's, and the 41–100 conversion gap shrank
-from 10.8 to 3.0 points on fresh games. Before that, a first fix, keeping 100 late-game candidates instead of 30, was
-screened, then failed its registered confirmation, so the defaults are unchanged.
-A second diagnosis found the late estimates run about as high against Tilefish itself, most
-when few tiles remain, and are not a sampling effect. A one-move endgame
-look-ahead inside the play-outs (`egk=6`) then passed its screen and pointed the same way in
-its confirmation, and a 620-pair test then confirmed it gains about 1.7 points a game
-against Macondo from real late positions, but not more wins, so it stays an option, off by default.
-Two more ideas then failed their 20 s screens: a 4-ply second look at the three finalists, and
-inferring the opponent's rack from the game's history. A replay study (5 October) found why
-more time adds little: the middle-game choice is settled within a second or two of one core,
-and neither more samples nor more candidates change it, so the time beyond that needs a
-different use. The registered 60 s, four-thread match (6 October, 416 deal pairs) then came
-out level within its interval, 48.6% (45.8% to 51.4%), with Tilefish's lead in points gone
-(+3.2, −2.2 to +8.7). A different use of the settled time, playing the three finalists out
-to the end of the game, then failed its 20 s screen too (12 October). Everything, including
-the failures, is in
-[experiments/](experiments/README.md#4-why-level-on-wins-but-ahead-on-points-against-macondo-at-20-s-registered-4-october-2026-before-any-game).
+**Something wrong, or an idea?** *Report a problem* stands at the foot of the page; in the program type `report`. [CONTRIBUTING.md](CONTRIBUTING.md) says more.
 
 ## Quick start
 
@@ -73,12 +31,15 @@ Nothing to install. Choose a mode, a word list (Common English, ENABLE, Oxford: 
 English in Oxford spelling, or Collins 2024 or NWL 2023 from your own copy, which stays on
 your device) and a clock:
 
-- **Play** against Tilefish (Casual, Strong or Champion) with no help.
+- **Play** against Tilefish (five levels, from Beginner to Champion) with no help.
 - **Practice** with hints (Tilefish's best moves, with what each keeps and an estimated winning
   chance), take-backs and a pause button. The game is marked as assisted if you use them.
 - **Two players** at one screen, with the rack hidden between turns.
 - **Analyse** a pasted position (CGP), a game record (`.gcg`, or a Tilefish game file), or a
   board you set up by hand (click a square and type, or tap the letters; then the racks and scores).
+
+<details>
+<summary><b>Everything the browser version does</b></summary>
 
 Five strengths, from Beginner and Easy (which pick weaker moves on purpose, for learning) to
 Casual, Strong and Champion; a **daily puzzle** (find the best move) and a **daily endgame**,
@@ -87,7 +48,7 @@ bag empty, the opponent's tiles known, only the best play solves it, as found by
 solver, which is exact within the searched depth, with greedy estimates at the depth
 limit); and your **stats** over time. Click a square and type, drag tiles, or tap a tile and then a square; Enter plays. As
 you place tiles, every word the move makes is listed with its points and bonus squares, and
-(under Casual rules) a word not in the list turns red on the board. Practice rates each move once Tilefish has
+(under Friendly rules) a word not in the list turns red on the board. Practice rates each move once Tilefish has
 answered and gives hints in steps (a nudge, then where, then the moves), and can estimate what
 Tilefish kept from its last play (which tiles that play makes likelier than a plain draw). Clocks are
 total time per player: 5, 10, 15 or 25 minutes or your own figure, with the NASPA overtime
@@ -98,7 +59,7 @@ challenges it off and the turn scores nothing), and you may challenge Tilefish's
 association's price: your turn (NASPA with NWL, double challenge), 5 points a word (NASPA with
 Collins, and WESPA's preferred penalty), 10 points a word, or nothing (a free challenge, as in
 many ABSP divisions). They start with 25-minute clocks and that body's overtime rule. Under
-*Casual* rules words are checked as you place them, as before. While Tilefish thinks you can already set
+*Friendly* rules words are checked as you place them, as before. While Tilefish thinks you can already set
 out your next word. After a game, the **game review** works like a chess site's: Tilefish
 judges every move with only what its player could see and classes it (brilliant, great, best,
 excellent, good, inaccuracy, mistake, blunder) by the winning chance it gave up, draws the
@@ -114,6 +75,8 @@ browser version thinks on every core (up to eight) in browsers that allow it, an
 core elsewhere; the download below uses every core and has the full command-line analysis. Once
 opened, the page also works **offline**, with every word list you have played with on that
 device, and browsers that offer it can install it as an app. Which word lists are used, and on what terms: [LEXICONS.md](LEXICONS.md).
+
+</details>
 
 **On your computer:**
 
@@ -150,6 +113,11 @@ on, GitHub's build attestation stands in for a signature: it shows that GitHub b
 ([how to check it](docs/PLAYERS.md#check-the-download); on signing: [docs/windows.md](docs/windows.md)).
 
 ## What's in this folder
+
+Everything is in **`tilefish.cpp`**: the lexicon compiler, move generator, evaluation,
+Monte-Carlo simulation, endgame and pre-endgame solvers, opponent-rack inference,
+self-play training, engine-vs-engine matches, game-record import/export and a terminal
+UI. It uses only the C++ standard library.
 
 | File | What it is |
 |---|---|
@@ -531,6 +499,56 @@ ENABLE's values are measurably worse on it: with fewer hooks and plurals, an S i
 (+5.7 against +7.4) and a Q costs less (-4.7 against -10.6).
 
 ## How strong is it?
+
+**Tilefish 2.2** plays tournament lexicons (CSW24, NWL23) straight from `.kwg` files.
+Since December 2026 its simulation runs at about 70,000 positions a second on one server core,
+2.6 times as fast as before and with exactly the same moves ([speed](#speed-csw24-one-thread-same-machine));
+differential tests compare optimized searches with brute force or full generation on sampled
+positions, but are not proofs.
+In December 2026 it met the current versions of five other engines under a neutral referee, with
+0.1, 0.3 and 1 second a move on one core. It was **stronger than Quackle, Wolges and Crab** at all three times.
+The version of 23 December is also **stronger than Macondo 1.0.8 and MAGPIE at 0.1 seconds a move**, by almost two points of
+score in a hundred and by about half a point; at 1 second it is **level with both**, and at 0.3 seconds nothing is proven
+([the tables](#24-december-2026-against-macondo-and-magpie-140000-games)).
+Longer times were last played in October, against older versions of both: against Macondo with the settings of
+BestBot, which Woogles calls the best crossword-game engine it knows of, it was level on wins at 20 seconds a move
+(49.9% of 400 games, then 52.3% of 400 more on fresh deals) and, with **four threads each and 60 seconds a move**,
+level within the interval (48.6% of 832 games, 45.8% to 51.4%). The first matches of all, against MAGPIE,
+came out higher, but their engine versions and game logs were not recorded, so no claim rests on them. What each match
+does and does not prove is set out in [How strong is it?](#how-strong-is-it).
+
+**Fresh matches against pinned current versions** (October 2026, CSW24, one thread each,
+200 deal pairs per match, versions recorded in every log): against MAGPIE `375ad95`,
+Tilefish 2.2 scored 55.8% at 5 s a move and 59.6% at 20 s. Against Macondo `14c080b`
+with BestBot's settings it scored 60.0% at 5 s and **49.9% at 20 s, level on wins**, while
+still ahead on points. So the earlier 55.0% against BestBot's settings at 20 s did not
+reproduce against today's Macondo. Details and raw games:
+[experiments/](experiments/README.md#3-fresh-versioned-baselines-against-current-magpie-and-macondo-registered-3-october-2026-before-any-game).
+
+**Why level on wins at 20 s** (audit of the 20 s Macondo match replayed with every move
+recorded, 4 October 2026): the replay reproduced it (49.75%, +13.8 points a game).
+Tilefish's lead in the opening and middle game shrinks with more time because its
+search settles early. It seemed to lose more of the close games, mainly late, but a
+reanalysis of every logged game (section 11) found otherwise: its extra points come partly
+after a game is already settled, games still open late are level (50.3% of 298), Macondo's
+own late-game estimates run as high as Tilefish's, and the 41–100 conversion gap shrank
+from 10.8 to 3.0 points on fresh games. Before that, a first fix, keeping 100 late-game candidates instead of 30, was
+screened, then failed its registered confirmation, so the defaults are unchanged.
+A second diagnosis found the late estimates run about as high against Tilefish itself, most
+when few tiles remain, and are not a sampling effect. A one-move endgame
+look-ahead inside the play-outs (`egk=6`) then passed its screen and pointed the same way in
+its confirmation, and a 620-pair test then confirmed it gains about 1.7 points a game
+against Macondo from real late positions, but not more wins, so it stays an option, off by default.
+Two more ideas then failed their 20 s screens: a 4-ply second look at the three finalists, and
+inferring the opponent's rack from the game's history. A replay study (5 October) found why
+more time adds little: the middle-game choice is settled within a second or two of one core,
+and neither more samples nor more candidates change it, so the time beyond that needs a
+different use. The registered 60 s, four-thread match (6 October, 416 deal pairs) then came
+out level within its interval, 48.6% (45.8% to 51.4%), with Tilefish's lead in points gone
+(+3.2, −2.2 to +8.7). A different use of the settled time, playing the three finalists out
+to the end of the game, then failed its 20 s screen too (12 October). Everything, including
+the failures, is in
+[experiments/](experiments/README.md#4-why-level-on-wins-but-ahead-on-points-against-macondo-at-20-s-registered-4-october-2026-before-any-game).
 
 ### 24 December 2026: against Macondo and MAGPIE, 140,000 games
 
@@ -988,14 +1006,27 @@ tries every word everywhere, the fast best-play search against full generation
 full generation (`verifyendgame`); these checks are not proofs. `benchgen`, `benchsim`
 and `benchendgame` measure speed on fixed positions.
 
-## What changed since 2.2.5 (on the page, not in a release yet)
+## What changed from 2.2.5 to 2.2.6
 
+The move Tilefish plays is the same as in 2.2.5.
+
+* **Safari:** the engine no longer stops there with few tiles left in the bag. In a test with Safari's engine (WebKit 26, four threads) it had stopped
+  in 22 of 24 game reviews, when the memory that its threads share grew; since it has all its memory from the start, in none of 24.
+* **The first visit:** *Start game* is always in sight, the free word lists come first, a new visitor meets the level Easy, a tapped tile waits for
+  its square, and the help begins with four lines.
 * **Hints and reviews with 2 to 7 tiles in the bag go by the searches that choose Tilefish's own move.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
   in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
   In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 8% now, as often as Tilefish
   asked twice differs from itself (8%). With a second it was 39% before and is 16% now (with 2 to 4 tiles, where the page takes about that long, 49% and 21%),
   and by a slow judge the hint's play then loses nothing against Tilefish's. A review of half a second said of Tilefish's own play that it costs 3% or more
   in 9.5% before and in 1.3% now.
+* **Report a problem**, at the foot of the page, in Help, and as the command `report` in the program: it shows the position and the version.
+  The page opens a form on GitHub with them filled in, the program gives its address and the lines to paste. Nothing is sent before you send it. The program now also says which release it is (`version`).
+* **Your own Collins or NWL file:** Tilefish says so if the edition has another number of words than the file. A file saved with a byte order mark
+  no longer loses its first word, and a file that was refused is no longer played with in the next game. On the page, a list loaded in the middle
+  of a game no longer spoils that game.
+* **More is checked at every change and every night:** the word lists letter for letter, the endgame solver against a plain full search and under a
+  thread checker, and that the page opens without a network.
 
 ## What changed from 2.2.4 to 2.2.5
 

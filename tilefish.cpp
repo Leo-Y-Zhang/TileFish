@@ -83,6 +83,9 @@
  * =====================================================================================
  */
 
+// The number of the release.  Program, page, SIU and .github/workflows/release.yml all take it from here (docs/HANDOVER.md, "How to make a release").
+#define TILEFISH_VERSION "2.2.6"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -158,6 +161,26 @@ inline double steady_s() {
 // The clock every search looks at.  A search told to stop (g_stopped: when, by steady_s; 0: it was not)
 // sees it run a billion times as fast from then on, so that all its time limits are over at once.
 inline std::atomic<double> g_stopped{0};
+// work(0) to work(n - 1), side by side: the last of them on the thread that asks, each other one on a thread of its own.  If the system
+// gives fewer threads than that, the thread that asks does the rest, one after another, and no thread is left running: a std::thread
+// that is destroyed while it runs ends the program.
+inline int g_most_threads = 1 << 30;  // for the self-test: the system gives no more at a time
+template <class Work>
+void side_by_side(int n, const Work& work) {
+  std::vector<std::thread> given;
+  given.reserve((size_t)std::max(0, n - 1));
+  int k = 0;
+  try {
+    for (; k < n - 1; ++k) {
+      if (k >= g_most_threads) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+      given.emplace_back([&work, k] { work(k); });
+    }
+  } catch (const std::system_error&) {
+  }
+  for (; k < n; ++k) work(k);
+  for (auto& t : given) t.join();
+}
+
 inline double now_s() {
   const double stopped = g_stopped.load(std::memory_order_relaxed), t = steady_s();
   return stopped > 0 && t > stopped ? t + (t - stopped) * 1e9 : t;  // never a time before the stop
@@ -636,8 +659,8 @@ class Lexicon {
     }
     std::vector<std::string> words;
     std::string line;
-    while (std::getline(in, line)) {
-      size_t a = 0;
+    for (bool first = true; std::getline(in, line); first = false) {
+      size_t a = first && line.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;  // the mark that some editors put before UTF-8
       while (a < line.size() && std::isspace((unsigned char)line[a])) ++a;
       if (a == line.size() || line[a] == '#') continue;
       size_t b = a;
@@ -903,9 +926,7 @@ class Lexicon {
     look();
     if (same) with_dawg();
 #else
-    std::thread second(look);
-    with_dawg();
-    second.join();
+    side_by_side(2, [&](int k) { k ? with_dawg() : look(); });
 #endif
     return same;
   }
@@ -4812,11 +4833,7 @@ class Simulator {
         }
       };
       if (nthreads == 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int t = 0; t < nthreads; ++t) th.emplace_back(worker, t);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(nthreads, worker);
       per_iter = (now_s() - t_batch) / std::max(1, it1 - it0);
       iters = it1;
       for (auto& c : R.cands)
@@ -4962,11 +4979,7 @@ class Simulator {
         }
       };
       if (nthreads == 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int i = 0; i < nthreads; ++i) th.emplace_back(worker, i);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(nthreads, worker);
       while (n < to && whole[(size_t)(n - from)]) ++n;
       if (n > from) per_deal = (now_s() - t) / (n - from);
       for (size_t i : in) {
@@ -5163,11 +5176,7 @@ class Simulator {
         }
       };
       if (nthreads == 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int t = 0; t < nthreads; ++t) th.emplace_back(worker, t);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(nthreads, worker);
       per_deal = (now_s() - t_batch) / batch;
       L.deals = k1;
       if (L.deals < 16) continue;
@@ -5867,7 +5876,7 @@ class EndgameSolver {
 
   // Test hook: what happens seldom with several workers, all the time.  1: every move counts as one that another worker is
   // at; 2: the best four moves at the root come in the wrong order, so that the workers find better ones for each other.
-  // Neither may change what a solve proves.  0: as usual.
+  // With both the others help from the start, however short the solve.  Neither may change what a solve proves.  0: as usual.
   void set_trial(int trial) { trial_ = trial; }
 
   // `me` is the side to move.
@@ -5898,7 +5907,7 @@ class EndgameSolver {
     const std::function<void()> get_help = [&]() {
       sharing_ = true;
       try {
-        for (int i = 1; i < nthreads; ++i) helpers.emplace_back([&, i]() { deepen(*workers_[i], root, zeros, p, t0, nullptr); });
+        for (int i = 1; i < nthreads && i <= g_most_threads; ++i) helpers.emplace_back([&, i]() { deepen(*workers_[i], root, zeros, p, t0, nullptr); });
       } catch (const std::system_error&) {  // the system has no more threads: those that it gave do the work
       }
     };
@@ -6756,7 +6765,7 @@ class EndgameSolver {
         if (who && std::abs(p.lead + round_.value) >= p.decided[(size_t)std::min(round_.depth, 7)]) return;  // beyond doubt
         root = round_.root;
       }
-      if (get_help && now_s() - t0 > SHARE_AFTER) {
+      if (get_help && (trial_ || now_s() - t0 > SHARE_AFTER)) {
         (*get_help)();
         get_help = nullptr;
       }
@@ -7025,11 +7034,7 @@ class PreEndgameSolver {
         }
       };
       if (threads <= 1) worker(0);
-      else {
-        std::vector<std::thread> th;
-        for (int i = 0; i < threads; ++i) th.emplace_back(worker, i);
-        for (auto& x : th) x.join();
-      }
+      else side_by_side(threads, worker);
     };
     auto complete = [&](int c, int depth) {
       for (int t = 0; t < nt; ++t)
@@ -7583,10 +7588,7 @@ class LateSolver {
   static double open(double share) { return 4 * share * (1 - share); }
 
   void together(const std::function<void(Helper&)>& work) {
-    std::vector<std::thread> th;
-    for (size_t i = 1; i < helpers_.size(); ++i) th.emplace_back(work, std::ref(*helpers_[i]));
-    work(*helpers_[0]);
-    for (auto& x : th) x.join();
+    side_by_side((int)helpers_.size(), [&](int i) { work(*helpers_[(size_t)i]); });
   }
 
   int play_out(Helper& h, const Cand& x, int id) const {
@@ -8207,10 +8209,7 @@ class Engine {
         out[(size_t)i] = sp.win_objective ? win + sp.nn_prior * (e.score() - win) + sp.equity_tiebreak * points : points;
       }
     };
-    std::vector<std::thread> more;
-    for (int k = 1; k < sp.threads; ++k) more.emplace_back(worker);
-    worker();
-    for (auto& x : more) x.join();
+    side_by_side(sp.threads, [&](int) { worker(); });
     const size_t seen = std::min(cands.size(), (size_t)next.load());
     cands.resize(seen);
     out.resize(seen);
@@ -9545,6 +9544,19 @@ struct App {
   // Folders that hold Tilefish's own data files (the current one, then the program's).
   std::vector<std::string> data_dirs{""};
 
+  // The two editions players bring themselves, by the name of the file (CSW2024.txt is CSW24 too), and how many words they have.
+  struct Edition {
+    const char* name;
+    const char* year;  // the other way to write it
+    const char* title;
+    size_t words;
+  };
+  static const Edition* edition(const std::string& list) {
+    static const Edition known[] = {{"CSW24", "CSW2024", "Collins 2024", 280887}, {"NWL23", "NWL2023", "NWL 2023", 196601}};
+    for (const Edition& e : known)
+      if (starts_with(to_upper(list), e.name) || starts_with(to_upper(list), e.year)) return &e;
+    return nullptr;
+  }
   bool load_lexicon(const std::string& path, bool auto_data) {
     std::string err;
     const double t0 = now_s();
@@ -9559,6 +9571,9 @@ struct App {
     engine.reset();
     std::cout << fmt("lexicon %s: %zu words, %zu graph nodes, %s in %.1fs\n", lex.name.c_str(), lex.nwords, lex.nodes.size(),
                      kwg ? "loaded" : "built", now_s() - t0);
+    const Edition* const ed = edition(lex.name);
+    if (ed && lex.nwords != ed->words)
+      std::cout << fmt("note: %s has %zu words and this file %zu: it may be another edition, or not complete\n", ed->title, ed->words, lex.nwords);
     if (auto_data) {
       std::string stem = path;
       const size_t dot = stem.find_last_of('.');
@@ -9569,11 +9584,7 @@ struct App {
       // player's own copy of CSW24, saved as CSW24.txt or CSW2024.txt, say) in the current
       // folder or the program's.
       std::vector<std::string> stems{stem};
-      std::string canon = to_upper(lex.name);
-      if (starts_with(canon, "CSW24") || starts_with(canon, "CSW2024")) canon = "CSW24";
-      else if (starts_with(canon, "NWL23") || starts_with(canon, "NWL2023")) canon = "NWL23";
-      else canon = lex.name;
-      for (const std::string& dir : data_dirs) stems.push_back(dir + canon);
+      for (const std::string& dir : data_dirs) stems.push_back(dir + (ed ? ed->name : lex.name));
       bool leaves_found = false, win_found = false;
       for (const std::string& st : stems) {
         for (const char* ext : {".leaves", ".klv2", ".klv"}) {
@@ -9632,6 +9643,25 @@ struct App {
     if (game.over) std::cout << "Game over.\n";
   }
 
+  // What a report needs, to be pasted into a form of .github/ISSUE_TEMPLATE.  Nothing is sent from here.
+  void print_report() {
+#if defined(_WIN32)
+    const char* const on = "Windows";
+#elif defined(__APPLE__)
+    const char* const on = "macOS";
+#elif defined(__EMSCRIPTEN__)
+    const char* const on = "a browser";
+#else
+    const char* const on = "Linux";
+#endif
+    std::cout << "Something wrong, or an idea?  Open https://github.com/TilefishDev/TileFish/issues/new/choose\n"
+                 "and paste these lines into the form (it is public, and needs a free GitHub account):\n\n"
+              << "Tilefish " TILEFISH_VERSION " on " << on << fmt(", %zu-bit, %d threads\n", 8 * sizeof(void*), threads);
+    if (!lex.loaded()) return;
+    std::cout << fmt("Word list: %s, %zu words\n", lex.name.c_str(), lex.nwords);
+    std::cout << "Position: " << to_cgp(game, lex.name, game.bag.n > 0) << "\n";
+  }
+
   void print_help() {
     std::cout << R"(Tilefish commands
   Setup
@@ -9645,6 +9675,8 @@ struct App {
     threads N             worker threads (now )" << threads << R"()
     player SPEC           engine settings, e.g. champion, sim, static, champion:time=20
     color on|off          ANSI colours in the board display
+    report                something wrong, or an idea: where to write, and the lines to paste there
+    version               the version of this program
   Play
     play [SPEC] [first|second]    play a game against the engine in this terminal
   Analysis (the current position)
@@ -11201,6 +11233,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       return true;
     }
     if (cmd == "help" || cmd == "?" || cmd == "h") print_help();
+    else if (cmd == "version") std::cout << "Tilefish " TILEFISH_VERSION "\n";
+    else if (cmd == "report") print_report();
     else if (cmd == "lexicon" || cmd == "lex") {
       if (args.empty()) std::cout << (lex.loaded() ? "lexicon: " + lex.name + fmt(" (%zu words)\n", lex.nwords) : "no lexicon\n");
       else load_lexicon(rest, true);
@@ -11733,7 +11767,7 @@ inline void App::cmd_selftest(bool quick) {
   // 3. Endgames vs brute-force minimax
   {
     int tested = 0, wrong = 0;
-    for (int gi = 0; gi < (quick ? 12 : 40) && tested < (quick ? 3 : 10); ++gi) {
+    for (int gi = 0; gi < (quick ? 16 : 40) && tested < (quick ? 4 : 10); ++gi) {
       Rng rr(777 + gi);
       Game g;
       g.reset(rr);
@@ -11748,11 +11782,14 @@ inline void App::cmd_selftest(bool quick) {
       ep.tt_bits = 18;
       ep.threads = (tested % 2) ? 2 : 1;  // exercise the multi-threaded search too
       EndgameSolver es(&lex, 18);
+      const bool refused = tested % 4 == 3;  // a second thread is asked for at once, and the system does not give it
+      if (refused) es.set_trial(2), g_most_threads = 0;
       const EndgameResult er = es.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+      g_most_threads = 1 << 30;
       Rack rr2[2] = {P.rack, P.unseen};
       const int bv = brute_endgame(lex, P.board, rr2, 0, 0, P.zeros);
       ++tested;
-      if (bv != er.value || !er.solved) ++wrong;
+      if (bv != er.value || !er.solved || (refused && er.threads != 1)) ++wrong;
     }
     check(wrong == 0 && tested > 0, fmt("endgame solver == brute-force minimax on %d endgames", tested));
   }
@@ -11793,6 +11830,18 @@ inline void App::cmd_selftest(bool quick) {
       same += eq;
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
+  }
+  // The system may refuse a thread at any moment.
+  {
+    bool once = true;
+    for (const int most : {0, 1, 3}) {
+      g_most_threads = most;
+      std::atomic<int> done[4] = {};
+      side_by_side(4, [&](int k) { done[k].fetch_add(1); });
+      for (const auto& d : done) once = once && d.load() == 1;
+    }
+    g_most_threads = 1 << 30;
+    check(once, "work for four threads is done, each part once, when the system gives fewer or none");
   }
   // One solver after another endgame with other tiles: what it remembers of a rack must not serve for a different one.
   {
@@ -13334,7 +13383,7 @@ class Siu {
   }
 
   void hello() {
-    say("id name Tilefish 2.2\nid author the Tilefish authors\nid protocol siu 0.3\n"
+    say("id name Tilefish " TILEFISH_VERSION "\nid author the Tilefish authors\nid protocol siu 0.3\n"
         "capability gen sim infer endgame auto stream stop seed top\n"
         "option name Lexicon type string default " + lexicon_ + "\n"
         "option name DataPath type string default\n"
@@ -13663,7 +13712,7 @@ class Siu {
   std::string search(const Search& s, const std::vector<Move>& all) {
     const auto name = [&](const Move& m) { return write_move(P_.board, m); };
     const auto ms = [&]() { return (long)(1000 * (steady_s() - s.start)); };
-    say("info string provenance engine=Tilefish/2.2 leaves=" + base(app_.leaves_src) + " winpct=" + base(app_.win_src) +
+    say("info string provenance engine=Tilefish/" TILEFISH_VERSION " leaves=" + base(app_.leaves_src) + " winpct=" + base(app_.win_src) +
         " lexicon=" + base(loaded_));
     if (s.mode == "gen") {
       std::vector<Move> rows = s.only.empty() ? all : s.only;
@@ -13785,7 +13834,10 @@ int main(int argc, char** argv) {
     else if (a == "--threads" || a == "-t") app.threads = to_int(next(), 1, MAX_THREADS);
     else if (a == "--color" || a == "--colour") app.color = true;
     else if (a == "--quiet" || a == "-q") quiet = true;
-    else if (a == "--help" || a == "-h") {
+    else if (a == "--version" || a == "-V") {
+      std::cout << "Tilefish " TILEFISH_VERSION "\n";
+      return 0;
+    } else if (a == "--help" || a == "-h") {
       std::cout << "usage: tilefish [--lexicon FILE(.txt|.kwg)] [--leaves FILE] [--win FILE] [--threads N] [--color] [--quiet] "
                    "[COMMAND...]\n"
                    "Without a command, starts the interactive prompt (type help).  Commands separated by ';'.\n"
@@ -13805,7 +13857,7 @@ int main(int argc, char** argv) {
   // Programs that speak SIU start an engine without arguments and send "siu" first, before anything is printed.
   std::string line;
   const bool piped = cmds.empty() && !quiet && input_is_piped();
-  if (piped) std::cerr << "Tilefish 2.2 - type a command, or help\n";  // a person in Git Bash has a pipe here as well
+  if (piped) std::cerr << "Tilefish " TILEFISH_VERSION " - type a command, or help\n";  // a person in Git Bash has a pipe here as well
   const bool peeked = piped && std::getline(std::cin, line);
   if ((peeked && trim(line) == "siu") || (cmds.size() == 1 && cmds[0] == "siu")) {
     const std::string self = argc > 0 ? argv[0] : "";
@@ -13817,7 +13869,7 @@ int main(int argc, char** argv) {
   std::streambuf* saved = nullptr;
   std::ostringstream sink;
   if (quiet) saved = std::cout.rdbuf(sink.rdbuf());  // silence start-up messages
-  std::cout << "Tilefish 2.2 - crossword game engine (" << app.threads << " threads)\n";
+  std::cout << "Tilefish " TILEFISH_VERSION " - crossword game engine (" << app.threads << " threads)\n";
   if (lexpath.empty()) {
     // A tournament lexicon placed in the folder wins over the bundled ENABLE list.  The
     // folder is the current one or else the program's own, since a program started by

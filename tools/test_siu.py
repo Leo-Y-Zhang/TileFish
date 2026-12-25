@@ -216,6 +216,8 @@ def test_fixed_time(e, ms):
     assert time.monotonic() - start < ms / 1000 + 0.25
     kinds = [" ".join(x.split()[:3]) for x in said]
     assert kinds[:2] == ["info string provenance", "info string mode"] and "info sim status" in kinds
+    with open(os.path.join(os.path.dirname(__file__), "..", "tilefish.cpp"), encoding="utf-8") as f:
+        assert " engine=Tilefish/%s " % re.search(r'^#define TILEFISH_VERSION "([0-9.]+)"', f.read(), re.M)[1] in said[0]
     assert PLAY.fullmatch(said[-1].split()[1]) and said[-1].startswith("bestmove 8")
     assert ("info progress time" in kinds) == (ms > 1000)
 

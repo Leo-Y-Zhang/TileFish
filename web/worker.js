@@ -1,7 +1,8 @@
 // Runs the engine (tilefish.js / tilefish.wasm) off the page's main thread, so the
 // board stays responsive while Tilefish thinks.  Messages: {id, load: LEXICON} and
 // {id, run: "commands"}; each is answered with {id, out} or {id, error}, one at a time
-// and in the order they came.  {prefetch: LEXICON} downloads a list's files into the
+// and in the order they came; {id, stopped: true} says that the engine has stopped for good
+// in the middle of a command.  {prefetch: LEXICON} downloads a list's files into the
 // browser's cache in the background, without touching the engine; {id, onDevice: true}
 // answers with the lists already in that cache; {id, own: {lex, name, bytes}} keeps the
 // player's own copy of a tournament list on this device.
@@ -25,10 +26,15 @@ if ((self.name || "").startsWith("em-pthread")) {
   const VECTORS = typeof WebAssembly === "object" && WebAssembly.validate(new Uint8Array(
     [0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
   const MT = self.crossOriginIsolated === true && typeof SharedArrayBuffer === "function" && CORES > 1 && VECTORS;
+  // When a memory that threads share grows, Safari's threads can go on with its old size, and the engine stops (web/webkit.js).
+  // So there it has all it may take, 1 GB of addresses, from the start: only what the engine writes to takes up the device's memory.
+  const WEBKIT = /AppleWebKit\//.test(navigator.userAgent) && !/Chrome\//.test(navigator.userAgent);
   let threads = 1;
   function boot(mt) {
     importScripts((mt ? "tilefish-mt.js" : "tilefish.js") + CODE);
-    return (mt ? self.TilefishMT : self.Tilefish)({ locateFile: (file, dir) => dir + file + CODE }).then((m) => {
+    const options = { locateFile: (file, dir) => dir + file + CODE };
+    if (mt && WEBKIT) options.INITIAL_MEMORY = 1 << 30;
+    return (mt ? self.TilefishMT : self.Tilefish)(options).then((m) => {
       threads = mt ? CORES : 1;
       m.ccall("tf_run", "string", ["string"], ["threads " + threads]);
       return m;
@@ -156,7 +162,7 @@ if ((self.name || "").startsWith("em-pthread")) {
     const m = said.match(/: (\d+) words/);
     if (!m || +m[1] < 1000) {
       rm(src);
-      throw new Error("this file is not a word list Tilefish can read (" + (said.trim().split("\n").pop() || "no words") + ")");
+      throw new Error("this file is not a word list Tilefish can read (" + (said.trim().split("\n").filter((l) => !l.startsWith("note:")).pop() || "no words") + ")");
     }
     if (!kwg) {
       const sv = run("savekwg " + out);
@@ -168,7 +174,8 @@ if ((self.name || "").startsWith("em-pthread")) {
     const cache = await caches.open("tilefish-data-1");
     await cache.put(ownUrl(lex, ".kwg"), new Response(data));
     for (const [, url, size] of LISTS[lex].files) if (!url.includes("/own/")) download(url, size).bytes.catch(() => {});
-    return +m[1];
+    const note = said.match(/^note: (.+)$/m);  // the edition has another number of words
+    return { words: +m[1], note: note ? note[1].trim() : "" };
   }
   const rm = (path) => { try { engine.FS.unlink(path); } catch (e) { /* not there */ } };
 
@@ -241,7 +248,10 @@ if ((self.name || "").startsWith("em-pthread")) {
         engine.FS.writeFile(data.write.path, data.write.text);
         postMessage({ id, out: "written" });
       } else {
-        postMessage({ id, out: run(data.run) });
+        // The engine answers in words, also when something is wrong: an error thrown out of a command is its end.
+        let out;
+        try { out = run(data.run); } catch (err) { return postMessage({ id, stopped: true }); }
+        postMessage({ id, out });
       }
     } catch (err) {
       postMessage({ id, error: String(err && err.message ? err.message : err) });

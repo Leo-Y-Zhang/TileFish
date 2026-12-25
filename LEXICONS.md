@@ -32,6 +32,8 @@ HarperCollins nor NASPA has given this project permission, so it stopped.
   from the browser's storage.
 - **On your computer:** save your copy next to the program as `CSW24.txt` or `NWL2023.txt`
   (or `.kwg`), or start `tilefish --lexicon /path/to/your/list`.
+- **Another edition, or part of a list:** if the file you load as Collins 2024 or NWL 2023 has not
+  as many words as that edition (280,887 and 196,601), Tilefish says so, and plays with it all the same.
 - **Leave values and win models:** Tilefish's own (`CSW24.klv2`, `NWL23.klv2`, `CSW24.win`,
   `NWL23.win`), learned by self-play, come with it. They are numbers, not words.
 - **Exports:** `savewords FILE` writes a loaded list as plain text, for the player's own use.

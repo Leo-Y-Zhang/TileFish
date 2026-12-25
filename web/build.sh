@@ -18,10 +18,11 @@ EM="-O3 -std=c++17 -fwasm-exceptions tilefish.cpp -sMODULARIZE=1 -sENVIRONMENT=w
   -sSTACK_SIZE=8MB -sEXPORTED_FUNCTIONS=_tf_run -sEXPORTED_RUNTIME_METHODS=ccall,FS --no-entry"
 em++ $EM -sEXPORT_NAME=Tilefish -sMAXIMUM_MEMORY=2GB -o "$OUT/tilefish.js"
 em++ $EM -msimd128 -msse2 -pthread -sEXPORT_NAME=TilefishMT -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=1GB \
-  -sDEFAULT_PTHREAD_STACK_SIZE=8MB -o "$OUT/tilefish-mt.js" \
+  -sDEFAULT_PTHREAD_STACK_SIZE=8MB -sINCOMING_MODULE_JS_API=INITIAL_MEMORY,locateFile -o "$OUT/tilefish-mt.js" \
   -sPTHREAD_POOL_SIZE='Math.min(8,(typeof navigator!="undefined"&&navigator.hardwareConcurrency)||2)+1'
 # (the engine never starts more search threads at once than worker.js gives it, one per
-# core up to 8, so a pool that size plus one never has to start a worker mid-search)
+# core up to 8, so a pool that size plus one never has to start a worker mid-search; and
+# worker.js gives it all its memory from the start in Safari, where it must not grow)
 cp web/index.html web/style.css web/app.js web/boot.js web/worker.js web/coi-sw.js web/manifest.webmanifest "$OUT/"
 # The app's icons and manifest, so a browser can install the page as an app.
 mkdir -p "$OUT/icons" && cp web/icons/* "$OUT/icons/"
@@ -52,7 +53,9 @@ hash() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a
 CODE=$(cat tilefish.cpp web/index.html web/style.css web/app.js web/boot.js web/worker.js web/build.sh | hash)
 DATA=$(cd "$OUT/data" && cat ENABLE.kwg ENABLE.klv2 ENABLE.win OXENDICT.kwg OXENDICT.klv2 OXENDICT.win CEL.kwg CEL.klv2 CEL.win CSW24.klv2 CSW24.win NWL23.klv2 NWL23.win | hash)
 sed -e "s|href=\"style.css\"|href=\"style.css?v=$CODE\"|" -e "s|src=\"app.js\"|src=\"app.js?v=$CODE\"|" -e "s|src=\"boot.js\"|src=\"boot.js?v=$CODE\"|" web/index.html > "$OUT/index.html"
-sed -e "s|^const VERSION = \"\";|const VERSION = \"?v=$CODE\&d=$DATA\";|" web/app.js > "$OUT/app.js"
+RELEASE=$(tr -d '\r' < tilefish.cpp | sed -n 's/^#define TILEFISH_VERSION "\([0-9.]*\)".*/\1/p')
+sed -e "s|^const VERSION = \"\";|const VERSION = \"?v=$CODE\&d=$DATA\";|" -e "s|^const RELEASE = \"\";|const RELEASE = \"$RELEASE\";|" web/app.js > "$OUT/app.js"
+[ -n "$RELEASE" ] && grep -q "^const RELEASE = \"$RELEASE\";" "$OUT/app.js" || { echo "error: could not set the release"; exit 1; }
 grep -q "style.css?v=$CODE" "$OUT/index.html" && grep -q "app.js?v=$CODE" "$OUT/index.html" && grep -q "boot.js?v=$CODE" "$OUT/index.html" &&
   grep -q "^const VERSION = \"?v=$CODE&d=$DATA\";" "$OUT/app.js" || { echo "error: could not set the version"; exit 1; }
 echo "built $OUT (version $CODE, data $DATA)"

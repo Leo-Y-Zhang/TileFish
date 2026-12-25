@@ -45,6 +45,13 @@ def write(path, data):
 
 # --- positions -------------------------------------------------------------------------------
 
+def test_word_list_with_a_byte_order_mark_keeps_its_first_word(small, tmp_path):
+    marked = tmp_path / "marked.txt"
+    marked.write_bytes(b"\xef\xbb\xbf" + small.read_bytes())
+    words = lambda path: re.search(r"\((\d+) words\)", ask(path, "lexicon"))[1]
+    assert words(marked) == words(small)
+
+
 def test_cgp_run_of_empty_squares_that_does_not_fit_a_number(small):
     # 4294967200 became -96, and the tile after it was written in front of the board.
     out = ask(small, "cgp 4294967200A110/" + "/".join(["15"] * 14) + " AEINRST/ 0/0 0")

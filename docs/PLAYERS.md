@@ -17,9 +17,24 @@ From the [latest release](https://github.com/TilefishDev/TileFish/releases/lates
 | Linux, 64-bit Intel or AMD | `...-linux-x86_64.zip` |
 | Linux, 64-bit ARM | `...-linux-arm64.zip` |
 
+### The first start
+
+**What you get is a text window**, not a board with tiles: you type `play`, and then moves such as `8D WORD`. For a board to click on, use the
+[browser version](https://tilefishdev.github.io/TileFish/); the engine is the same.
+
+Unzip the whole file, then start `tilefish.exe` (Windows) or `./tilefish` (macOS, Linux). The program
+carries no paid signature, so expect a warning:
+
+- **Windows** may say "Windows protected your PC". Choose *More info*, then *Run anyway*. Where Smart
+  App Control is on (some Windows 11 machines), it may block the program, and Windows offers no way
+  to allow a single one; use the browser version there.
+- **macOS** says that Apple could not check it for malicious software. Choose *Done*, open *System
+  Settings*, *Privacy & Security*, scroll down and choose *Open Anyway*. Or type
+  `xattr -d com.apple.quarantine tilefish` in its folder.
+
 ### Check the download
 
-Two checks, before you start it. The **checksum** shows that the file arrived whole. Download
+Two checks for those who want to be sure, best done before the first start. The **checksum** shows that the file arrived whole. Download
 `SHA256SUMS` as well and, in the folder with both files, run the line for your system; the long
 number must be the one next to the file's name in `SHA256SUMS`:
 
@@ -39,18 +54,6 @@ gh attestation verify tilefish-VERSION-windows-x86_64.zip --repo TilefishDev/Til
 Without a GitHub account, download the `.sigstore.json` file of the release too and add
 `--bundle` and its name. (v2.2.3 and older have neither
 file, so both checks begin with v2.2.4.)
-
-### The first start
-
-Unzip the whole file, then start `tilefish.exe` (Windows) or `./tilefish` (macOS, Linux). The program
-carries no paid signature, so expect a warning:
-
-- **Windows** may say "Windows protected your PC". Choose *More info*, then *Run anyway*. Where Smart
-  App Control is on (some Windows 11 machines), it may block the program, and Windows offers no way
-  to allow a single one; use the browser version there.
-- **macOS** says that Apple could not check it for malicious software. Choose *Done*, open *System
-  Settings*, *Privacy & Security*, scroll down and choose *Open Anyway*. Or type
-  `xattr -d com.apple.quarantine tilefish` in its folder.
 
 ## Your word list
 
@@ -287,3 +290,8 @@ Tilefish uses every core; `threads 4` limits it to four.
 - With one tile in the bag it tries the forty most promising plays, and does not consider passing.
 - It explains nothing in words on the command line, and offers no word lookup.
 - Use it before and after a game, never during one: tournament rules forbid electronic aids.
+
+## Something wrong, or an idea?
+
+Type `report`. It prints the address of the forms on GitHub, the version and the position, to be pasted there. For a wrong play, set the position up
+first (`cgp`, or `gcg` with the number of the move) and say which play is better. Reports are public, and you need a free GitHub account.

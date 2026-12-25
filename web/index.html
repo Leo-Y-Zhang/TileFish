@@ -40,7 +40,7 @@
     </nav>
   </header>
 
-  <div class="banner" id="banner" role="alert" hidden><span id="banner-text"></span> <button class="link strong" id="banner-retry">Retry</button></div>
+  <div class="banner" id="banner" role="alert" hidden><span id="banner-text"></span> <button class="link strong" id="banner-retry">Retry</button> <button class="link" id="banner-report">Report it</button></div>
 
   <main class="layout">
     <section class="table" aria-label="Board">
@@ -130,6 +130,7 @@
   </main>
 
   <footer class="foot">
+    <p class="foot-report">Something wrong, or an idea? <button class="link strong" id="btn-report">Report a problem</button></p>
     Tilefish is free software (GPL-3.0), <a href="https://github.com/TilefishDev/TileFish">source on GitHub</a>.
     Collins Scrabble Words &copy; HarperCollins and the NASPA Word List &copy; NASPA are neither hosted nor fetched by Tilefish: a player
     who has a copy loads it from their own device, and it stays there
@@ -145,7 +146,7 @@
 <div class="sheet" id="start" role="dialog" aria-modal="true" aria-labelledby="start-title">
   <div class="card">
     <div class="card-head"><h2 class="card-title" id="start-title">Tilefish</h2><button class="link" id="btn-start-close" hidden>Close</button></div>
-    <p class="card-sub">Play, practise and analyse the crossword game against a strong engine.</p>
+    <p class="card-sub">For SCRABBLE&reg; players: play, practise, and have your games reviewed. Free, no account.</p>
     <button class="puzzle-cta" id="btn-start-puzzle"><span class="pz-ico" aria-hidden="true">?</span><span><b>Daily puzzle</b><span class="dim"> Find the best move in one position.</span></span><span class="pz-go" aria-hidden="true">›</span></button>
     <div class="resume" id="resume" hidden>
       <div><b>Unfinished game</b> <span class="dim" id="resume-text"></span></div>
@@ -175,11 +176,11 @@
     <div class="field" data-for="play practice duo analysis">
       <div class="label" id="lbl-lex">Word list</div>
       <div class="seg" data-name="lexicon" role="radiogroup" aria-labelledby="lbl-lex">
-        <button data-v="CSW24">Collins 2024</button>
-        <button data-v="NWL23">NWL 2023</button>
-        <button data-v="CEL">Common</button>
         <button data-v="ENABLE">ENABLE</button>
+        <button data-v="CEL">Common</button>
         <button data-v="OXENDICT">Oxford</button>
+        <button data-v="CSW24">Collins 2024<small>your file</small></button>
+        <button data-v="NWL23">NWL 2023<small>your file</small></button>
       </div>
       <div class="hint-text" id="lex-note"></div>
       <div class="own-row" id="own-row" hidden>
@@ -191,7 +192,7 @@
     <div class="field" data-for="play practice">
       <div class="label" id="lbl-rules">Rules</div>
       <div class="seg" data-name="rules" role="radiogroup" aria-labelledby="lbl-rules">
-        <button data-v="checked">Casual</button>
+        <button data-v="checked">Friendly</button>
         <button data-v="naspa">NASPA</button>
         <button data-v="wespa">WESPA / ABSP</button>
       </div>
@@ -258,11 +259,13 @@
       <textarea id="cgp-in" rows="3" spellcheck="false" placeholder="15/15/15/15/15/15/15/5CAT7/15/15/15/15/15/15/15 AEINRST/ 5/0 0"></textarea>
       <div class="row"><label class="ctl file">Open .gcg or Tilefish file<input type="file" id="file-in" accept=".gcg,.json,.txt"></label><button class="ctl" id="btn-setup">Set up a board by hand</button></div>
     </div>
-    <p class="summary" id="summary"></p>
-    <button class="start" id="btn-start">Start game</button>
-    <div class="loading" id="loading" hidden>
-      <div class="loading-bar"><div class="loading-fill" id="loading-fill"></div></div>
-      <div class="loading-text" id="loading-text"></div>
+    <div class="start-foot">
+      <p class="summary" id="summary"></p>
+      <div class="loading" id="loading" hidden>
+        <div class="loading-bar"><div class="loading-fill" id="loading-fill"></div></div>
+        <div class="loading-text" id="loading-text" role="status"></div>
+      </div>
+      <button class="start" id="btn-start">Start game</button>
     </div>
   </div>
 </div>
@@ -314,14 +317,23 @@
 <div class="sheet" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
   <div class="card wide">
     <div class="card-head"><h2 class="card-title" id="help-title">How to play here</h2><button class="link" id="btn-help-close">Close</button></div>
+    <p class="note">Something wrong, or an idea? <button class="link strong" id="help-report">Report a problem</button></p>
+    <ul class="help-list">
+      <li><b>Put a word down:</b> drag tiles from the rack to the board. Or tap a tile, then its square. Or tap the first square and then the tiles in order. With a keyboard, click a square and type.</li>
+      <li><b>Take one back:</b> tap it on the board; <i>Recall</i> brings all of them back. On a phone the magnifier makes the squares bigger.</li>
+      <li><b>Before you press Play</b> the words and points of your move stand under the board.</li>
+      <li><b>In Practice</b>, <i>Hint</i> helps in steps. After a game, <i>Review the game</i> shows what would have been better, and why.</li>
+    </ul>
+    <details class="help-more">
+    <summary>Everything else</summary>
     <ul class="help-list">
       <li><b>Place tiles:</b> click a square and type (click it again to go down), drag tiles from the rack, or tap a tile and then a square. Typing a letter you do not hold uses your blank.</li>
       <li><kbd>Enter</kbd> plays, <kbd>Esc</kbd> brings this turn's tiles back, <kbd>Backspace</kbd> removes the last one, <kbd>Space</kbd> shuffles, arrow keys move the cursor. In <i>Exchange</i>, typing a letter (or <kbd>?</kbd> for a blank) picks that tile.</li>
-      <li><b>Rules.</b> Under <i>Casual</i> rules words are checked as you place tiles: a word that is not in the list cannot be played, so there are no challenges. Under tournament rules (<i>NASPA</i>, or <i>WESPA / ABSP</i>, in Play and Practice) words are not marked, and you may play a word that is not in the list (a phony). Tilefish knows every word, so it challenges a phony off: the tiles come back and you score nothing that turn. After Tilefish plays, <i>Challenge</i> checks its words; it plays only words in the list, so a challenge costs you what the rules say: your turn under NASPA rules with NWL (double challenge), 5 points a word under NASPA rules with Collins, and under WESPA rules 5 or 10 points a word, or nothing, as chosen at the start. Six scoreless turns in a row (passes, exchanges and plays challenged off) end the game, and each player then loses the value of their own tiles. Exchanges need at least 7 tiles in the bag. When a player goes out, Tilefish adds the other rack's value to their score and takes it from the other's; Woogles and many tournament records instead add twice the value and leave the other score alone, which gives the same margin.</li>
+      <li><b>Rules.</b> Under <i>Friendly</i> rules words are checked as you place tiles: a word that is not in the list cannot be played, so there are no challenges. Under tournament rules (<i>NASPA</i>, or <i>WESPA / ABSP</i>, in Play and Practice) words are not marked, and you may play a word that is not in the list (a phony). Tilefish knows every word, so it challenges a phony off: the tiles come back and you score nothing that turn. After Tilefish plays, <i>Challenge</i> checks its words; it plays only words in the list, so a challenge costs you what the rules say: your turn under NASPA rules with NWL (double challenge), 5 points a word under NASPA rules with Collins, and under WESPA rules 5 or 10 points a word, or nothing, as chosen at the start. Six scoreless turns in a row (passes, exchanges and plays challenged off) end the game, and each player then loses the value of their own tiles. Exchanges need at least 7 tiles in the bag. When a player goes out, Tilefish adds the other rack's value to their score and takes it from the other's; Woogles and many tournament records instead add twice the value and leave the other score alone, which gives the same margin.</li>
       <li><b>Clocks</b> are total time per player; tournament rules start at 25 minutes each. With the <i>NASPA penalty</i>, as in the NASPA rules of 1 December 2016, each started minute past zero costs 10 points, and more than 10 minutes of overtime loses the game (100 points off; the opponent is raised to a one-point win if needed). With the <i>WESPA penalty</i>, as in WESPA's rules (which the ABSP uses), each minute or part of one past zero costs 10 points, and 10 minutes over forfeits the game (100 points off, and a margin of at least 100). With <i>Lose on time</i>, the game ends when a clock reaches zero. Tilefish's thinking runs on its own clock.</li>
       <li><b>Practice</b> allows hints, take-backs and pausing; the game is marked as assisted if you use them. <b>Play</b> has none, and its clock keeps running if you switch tabs; after a reload it runs on as soon as the game is back (the time the page was closed is not counted).</li>
       <li><b>Plan ahead:</b> while Tilefish thinks you can set out tiles for your next move; they stay where they are if Tilefish's word leaves the squares free, and are checked as soon as it is your turn.</li>
-      <li><b>As you place tiles</b> every word the move makes is listed under the board with its points and bonus squares; under Casual rules a word that is not in the list turns red, on the board too.</li>
+      <li><b>As you place tiles</b> every word the move makes is listed under the board with its points and bonus squares; under Friendly rules a word that is not in the list turns red, on the board too.</li>
       <li><b>Rack:</b> <i>Sort</i> puts it in order (A to Z, then vowels first); a quick sideways flick along the rack shuffles it. On a phone, the magnifier (or a double tap on the board) zooms in so tiles are easier to place.</li>
       <li><b>Levels:</b> Beginner and Easy choose weaker moves on purpose, for learning; Casual, Strong and Champion play their best.</li>
       <li><b>Practice</b> rates each of your moves once Tilefish has answered (switch it off under Advanced), and <i>Hint</i> helps in steps: a nudge first, then where the move goes, then the moves.</li>
@@ -337,6 +349,21 @@
       <li><b>Set up a board by hand</b> (Analyse): click a square and type, or tap the letters under the board; Shift with a letter, or the blank key, makes a blank (lower case). Backspace steps back and clears; arrow keys move. Then give your rack, the opponent's if you know it, and the scores, and <i>Analyse</i>.</li>
       <li><b>Notation:</b> <i>8D WORD</i> is across from row 8, column D; <i>D8 WORD</i> is down. Letters in brackets were already on the board; lower case is a blank.</li>
     </ul>
+    </details>
+  </div>
+</div>
+
+<div class="sheet" id="report" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
+  <div class="card">
+    <div class="card-head"><h2 class="card-title" id="report-title">Report a problem</h2><button class="link" id="btn-report-close">Close</button></div>
+    <p>Choose what it is. A form opens on GitHub with the lines below filled in. It is public, and you need a free GitHub account. Nothing is sent before you send the form there, and you can change or delete every line.</p>
+    <div class="report-kinds">
+      <a class="ctl" data-form="wrong-play" target="_blank" rel="noopener">A wrong play or number</a>
+      <a class="ctl" data-form="broken" target="_blank" rel="noopener">Something broke</a>
+      <a class="ctl" data-form="idea" target="_blank" rel="noopener">An idea</a>
+    </div>
+    <pre class="report-text" id="report-text" tabindex="0"></pre>
+    <button class="link strong" id="report-copy">Copy these lines</button>
   </div>
 </div>
 

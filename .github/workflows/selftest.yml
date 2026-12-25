@@ -84,6 +84,20 @@ jobs:
           ./tilefish --threads 1 --lexicon mine/CSW24.txt "quit" | tee own-csw.txt
           grep -q "leave values: .*CSW24.klv2" own-csw.txt
           grep -q "win model from CSW24.win" own-csw.txt
+          # It is told that the edition has another number of words; a list that comes with Tilefish gets no such note.
+          grep -q "^note: NWL 2023 has 196601 words and this file 168551" own-nwl.txt
+          grep -q "^note: Collins 2024 has 280887 words and this file 168551" own-csw.txt
+          ./tilefish --threads 1 --lexicon ENABLE.txt "quit" | tee own-none.txt
+          test "$(grep -c "^note:" own-none.txt)" = 0
+      - name: The three word lists are letter for letter the ones that were checked
+        # A changed letter leaves the number of words as it was. A list changed on purpose needs its new checksum here.
+        if: runner.os == 'Linux'
+        run: |
+          sha256sum -c <<'EOF'
+          3f16130220645692ed49c7134e24a18504c2ca55b3c012f7290e3e77c63b1a89  ENABLE.txt
+          0e55600911fcbf04b099ef8ec58acb84eb60e4746de6c607e9015e8c9aac9b27  OXENDICT.txt
+          ea53817eb547b8b391101c739615ab3e2980dbf98f4071b4ecc3a86d5ca6a1a4  CEL.txt
+          EOF
       - name: Word-list export matches the source list
         if: runner.os == 'Linux'
         run: |
@@ -98,6 +112,11 @@ jobs:
       - name: Referee script parses
         if: runner.os == 'Linux'
         run: python3 -m py_compile tools/referee.py tools/analyze.py tools/positions.py tools/latecheck.py tools/keepfit.py tools/exactpeg.py tools/latebias.py tools/check_history.py tools/screen.py tools/report.py tools/make_oxendict.py tools/make_cel.py tools/selfplay_check.py tools/match_queue.py
+      - name: The endgame solver against a plain full search (tools/endgame_check.cpp; nightly.yml has the long run)
+        if: runner.os == 'Linux'
+        run: |
+          g++ -O2 -std=c++17 -pthread -Wall -Werror tools/endgame_check.cpp -o endgame_check
+          ./endgame_check ENABLE.txt 30 1
       - name: Allocation study tool builds and replays (experiments section 13)
         if: runner.os == 'Linux'
         run: |
