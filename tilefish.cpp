@@ -6037,7 +6037,7 @@ class EndgameSolver {
   void set_racks(const Rack& me, const Rack& opp, const Rack* pool) {
     rack_[0] = me;
     rack_[1] = opp;
-    pool_key_ = 0;
+    pool_key_ = ~0ull;  // not 0: `choices` would then take two As for one blank, if there are no other tiles
     for (int L = 0, k = 0; L < NLET; ++L) {
       const bool there = me.c[L] || opp.c[L] || (pool && pool->c[L]);
       shift_[L] = there ? 4 * k++ : 0;
@@ -11683,6 +11683,33 @@ inline void App::cmd_selftest(bool quick) {
       same += eq;
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
+  }
+  // One solver after another endgame with other tiles: what it remembers of a rack must not serve for a different one.
+  {
+    int n = 0, wrong = 0;
+    EndgameSolver used(&lex, 16);
+    for (int gi = 0; gi < 40 && n < 12; ++gi) {
+      Rng rr(9500 + gi);
+      Game g;
+      g.reset(rr);
+      while (!g.over && g.bag.n > 0) {
+        const Position P = Position::from_game(g);
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+      if (g.over) continue;
+      Rack blank, a, aa;
+      blank.add(BLANK);
+      a.add(1);
+      aa.add(1, 2);
+      EndgameParams ep;
+      ep.time_limit = 60;
+      EndgameSolver fresh(&lex, 16);
+      used.solve(g.board, blank, blank, 0, ep);
+      const EndgameResult x = used.solve(g.board, aa, a, 0, ep), y = fresh.solve(g.board, aa, a, 0, ep);
+      ++n;
+      wrong += !x.solved || !y.solved || x.value != y.value || !aa.contains(x.best.used());
+    }
+    check(n == 12 && wrong == 0, fmt("%d endgames with only As left, solved after one with only blanks: %d differ from a new solver's", n, wrong));
   }
   // Several threads share out one tree.  They must prove what one thread proves, and find a move that is worth it; also
   // when they come into each other's way all the time.
