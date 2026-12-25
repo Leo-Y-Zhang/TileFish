@@ -794,7 +794,8 @@ function pendingStatus() {
   if (checked.words && checked.words.length && bd && (checked.ok || /lexicon/.test(checked.error || ""))) return wordChips(bd, checked);
   if (checked.ok) return "<b>" + esc(pretty(mv.text)) + "</b> scores " + int(checked.score) + ".";
   if (tournament() && isPhonyError(checked)) return "<b>" + esc(pretty(mv.text)) + "</b>" + (bd ? " scores " + int(bd.total) : "") + ".";
-  if (pending.size === 1 && /single tile/.test(checked.error)) return "Now the rest of your word.";
+  // One tile is a word begun, no mistake.
+  if (pending.size === 1) return /cent(re|er)|middle/.test(checked.error) ? "Now the rest of your word. The first word covers the middle square." : "Now the rest of your word.";
   return '<span class="bad">' + esc(capital(checked.error)) + "</span>";
 }
 // The words a move forms, each with its points and the bonus squares it uses, worked out

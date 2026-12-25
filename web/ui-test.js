@@ -339,6 +339,7 @@ async function firstVisit(browser, base) {
     await press('#rack [data-slot="' + slot + '"]');
     const none = await put();
     await press('.sq[data-sq="110"]');
+    await waitFor(page, "first visit: the engine's word on one tile", () => page.waitForFunction(() => checked, null, { timeout: 20000 }));
     const one = await put(), said = await page.textContent("#status");
     check(none.length === 0 && one.length === 1 && one[0] === 110 && /rest of your word/.test(said) && !(await page.$("#status .bad")), where + ": a tapped tile waits for its square, and one tile is no mistake yet (" + said + ")");
     await page.click("#btn-recall");
