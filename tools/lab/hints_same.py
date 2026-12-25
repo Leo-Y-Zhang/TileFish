@@ -27,7 +27,7 @@ class Engine:
 
 
 def walk(e, seed, count, answers):
-    e.say("player champion:iters=200,time=1000,seed=%d" % seed)
+    e.say("player champion:iters=200,time=1000,inf=0,seed=%d" % seed)
     st = e.ask("ui new first %d" % seed)["state"]
     n = 0
     while not st["over"]:

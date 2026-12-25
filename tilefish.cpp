@@ -4845,9 +4845,9 @@ class Simulator {
     const int played = m.type == MT_PLACE ? m.ntiles : 0;
     return 0.5 * (LEFT[std::max(0, std::min(RACK_SIZE, P.bag_n - played))] + 0.088 * played + 0.0029 * (m.equity - best_equity));
   }
-  // So much of it says nothing about the chance of winning, only which of two moves is better: such play-outs think as much too
-  // well of a move that empties the bag as too little of one that does not (docs/HANDOVER.md).
-  static constexpr double COMMON_WORTH = 0.37;
+  // So much of it a usual move has: it says which of two moves is better, and nothing about the chance of winning, of which such
+  // play-outs even think a little too well.  Fitted to 963 moves that the same judge has valued (docs/HANDOVER.md).
+  static double usual_worth(const Position& P) { return 0.3 + 0.02 * P.bag_n; }
 
   // `wide`, for 2 to 7 tiles in the bag: the best of all legal moves by play-outs to the end of the game, best first and at
   // most `hand_on` of them.  Static equity wants the bag emptied and so chooses candidates badly there: half of what the
@@ -4987,7 +4987,7 @@ class Simulator {
       for (size_t i : in) {
         const double open = 4 * top * (1 - top), worth = unseen_worth(P, all[i], top_equity);
         value[i] += open * worth;
-        if (n > 0) cands[i].chance = std::max(0.0, std::min(1.0, cands[i].chance + open * (worth - COMMON_WORTH)));
+        if (n > 0) cands[i].chance = std::max(0.0, std::min(1.0, cands[i].chance + open * (worth - usual_worth(P))));
       }
       std::stable_sort(in.begin(), in.end(), [&](size_t a, size_t b) { return value[a] > value[b]; });
     };
@@ -8068,7 +8068,8 @@ class Engine {
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
+           cfg.opp_has.n == 0 &&
+           cfg.sim.time_limit * (cfg.asked.empty() ? 1 : std::max(cfg.sim.threads, cfg.threads)) >= LateSolver::SHORTEST &&
            (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
   }
 
@@ -10846,7 +10847,6 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
         EngineConfig c = cfg;
         c.threads = c.sim.threads = threads;
         c.sim.time_limit = secs;
-        c.inference = false;
         c.margins = true;
         c.asked = {actual};
         const Decision D = eng().choose(P, c);
