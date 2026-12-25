@@ -1,12 +1,41 @@
 name: selftest
+# On a branch the pull request runs them; a push there would only run them a second time.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 # Both jobs only check out, build and run: the token needs nothing more than read.
 permissions:
   contents: read
+# A new push to a pull request ends the checks of the one before; on main every commit is checked.  A run started again
+# (again.yml) ends nobody's checks: it may be older than the ones under way, and waits for them.
+concurrency:
+  group: selftest-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 }}
 jobs:
+  # A pull request that touches only texts and the record of experiments needs no builds; skipped jobs count as passed (no check is
+  # required by name on main: a skipped matrix would not report its jobs' names).
+  what:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.w.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: w
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          ONTO: ${{ github.base_ref }}
+        run: |
+          # No base: a push to main, or started by hand. Onto another branch: it may bring main more than the change itself.
+          if [ -z "$BASE" ] || [ "$ONTO" != main ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
+          git diff --name-only --no-renames "$BASE...HEAD" > changed.txt # a program renamed to a text still counts
+          if grep -Evq '^experiments/.*\.jsonl(\.gz)?$|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
   build-and-test:
+    needs: what
+    if: needs.what.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -157,6 +186,8 @@ jobs:
   sanitizers:
     # The quick self-test under AddressSanitizer and UndefinedBehaviorSanitizer (leaks
     # included): any memory error or undefined behaviour fails the job.
+    needs: what
+    if: needs.what.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
