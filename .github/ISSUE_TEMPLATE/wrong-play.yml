@@ -1,0 +1,18 @@
+name: A wrong play or number
+description: Tilefish played or advised something bad, refused a legal move, or a score, a winning chance or a rating is wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What did Tilefish do, and what would be right?
+      placeholder: "It plays 8D WORD. 8D SWORD scores more and keeps the same tiles."
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Position and version
+      description: The page fills this in. From the program, type `report` and paste the lines it prints. Delete what you do not want to be public.
+    validations:
+      required: true

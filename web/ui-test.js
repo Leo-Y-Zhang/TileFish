@@ -396,6 +396,9 @@ async function offline(browser) {
     // "Analyse from here", then a hint in the analysis.
     await q.evaluate(() => enterReview(6));
     await sleep(200);
+    const told = await q.evaluate(() => { const v = verdictAt(5); openReport(); const t = document.getElementById("report-text").textContent; document.getElementById("report").hidden = true; return { t, rack: v.rack, played: v.played }; });
+    check(told.t.includes(" " + told.rack + "/ ") && told.t.includes("\nReview: move 6, played " + told.played + ", Tilefish's choice "), "a report from the review names the move shown and its position: " +
+      told.t.split("\n").slice(2, 4).join(" | "));
     await q.click("#rv-analyse");
     await q.click("#setup-go");
     await waitFor(q, "analysis from review", () => q.waitForFunction(() => G && G.mode === "analysis" && S && !busy, null, { timeout: 60000 }));
@@ -477,6 +480,20 @@ async function offline(browser) {
     await p.click("#setup-go");
     await waitFor(p, "hand-set board analysis", () => p.waitForFunction(() => G && G.mode === "analysis" && S && !busy, null, { timeout: 60000 }));
     check(await p.evaluate(() => S.board[7].includes("QUIZ") && S.rack === "AEINRST"), "a board set up by hand is analysed as entered");
+
+    // A report: the card shows what goes into GitHub's form, word for word, and only links to it (they are not followed here).
+    await p.click("#btn-report");
+    const report = await p.evaluate(() => ({ text: document.getElementById("report-text").textContent,
+      links: [...document.querySelectorAll("#report [data-form]")].map((a) => ({ to: new URL(a.href), kind: a.dataset.form, safe: a.target === "_blank" && a.rel === "noopener" }))
+        .map((l) => ({ kind: l.kind, safe: l.safe, form: l.to.origin + l.to.pathname, template: l.to.searchParams.get("template"), details: l.to.searchParams.get("details") })) }));
+    const release = /^#define TILEFISH_VERSION "([0-9.]+)"/m.exec(fs.readFileSync(path.join(__dirname, "..", "tilefish.cpp"), "utf8"))[1];
+    check(report.text.startsWith("Tilefish " + release + " on the page, build ") && report.text.includes("\nPosition: 15/15/15/15/15/15/15/6QUIZ5/15/15/15/15/15/15/15 AEINRST/ 0/0 0\n"),
+      "a report names the release and the position: " + report.text.replace(/\n/g, " | "));
+    check(report.links.length === 3 && report.links.every((l) => l.safe && l.form === "https://github.com/TilefishDev/TileFish/issues/new" && l.template === l.kind + ".yml" && l.details === report.text &&
+      /^ +id: details$/m.test(fs.readFileSync(path.join(__dirname, "..", ".github", "ISSUE_TEMPLATE", l.template), "utf8"))), "three forms open with exactly the lines the card shows");
+    await p.keyboard.press("Escape");
+    await sleep(100);
+    check(await p.evaluate(() => document.getElementById("report").hidden && document.activeElement.id === "btn-report"), "Escape closes the report card and gives the focus back");
 
     // Tournament rules (WESPA, 5 points a word): words are not marked as they are placed, a
     // phony can be played and comes off, and challenging Tilefish's play costs 5 points a word.

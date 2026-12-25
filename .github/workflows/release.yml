@@ -34,7 +34,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           PUBLISH: ${{ inputs.publish }}
         run: |
-          version=$(sed -n 's/.*"Tilefish \([0-9.]*\) - crossword game engine.*/\1/p' tilefish.cpp)
+          version=$(sed -n 's/^#define TILEFISH_VERSION "\([0-9.]*\)".*/\1/p' tilefish.cpp)
           echo "the program calls itself Tilefish $version"
           if [ "$PUBLISH" = true ]; then
             [ "$GITHUB_REF" = refs/heads/main ] || { echo "releases are made from main, not $GITHUB_REF"; exit 1; }

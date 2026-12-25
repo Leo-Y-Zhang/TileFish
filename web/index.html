@@ -40,7 +40,7 @@
     </nav>
   </header>
 
-  <div class="banner" id="banner" role="alert" hidden><span id="banner-text"></span> <button class="link strong" id="banner-retry">Retry</button></div>
+  <div class="banner" id="banner" role="alert" hidden><span id="banner-text"></span> <button class="link strong" id="banner-retry">Retry</button> <button class="link" id="banner-report">Report it</button></div>
 
   <main class="layout">
     <section class="table" aria-label="Board">
@@ -130,6 +130,7 @@
   </main>
 
   <footer class="foot">
+    <p class="foot-report">Something wrong, or an idea? <button class="link strong" id="btn-report">Report a problem</button></p>
     Tilefish is free software (GPL-3.0), <a href="https://github.com/TilefishDev/TileFish">source on GitHub</a>.
     Collins Scrabble Words &copy; HarperCollins and the NASPA Word List &copy; NASPA are neither hosted nor fetched by Tilefish: a player
     who has a copy loads it from their own device, and it stays there
@@ -314,6 +315,7 @@
 <div class="sheet" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
   <div class="card wide">
     <div class="card-head"><h2 class="card-title" id="help-title">How to play here</h2><button class="link" id="btn-help-close">Close</button></div>
+    <p class="note">Something wrong, or an idea? <button class="link strong" id="help-report">Report a problem</button></p>
     <ul class="help-list">
       <li><b>Place tiles:</b> click a square and type (click it again to go down), drag tiles from the rack, or tap a tile and then a square. Typing a letter you do not hold uses your blank.</li>
       <li><kbd>Enter</kbd> plays, <kbd>Esc</kbd> brings this turn's tiles back, <kbd>Backspace</kbd> removes the last one, <kbd>Space</kbd> shuffles, arrow keys move the cursor. In <i>Exchange</i>, typing a letter (or <kbd>?</kbd> for a blank) picks that tile.</li>
@@ -337,6 +339,20 @@
       <li><b>Set up a board by hand</b> (Analyse): click a square and type, or tap the letters under the board; Shift with a letter, or the blank key, makes a blank (lower case). Backspace steps back and clears; arrow keys move. Then give your rack, the opponent's if you know it, and the scores, and <i>Analyse</i>.</li>
       <li><b>Notation:</b> <i>8D WORD</i> is across from row 8, column D; <i>D8 WORD</i> is down. Letters in brackets were already on the board; lower case is a blank.</li>
     </ul>
+  </div>
+</div>
+
+<div class="sheet" id="report" role="dialog" aria-modal="true" aria-labelledby="report-title" hidden>
+  <div class="card">
+    <div class="card-head"><h2 class="card-title" id="report-title">Report a problem</h2><button class="link" id="btn-report-close">Close</button></div>
+    <p>Choose what it is. A form opens on GitHub with the lines below filled in. It is public, and you need a free GitHub account. Nothing is sent before you send the form there, and you can change or delete every line.</p>
+    <div class="report-kinds">
+      <a class="ctl" data-form="wrong-play" target="_blank" rel="noopener">A wrong play or number</a>
+      <a class="ctl" data-form="broken" target="_blank" rel="noopener">Something broke</a>
+      <a class="ctl" data-form="idea" target="_blank" rel="noopener">An idea</a>
+    </div>
+    <pre class="report-text" id="report-text" tabindex="0"></pre>
+    <button class="link strong" id="report-copy">Copy these lines</button>
   </div>
 </div>
 

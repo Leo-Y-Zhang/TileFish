@@ -1,0 +1,15 @@
+name: An idea
+description: Something Tilefish should do, or do differently
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to do, and what is in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Position and version
+      description: The page fills this in. From the program, type `report` and paste the lines it prints. Delete what you do not want to be public.

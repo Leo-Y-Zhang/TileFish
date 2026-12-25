@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: How do I ...?
+    url: https://github.com/TilefishDev/TileFish/blob/main/docs/PLAYERS.md
+    about: The guide for players answers most questions about playing, analysing and reviewing.
+  - name: A weakness that could harm people
+    url: https://github.com/TilefishDev/TileFish/security/advisories/new
+    about: Please report a security problem here, where only the project sees it.

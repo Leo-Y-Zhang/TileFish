@@ -1,0 +1,18 @@
+name: Something broke
+description: The page or the program stops, hangs, shows an error or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do just before, and does it happen again? A picture helps; you can drop it in here.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Position and version
+      description: The page fills this in. From the program, type `report` and paste the lines it prints. Delete what you do not want to be public.
+    validations:
+      required: true

@@ -83,6 +83,9 @@
  * =====================================================================================
  */
 
+// The number of the release.  Program, page, SIU and .github/workflows/release.yml all take it from here (docs/HANDOVER.md, "How to make a release").
+#define TILEFISH_VERSION "2.2.6"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -9644,6 +9647,25 @@ struct App {
     if (game.over) std::cout << "Game over.\n";
   }
 
+  // What a report needs, to be pasted into a form of .github/ISSUE_TEMPLATE.  Nothing is sent from here.
+  void print_report() {
+#if defined(_WIN32)
+    const char* const on = "Windows";
+#elif defined(__APPLE__)
+    const char* const on = "macOS";
+#elif defined(__EMSCRIPTEN__)
+    const char* const on = "a browser";
+#else
+    const char* const on = "Linux";
+#endif
+    std::cout << "Something wrong, or an idea?  Open https://github.com/TilefishDev/TileFish/issues/new/choose\n"
+                 "and paste these lines into the form (it is public, and needs a free GitHub account):\n\n"
+              << "Tilefish " TILEFISH_VERSION " on " << on << fmt(", %zu-bit, %d threads\n", 8 * sizeof(void*), threads);
+    if (!lex.loaded()) return;
+    std::cout << fmt("Word list: %s, %zu words\n", lex.name.c_str(), lex.nwords);
+    std::cout << "Position: " << to_cgp(game, lex.name, game.bag.n > 0) << "\n";
+  }
+
   void print_help() {
     std::cout << R"(Tilefish commands
   Setup
@@ -9657,6 +9679,8 @@ struct App {
     threads N             worker threads (now )" << threads << R"()
     player SPEC           engine settings, e.g. champion, sim, static, champion:time=20
     color on|off          ANSI colours in the board display
+    report                something wrong, or an idea: where to write, and the lines to paste there
+    version               the version of this program
   Play
     play [SPEC] [first|second]    play a game against the engine in this terminal
   Analysis (the current position)
@@ -11213,6 +11237,8 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       return true;
     }
     if (cmd == "help" || cmd == "?" || cmd == "h") print_help();
+    else if (cmd == "version") std::cout << "Tilefish " TILEFISH_VERSION "\n";
+    else if (cmd == "report") print_report();
     else if (cmd == "lexicon" || cmd == "lex") {
       if (args.empty()) std::cout << (lex.loaded() ? "lexicon: " + lex.name + fmt(" (%zu words)\n", lex.nwords) : "no lexicon\n");
       else load_lexicon(rest, true);
@@ -13346,7 +13372,7 @@ class Siu {
   }
 
   void hello() {
-    say("id name Tilefish 2.2\nid author the Tilefish authors\nid protocol siu 0.3\n"
+    say("id name Tilefish " TILEFISH_VERSION "\nid author the Tilefish authors\nid protocol siu 0.3\n"
         "capability gen sim infer endgame auto stream stop seed top\n"
         "option name Lexicon type string default " + lexicon_ + "\n"
         "option name DataPath type string default\n"
@@ -13797,7 +13823,10 @@ int main(int argc, char** argv) {
     else if (a == "--threads" || a == "-t") app.threads = to_int(next(), 1, MAX_THREADS);
     else if (a == "--color" || a == "--colour") app.color = true;
     else if (a == "--quiet" || a == "-q") quiet = true;
-    else if (a == "--help" || a == "-h") {
+    else if (a == "--version" || a == "-V") {
+      std::cout << "Tilefish " TILEFISH_VERSION "\n";
+      return 0;
+    } else if (a == "--help" || a == "-h") {
       std::cout << "usage: tilefish [--lexicon FILE(.txt|.kwg)] [--leaves FILE] [--win FILE] [--threads N] [--color] [--quiet] "
                    "[COMMAND...]\n"
                    "Without a command, starts the interactive prompt (type help).  Commands separated by ';'.\n"
@@ -13817,7 +13846,7 @@ int main(int argc, char** argv) {
   // Programs that speak SIU start an engine without arguments and send "siu" first, before anything is printed.
   std::string line;
   const bool piped = cmds.empty() && !quiet && input_is_piped();
-  if (piped) std::cerr << "Tilefish 2.2 - type a command, or help\n";  // a person in Git Bash has a pipe here as well
+  if (piped) std::cerr << "Tilefish " TILEFISH_VERSION " - type a command, or help\n";  // a person in Git Bash has a pipe here as well
   const bool peeked = piped && std::getline(std::cin, line);
   if ((peeked && trim(line) == "siu") || (cmds.size() == 1 && cmds[0] == "siu")) {
     const std::string self = argc > 0 ? argv[0] : "";
@@ -13829,7 +13858,7 @@ int main(int argc, char** argv) {
   std::streambuf* saved = nullptr;
   std::ostringstream sink;
   if (quiet) saved = std::cout.rdbuf(sink.rdbuf());  // silence start-up messages
-  std::cout << "Tilefish 2.2 - crossword game engine (" << app.threads << " threads)\n";
+  std::cout << "Tilefish " TILEFISH_VERSION " - crossword game engine (" << app.threads << " threads)\n";
   if (lexpath.empty()) {
     // A tournament lexicon placed in the folder wins over the bundled ENABLE list.  The
     // folder is the current one or else the program's own, since a program started by

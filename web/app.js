@@ -111,6 +111,7 @@ applyTheme();
 
 // ---------- engine ----------
 const ENGINE_OK = typeof WebAssembly === "object" && typeof Worker === "function";
+const RELEASE = "";  // and the number of the release, from tilefish.cpp
 const VERSION = "";  // web/build.sh sets "?v=CODE&d=DATA", passed on to the worker's files
 let worker = null, nextId = 1, waiting = new Map(), loadedLex = null, epoch = 0;
 // Search threads the engine got (worker.js: one per core where the page is cross-origin
@@ -2014,12 +2015,16 @@ function wireCoach(v, k) {
 function analyseFromReview(k) {
   const v = verdictAt(k);
   if (!rvBoards || !rvBoards[k]) return;
+  const [you, them] = scoresBefore(k);
+  openSetup({ board: rvBoards[k], rack: v ? v.rack : "", you, them });
+}
+function scoresBefore(k) {  // the mover's, the other's
   const side = moverOf(k), score = [0, 0], seen = [false, false];
   for (let i = k - 1; i >= 0 && !(seen[0] && seen[1]); i--) {
     const s = moverOf(i);
     if (!seen[s]) { score[s] = S.history[i].total; seen[s] = true; }
   }
-  openSetup({ board: rvBoards[k], rack: v ? v.rack : "", you: score[side], them: score[1 - side] });
+  return [score[side], score[1 - side]];
 }
 function startExplore(k) {
   const v = verdictAt(k);
@@ -3067,14 +3072,14 @@ document.querySelectorAll(".sheet").forEach((sheet) => {
       const back = sheetOpener.get(sheet);
       sheetOpener.delete(sheet);
       const inside = document.activeElement === document.body || sheet.contains(document.activeElement);
-      if (sheet.id === "games" || sheet.id === "help") { if (back && back.isConnected && inside) back.focus({ preventScroll: true }); }
+      if (sheet.id === "games" || sheet.id === "help" || sheet.id === "report") { if (back && back.isConnected && inside) back.focus({ preventScroll: true }); }
       else if (sheet.contains(document.activeElement)) document.activeElement.blur();
     }
   }).observe(sheet, { attributes: true, attributeFilter: ["hidden"] });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Tab") return;
-  const sheet = [...document.querySelectorAll(".sheet")].find((x) => !x.hidden);
+  const sheet = [...document.querySelectorAll(".sheet")].filter((x) => !x.hidden).pop();  // the uppermost
   if (!sheet) return;
   const items = visibleIn(sheet);
   if (!items.length) return;
@@ -3084,10 +3089,11 @@ document.addEventListener("keydown", (e) => {
 }, true);
 
 // ---------- keyboard ----------
-const sheetOpen = () => ["start", "end", "blank-picker", "handover", "games", "help"].some((id) => !$(id).hidden);
+const sheetOpen = () => ["start", "end", "blank-picker", "handover", "games", "help", "report"].some((id) => !$(id).hidden);
 document.addEventListener("keydown", (e) => {
   if (sheetOpen()) {
     if (e.key === "Escape") {
+      if (!$("report").hidden) { $("report").hidden = true; return; }  // it may lie on another card
       for (const id of ["games", "help", "end"]) $(id).hidden = true;
       if (!$("start").hidden && !$("btn-start-close").hidden) $("btn-start-close").click();
     }
@@ -3229,6 +3235,41 @@ $("btn-install").onclick = async () => {
   $("btn-install").hidden = true;
   p.prompt();
   try { await p.userChoice; } catch (e) { /* dismissed */ }
+};
+// ---------- report a problem ----------
+// The card shows the lines a report needs, word for word, and opens one of GitHub's forms (.github/ISSUE_TEMPLATE) with them
+// filled in.  The page itself sends nothing.  The engine is not asked, since it may be what broke; the rack is the player's own.
+const FORMS = "https://github.com/TilefishDev/TileFish/issues/new";
+function reportText() {
+  const cgp = (board, rack, own, other) => board.map((row) => row.replace(/\.+/g, (m) => String(m.length))).join("/") + " " + rack + "/ " + own + "/" + other + " 0";
+  const lines = ["Tilefish " + (RELEASE || "(not built)") + " on the page" + VERSION.replace(/^\?v=(\w+).*$/, ", build $1")];
+  if (G) lines.push("Game: " + describe(G));
+  if (G && G.puzzle) lines.push("Puzzle: " + [G.puzzle.kind || "move", G.puzzle.daily || "", "seed " + G.puzzle.seed, "turn " + G.puzzle.turn].filter(Boolean).join(", "));
+  const k = reviewAt - 1, v = G && k >= 0 ? verdictAt(k) : null;  // the review speaks of the move last made on its board
+  if (v) {
+    lines.push("Position: " + cgp(rvBoards[k], v.rack, ...scoresBefore(k)));
+    lines.push("Review: move " + (k + 1) + ", played " + v.played + ", Tilefish's choice " + v.best + ", " + (100 * v.winLoss).toFixed(1) + "% lost");
+  } else if (S && S.board) {
+    lines.push("Position: " + cgp(S.board, S.rack, S.you, S.bot));
+    const last = S.history && S.history[S.history.length - 1];
+    if (last) lines.push("Last move: " + last.move);
+  }
+  lines.push("Browser: " + navigator.userAgent + ", " + innerWidth + " x " + innerHeight + ", " + (engineThreads || "no") + " engine threads");
+  return lines.join("\n");
+}
+function openReport() {
+  let text;
+  try { text = reportText(); } catch (e) { text = "Tilefish " + RELEASE + " on the page\nThe page could not describe its position: " + e.message; }
+  $("report-text").textContent = text;
+  $("report").querySelectorAll("[data-form]").forEach((a) => { a.href = FORMS + "?template=" + a.dataset.form + ".yml&details=" + encodeURIComponent(text); });
+  $("report").hidden = false;
+  $("btn-report-close").focus();
+}
+for (const id of ["btn-report", "help-report", "banner-report"]) $(id).onclick = openReport;
+$("btn-report-close").onclick = () => { $("report").hidden = true; };
+$("report-copy").onclick = async () => {
+  const text = $("report-text").textContent;
+  try { await navigator.clipboard.writeText(text); toast("Copied.", true); } catch (e) { getSelection().selectAllChildren($("report-text")); toast("Select and copy the lines.", true); }
 };
 $("btn-help").onclick = () => { $("help").hidden = false; $("btn-help-close").focus(); };
 $("btn-help-close").onclick = () => { $("help").hidden = true; };

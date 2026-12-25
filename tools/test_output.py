@@ -31,6 +31,18 @@ def rows_of(text):
 
 
 class Output(unittest.TestCase):
+    def test_report_and_version(self):
+        with open("tilefish.cpp", encoding="utf-8") as f:
+            version = re.search(r'^#define TILEFISH_VERSION "([0-9.]+)"', f.read(), re.M)[1]
+        self.assertEqual(run("version").strip().split("\n")[-1], "Tilefish " + version)
+        self.assertEqual(subprocess.run([BIN, "--version"], text=True, check=True, stdout=subprocess.PIPE, timeout=60).stdout.strip(), "Tilefish " + version)
+        text = run(f"cgp {TWO}", "report")
+        self.assertIn("https://github.com/TilefishDev/TileFish/issues/new/choose", text)
+        self.assertRegex(text, r"Tilefish " + re.escape(version) + r" on (Windows|macOS|Linux), 64-bit, 2 threads\nWord list: ENABLE, 168551 words\nPosition: \S+ ENOSTXY/")
+        for form in ("wrong-play", "broken", "idea"):  # the page fills in the field `details`
+            with open(f".github/ISSUE_TEMPLATE/{form}.yml", encoding="utf-8") as f:
+                self.assertRegex(f.read(), r"(?m)^ +id: details$")
+
     def test_plays_never_searched_have_no_numbers(self):
         seen = 0
         for move in (1, 3, 5, 7):
