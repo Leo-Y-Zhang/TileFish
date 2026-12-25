@@ -992,8 +992,8 @@ and `benchendgame` measure speed on fixed positions.
 
 * **Hints and reviews with 2 to 7 tiles in the bag go by the searches that choose Tilefish's own move.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
   in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
-  In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 9% now, about as often as Tilefish
-  asked twice differs from itself (7%), and a review of half a second said of Tilefish's own play that it costs 3% or more in 9.5% before and in 1.6% now.
+  In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 8% now, as often as Tilefish
+  asked twice differs from itself (8%), and a review of half a second said of Tilefish's own play that it costs 3% or more in 9.5% before and in 1.3% now.
 
 ## What changed from 2.2.4 to 2.2.5
 
