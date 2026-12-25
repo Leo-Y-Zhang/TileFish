@@ -852,7 +852,7 @@ void leaves(const App& app, u64 seed, int first, int games, int step, int thread
             L.face[1] = (u8)(l.bag == 0 ? l.unseen.face() : 0);
             L.tiles[1] = l.bag == 0 ? kinds(l.unseen) : 0;
             L.spread = (int16_t)(l.score[0] - l.score[1]);
-            for (int j = 0; j < 2; ++j) L.leave[j] = (int16_t)std::lround(100 * l.leave[j]);
+            L.leave[0] = L.leave[1] = 0;  // (this engine does not note them: the fit of `leaves` needs the branch lab-mid)
           }
           notes.push_back(N);
         }
