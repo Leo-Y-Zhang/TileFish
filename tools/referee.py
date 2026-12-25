@@ -11,6 +11,9 @@ players swapped, which removes much of the luck of the draw.
 Engine protocol (one line each way, like UCI for chess):
     -> position cgp <CGP>          CGP of the position, rack of the player to move first
     -> go movetime <ms>
+    -> isready
+    <- readyok                     once it has loaded; a line before it that begins with "error" (a setting it
+                                   does not know, say) ends the match before the first game
     <- bestmove <move>             8D WORD (across), D8 WORD (down), WO(R)D or WO.D for
                                    tiles already on the board, lower case = blank,
                                    exch ABC, pass
@@ -496,9 +499,20 @@ class Engine:
         # Wait until the engine has loaded its data, so start-up is not charged to a move.
         self.send("isready")
 
+        asked = [c.split(None, 1)[1] for c in self.init if c.startswith("player ")]
+        if "player" in self.init:
+            raise RuntimeError("no setting is named after player")
+
         def ready():
-            while self.readline() != "readyok":
-                pass
+            # An engine that refuses a setting says "error ..." and would play on as it was: no match with that. A setting with
+            # a ; in it arrives as two commands, of which it does not know the second.
+            line = self.readline()
+            while line != "readyok":
+                if line.startswith(("error", "unknown command")):
+                    raise RuntimeError(line)
+                if asked and line.startswith("player: ") and line[8:] not in asked:
+                    raise RuntimeError("asked for the player %s, it plays %s" % (asked[-1], line[8:]))
+                line = self.readline()
         self.deadline(Engine.STARTUP_SECONDS, ready)
         self.startup_s = time.time() - t0
 

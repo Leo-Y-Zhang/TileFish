@@ -399,8 +399,10 @@ int main(int argc, char **argv) {
   const std::string mode_name = argc > 4 ? argv[4] : "speedy";
   const Mode mode = mode_name == "champ" ? kChamp : mode_name == "bogowin" ? kBogowin : kSpeedy;
   const int seconds = argc > 5 ? atoi(argv[5]) : 1;
-  if (argc < 4 || atoi(argv[3]) < 1 || seconds < 1 || (mode == kSpeedy && mode_name != "speedy")) {
-    fprintf(stderr, "usage: quackle_bot QUACKLE_DIR LEXICON THREADS [speedy | bogowin SECONDS | champ SECONDS] [nolimit]\n");
+  if (argc < 4 || argc > 6 || atoi(argv[3]) < 1 || seconds < 1 || (argc > 5 && argv[5] != std::to_string(seconds)) ||
+      (mode == kSpeedy && mode_name != "speedy")) {
+    // The referee stops at a line with "error"; a setting that is not understood must not be played as another.
+    printf("error: usage: quackle_bot QUACKLE_DIR LEXICON THREADS [speedy | bogowin SECONDS | champ SECONDS] [nolimit]\n");
     return 2;
   }
   const std::string dir = argv[1];

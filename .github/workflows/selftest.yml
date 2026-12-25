@@ -97,7 +97,7 @@ jobs:
         run: python3 tools/test_output.py ./tilefish
       - name: Referee script parses
         if: runner.os == 'Linux'
-        run: python3 -m py_compile tools/referee.py tools/analyze.py tools/positions.py tools/latecheck.py tools/keepfit.py tools/exactpeg.py tools/latebias.py tools/check_history.py tools/screen.py tools/report.py tools/make_oxendict.py tools/make_cel.py tools/selfplay_check.py
+        run: python3 -m py_compile tools/referee.py tools/analyze.py tools/positions.py tools/latecheck.py tools/keepfit.py tools/exactpeg.py tools/latebias.py tools/check_history.py tools/screen.py tools/report.py tools/make_oxendict.py tools/make_cel.py tools/selfplay_check.py tools/match_queue.py
       - name: Allocation study tool builds and replays (experiments section 13)
         if: runner.os == 'Linux'
         run: |
@@ -111,6 +111,9 @@ jobs:
         run: |
           python3 -m venv /tmp/venv && /tmp/venv/bin/pip install --quiet pytest
           /tmp/venv/bin/python -m pytest -q tools/test_positions.py tools/test_exactpeg.py tools/test_latebias.py tools/test_screen.py
+      - name: Plan and pooled logs of an experiment run (one match or a list of them), and the adapter for SIU engines
+        if: runner.os == 'Linux'
+        run: /tmp/venv/bin/python -m pytest -q tools/test_match_queue.py tools/test_siu_bot.py
       - name: Tilefish as an engine of other programs (SIU, docs/SIU.md)
         if: runner.os != 'macOS'
         shell: bash

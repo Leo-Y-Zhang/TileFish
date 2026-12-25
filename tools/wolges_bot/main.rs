@@ -113,6 +113,11 @@ impl Settings {
             end: "solve".into(),
             reserve: 0,
         };
+        let yes = |value: &str| match value {
+            "1" => Ok(true),
+            "0" => Ok(false),
+            _ => Err(format!("1 or 0 is wanted, not {value}")),
+        };
         for word in words.iter().skip(1) {
             let (key, value) = word.split_once('=').ok_or("settings are key=value")?;
             match key {
@@ -128,17 +133,17 @@ impl Settings {
                         _ => return Err("model is info, det or draws".into()),
                     }
                 }
-                "estimates" => s.estimates = value == "1",
+                "estimates" => s.estimates = yes(value)?,
                 "egplies" => s.endgame_plies = value.parse()?,
                 "emptying" => {
                     let (moves, plies) = value.split_once(',').ok_or("emptying=MOVES,PLIES")?;
                     s.emptying = Some((moves.parse()?, plies.parse()?));
                 }
-                "exact" => s.exact = value == "1",
-                "preempty" => s.preempty = value == "1",
-                "infer" => s.infer = value == "1",
-                "bybag" => s.by_bag = value == "1",
-                "end" => s.end = value.into(),
+                "exact" => s.exact = yes(value)?,
+                "preempty" => s.preempty = yes(value)?,
+                "infer" => s.infer = yes(value)?,
+                "bybag" => s.by_bag = yes(value)?,
+                "end" if ["solve", "deft", "static"].contains(&value) => s.end = value.into(),
                 "reserve" => s.reserve = value.parse()?,
                 _ => return Err(format!("unknown setting {key}").into()),
             }
@@ -736,7 +741,8 @@ fn main() -> error::MainReturns {
     }
     let shared = load(&args[0], &args[1])?;
     let threads = args[2].parse::<usize>()?.max(1);
-    let settings = Settings::parse(&args[3..])?;
+    // Told to the referee, which does not see stderr.
+    let settings = Settings::parse(&args[3..]).inspect_err(|e| println!("error: wolges_bot: {e}"))?;
     let mut bot = Bot::new(shared, settings.clone(), threads);
     let mut rng = Rng::seed_from_u64(12345);
     let (mut cgp, mut history, mut moves_before) = (String::new(), String::new(), 0);
