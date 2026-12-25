@@ -7,7 +7,8 @@
 // with the root's moves in other orders (set_trial).  A plain alpha-beta search over all legal
 // moves, which shares nothing with the solver but the move generator, gives the true value.
 // Checked: the value, the best move, that the list of the root's moves holds every legal move once,
-// and that no move is worth more than the list says.
+// and that no move is worth more than the list says.  Three more solves are cut off by the clock at
+// some moment: what one of them calls proven has to be true all the same.
 //
 //   g++ -O2 -std=c++17 -pthread tools/endgame_check.cpp -o endgame_check
 //   ./endgame_check LEXICON SECONDS SEED
@@ -118,7 +119,7 @@ bool make(const App& app, MoveGen& gen, Rng& rng, u64 seed, Endgame& e) {
   return true;
 }
 
-std::string fault(const Endgame& e, const EndgameResult& r, int truth, Plain& plain, MoveGen& gen, bool bounds) {
+std::string fault(const Endgame& e, const EndgameResult& r, int truth, Plain& plain, MoveGen& gen, bool cut, bool bounds) {
   std::vector<Move> legal;
   gen.generate_all(e.b, e.me, all_moves(), legal);
   std::set<std::string> want, got;
@@ -127,7 +128,7 @@ std::string fault(const Endgame& e, const EndgameResult& r, int truth, Plain& pl
   if (want != got) return fmt("the list has %d moves, %d are legal", (int)got.size(), (int)want.size());
   if (!want.count(key_of(r.best))) return "the best move is not legal";
   if (r.pv.empty() || !r.pv[0].same_as(r.best)) return "the line begins with another move";
-  if (!r.solved) return "not solved in a minute";
+  if (!r.solved) return cut ? "" : "not solved in a minute";
   if (r.value != truth) return fmt("value %d is not %d", r.value, truth);
   if (!r.root[0].first.same_as(r.best) || r.root[0].second != r.value) return "another move is first in the list";
   plain.nodes = 0;
@@ -161,7 +162,7 @@ int main(int argc, char** argv) {
   Rng rng(seed);
   std::map<int, std::unique_ptr<EndgameSolver>> solver;  // by the size of its table: 4 entries, 128, 262,144
   for (int bits : {2, 7, 18}) solver[bits].reset(new EndgameSolver(&app.lex, bits));
-  int done = 0, too_long = 0, solves = 0, shared = 0, bad = 0;
+  int done = 0, too_long = 0, solves = 0, shared = 0, early = 0, bad = 0;
   Endgame e;
   for (; now_s() - start < seconds || done == 0; ++e.game) {
     if (!make(app, gen, rng, seed, e)) continue;
@@ -173,7 +174,9 @@ int main(int argc, char** argv) {
       continue;
     }
     ++done;
-    for (int k = 0; k < 6; ++k) {
+    double usual = 0;  // seconds of the last solve that was not cut off
+    for (int k = 0; k < 9; ++k) {
+      const bool cut = k >= 6;
       const int some[] = {1, 2, 3, 4, 8, 16, 64}, sizes[] = {2, 7, 18};
       const int threads = some[rng.below(7)], trial = (int)rng.below(3), bits = sizes[rng.below(3)];
       EndgameSolver& eg = *solver[bits];
@@ -181,18 +184,20 @@ int main(int argc, char** argv) {
       EndgameParams ep;
       ep.threads = threads;
       ep.tt_bits = bits;
-      ep.time_limit = 60;
+      ep.time_limit = cut ? usual * (double)rng.below(100) / 100 : 60;
       const EndgameResult r = eg.solve(e.b, e.me, e.opp, e.zeros, ep);
+      if (!cut) usual = r.seconds;
       ++solves;
       shared += r.threads > 1;
-      const std::string why = fault(e, r, truth, plain, gen, k == 0);
+      early += !r.solved;
+      const std::string why = fault(e, r, truth, plain, gen, cut, k == 0 || (cut && r.solved));
       if (why.empty()) continue;
       ++bad;
-      std::printf("BAD %s, %d threads, order %d, table of 2^%d: %s\n", e.str().c_str(), threads, trial, bits, why.c_str());
+      std::printf("BAD %s, %d threads, order %d, table of 2^%d%s: %s\n", e.str().c_str(), threads, trial, bits, cut ? ", cut off" : "", why.c_str());
       std::fflush(stdout);
     }
   }
-  std::printf("%d endgames (%d more were too long for the plain search), %d solves, %d of them by several threads, seed %s: %d wrong\n", done, too_long, solves, shared,
-              argv[3], bad);
-  return bad || !shared ? 1 : 0;
+  std::printf("%d endgames (%d more were too long for the plain search), %d solves, %d of them by several threads, %d ended by the clock, seed %s: %d wrong\n", done, too_long, solves,
+              shared, early, argv[3], bad);
+  return bad || !shared || !early ? 1 : 0;
 }
