@@ -38,7 +38,7 @@ class Output(unittest.TestCase):
         self.assertEqual(subprocess.run([BIN, "--version"], text=True, check=True, stdout=subprocess.PIPE, timeout=60).stdout.strip(), "Tilefish " + version)
         text = run(f"cgp {TWO}", "report")
         self.assertIn("https://github.com/TilefishDev/TileFish/issues/new/choose", text)
-        self.assertRegex(text, r"Tilefish " + re.escape(version) + r" on (Windows|macOS|Linux), 64-bit, 2 threads\nWord list: ENABLE, 168551 words\nPosition: \S+ ENOSTXY/")
+        self.assertRegex(text, r"Tilefish " + re.escape(version) + r" on (Windows|macOS|Linux), 64-bit, 2 threads\nWord list: ENABLE, 168551 words\nPosition: \S+ ENOSTXY/ \d+/\d+ \d+")  # not the other rack
         for form in ("wrong-play", "broken", "idea"):  # the page fills in the field `details`
             with open(f".github/ISSUE_TEMPLATE/{form}.yml", encoding="utf-8") as f:
                 self.assertRegex(f.read(), r"(?m)^ +id: details$")

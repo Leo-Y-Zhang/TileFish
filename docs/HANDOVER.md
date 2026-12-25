@@ -12,7 +12,7 @@ and the puzzles are worked out there from the date. Nothing expires by itself.
 | What runs | When | Red means |
 |---|---|---|
 | `nightly.yml`: every reader of outside data is fuzzed, games are played with each move checked, the endgame solver is compared with a plain search and put under the thread checker | every night (GitHub may start it hours late) | A real fault, as a rule. The input that broke something is kept with the run (`broken-...`): make a test of it that fails, then repair. If only `macos` lacked a machine, the run says so with a warning and stays green |
-| `selftest.yml`, `web.yml`, `secret-scan.yml`, CodeQL | at every pull request, and on `main` | Do not merge. If a job had no machine ("not acquired by Runner"), `again.yml` starts it again by itself, twice at most |
+| `selftest.yml`, `web.yml`, `secret-scan.yml`, CodeQL | at every pull request, and on `main` | Do not merge. If a job of `selftest.yml` or `nightly.yml` had no machine ("not acquired by Runner"), `again.yml` starts it again by itself, twice at most; the others: `gh run rerun RUN --failed` |
 | Dependabot: new versions of GitHub's actions | once a month, one pull request | Merge it when its checks are green; it touches only `.github/` |
 
 What will need a hand one day, and how one notices:
@@ -47,6 +47,8 @@ play-outs first, then the endgame solver, which is asked only who wins (`Endgame
 the same two (`EngineConfig::asked`: such a move stays to the end, tried as often as the best); their win% is `SimCandidate::chance`, which the order goes by. Between 1 and 3 s of thread time play-outs go to the end from 20 tiles in the bag
 (`EngineConfig::out_from`; section 25, on since 25 December). The endgame solvers
 of many threads share what they may remember (`EndgameSolver::share`): with 8 threads the browser build used to reach its 1 GB after a few games; `web/memory.js` checks it.
+In Safari that memory must never grow while threads run (22 of 24 reviews stopped with `std::bad_alloc` or a read out of bounds, December 2026): `web/worker.js` gives it
+all at the start there, and `web/webkit.js` checks it.
 
 **23 December: the search for the best play rewritten (2.6 to 3.8 times as fast, the same play).**
 `MoveGen::generate_best`, which play-outs call all the time, gives bit for bit what it gave

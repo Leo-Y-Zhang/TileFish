@@ -926,9 +926,7 @@ class Lexicon {
     look();
     if (same) with_dawg();
 #else
-    std::thread second(look);
-    with_dawg();
-    second.join();
+    side_by_side(2, [&](int k) { k ? with_dawg() : look(); });
 #endif
     return same;
   }
@@ -11769,7 +11767,7 @@ inline void App::cmd_selftest(bool quick) {
   // 3. Endgames vs brute-force minimax
   {
     int tested = 0, wrong = 0;
-    for (int gi = 0; gi < (quick ? 12 : 40) && tested < (quick ? 3 : 10); ++gi) {
+    for (int gi = 0; gi < (quick ? 16 : 40) && tested < (quick ? 4 : 10); ++gi) {
       Rng rr(777 + gi);
       Game g;
       g.reset(rr);
@@ -11784,11 +11782,14 @@ inline void App::cmd_selftest(bool quick) {
       ep.tt_bits = 18;
       ep.threads = (tested % 2) ? 2 : 1;  // exercise the multi-threaded search too
       EndgameSolver es(&lex, 18);
+      const bool refused = tested % 4 == 3;  // a second thread is asked for at once, and the system does not give it
+      if (refused) es.set_trial(2), g_most_threads = 0;
       const EndgameResult er = es.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+      g_most_threads = 1 << 30;
       Rack rr2[2] = {P.rack, P.unseen};
       const int bv = brute_endgame(lex, P.board, rr2, 0, 0, P.zeros);
       ++tested;
-      if (bv != er.value || !er.solved) ++wrong;
+      if (bv != er.value || !er.solved || (refused && er.threads != 1)) ++wrong;
     }
     check(wrong == 0 && tested > 0, fmt("endgame solver == brute-force minimax on %d endgames", tested));
   }
@@ -13711,7 +13712,7 @@ class Siu {
   std::string search(const Search& s, const std::vector<Move>& all) {
     const auto name = [&](const Move& m) { return write_move(P_.board, m); };
     const auto ms = [&]() { return (long)(1000 * (steady_s() - s.start)); };
-    say("info string provenance engine=Tilefish/2.2 leaves=" + base(app_.leaves_src) + " winpct=" + base(app_.win_src) +
+    say("info string provenance engine=Tilefish/" TILEFISH_VERSION " leaves=" + base(app_.leaves_src) + " winpct=" + base(app_.win_src) +
         " lexicon=" + base(loaded_));
     if (s.mode == "gen") {
       std::vector<Move> rows = s.only.empty() ? all : s.only;

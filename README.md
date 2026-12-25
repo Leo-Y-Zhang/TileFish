@@ -31,7 +31,7 @@ Nothing to install. Choose a mode, a word list (Common English, ENABLE, Oxford: 
 English in Oxford spelling, or Collins 2024 or NWL 2023 from your own copy, which stays on
 your device) and a clock:
 
-- **Play** against Tilefish (Casual, Strong or Champion) with no help.
+- **Play** against Tilefish (five levels, from Beginner to Champion) with no help.
 - **Practice** with hints (Tilefish's best moves, with what each keeps and an estimated winning
   chance), take-backs and a pause button. The game is marked as assisted if you use them.
 - **Two players** at one screen, with the rack hidden between turns.
@@ -1010,14 +1010,18 @@ and `benchendgame` measure speed on fixed positions.
 
 The move Tilefish plays is the same as in 2.2.5.
 
+* **Safari:** the engine no longer stops there with few tiles left in the bag. In a test with Safari's engine (WebKit 26, four threads) it had stopped
+  in 22 of 24 game reviews, when the memory that its threads share grew; since it has all its memory from the start, in none of 24.
+* **The first visit:** *Start game* is always in sight, the free word lists come first, a new visitor meets the level Easy, a tapped tile waits for
+  its square, and the help begins with four lines.
 * **Hints and reviews with 2 to 7 tiles in the bag go by the searches that choose Tilefish's own move.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
   in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
   In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 8% now, as often as Tilefish
   asked twice differs from itself (8%). With a second it was 39% before and is 16% now (with 2 to 4 tiles, where the page takes about that long, 49% and 21%),
   and by a slow judge the hint's play then loses nothing against Tilefish's. A review of half a second said of Tilefish's own play that it costs 3% or more
   in 9.5% before and in 1.3% now.
-* **Report a problem**, at the foot of the page, in Help, and as the command `report` in the program: it shows the position and the version and opens
-  a form on GitHub with them filled in. Nothing is sent before you send it. The program now also says which release it is (`version`).
+* **Report a problem**, at the foot of the page, in Help, and as the command `report` in the program: it shows the position and the version.
+  The page opens a form on GitHub with them filled in, the program gives its address and the lines to paste. Nothing is sent before you send it. The program now also says which release it is (`version`).
 * **Your own Collins or NWL file:** Tilefish says so if the edition has another number of words than the file. A file saved with a byte order mark
   no longer loses its first word, and a file that was refused is no longer played with in the next game.
 * **More is checked at every change and every night:** the word lists letter for letter, the endgame solver against a plain full search and under a
