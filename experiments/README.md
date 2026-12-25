@@ -76,16 +76,23 @@ Several matches are started as one list, so that no machine stands idle between 
 gh workflow run experiment.yml --ref BRANCH -f queue=experiments/queue/NAME.json
 ```
 
-The file is an array of objects with the workflow's inputs as keys, such as
-`experiments/queue/trial.json`; what an entry leaves out is the workflow's default. The matches are
-worked off in the file's order, 18 jobs at a time (`-f parallel=N` for another number), and
-each part starts as soon as a machine is free. `tools/match_queue.py` checks the list before any
-game: an unknown key, a missing seed, a seed used twice or a commit that does not exist stops
-the run. A list names the commits and settings of its matches, so once it is committed they are
-registered; the rule that decides still belongs in this file. Each match has its own summary and
-its own pooled log, an artifact with the match's name, as soon as its last part has ended. Failed
-parts can be run again when the whole run has ended. GitHub allows 256 jobs in one run, the
-parts and one summary for each match together.
+The file, committed on that branch, is an array of objects with the workflow's inputs as keys. What an
+entry leaves out is the workflow's default:
+
+```json
+[{"name": "wide-1s", "seed": 9890, "a_ref": "COMMIT", "b_ref": "v2.1", "movetime": 1000, "shards": 40, "pairs": 500},
+ {"name": "wide-3s", "seed": 9891, "a_ref": "COMMIT", "b_ref": "v2.1", "movetime": 3000, "shards": 40, "pairs": 250}]
+```
+
+- The matches are worked off in the file's order, 18 jobs at a time (`-f parallel=N` for another number).
+  GitHub allows 256 jobs in one run, the parts and one summary for each match together.
+- `tools/match_queue.py` checks the list before any game. An unknown key, a missing seed, a name or seed used
+  twice or a commit that does not exist stops the run with a message.
+- Each match has its own summary and its own pooled log, an artifact with the match's name, as soon as its last part has ended.
+- If a part fails, the others are played all the same. Its match has no pooled log and its summary fails until
+  "Re-run failed jobs", once the whole run has ended, has played that part.
+- A list names the commits and settings of its matches, so once it is committed they are registered. The rule
+  that decides still belongs in this file, and so do the results: `report.yml` does not record lists.
 
 ## 2. Weight of the static prior, and candidate selection (registered 3 October 2026, before any game)
 

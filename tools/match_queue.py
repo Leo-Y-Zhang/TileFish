@@ -51,7 +51,8 @@ def git(*args):
 
 def commit_of(ref):
     """The full hash of the commit a branch, tag or hash names here, or an empty string."""
-    return git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}").stdout.strip()
+    found = git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}").stdout.strip()
+    return found if re.fullmatch("[0-9a-f]+", found) else ""  # a range such as A..B gives two lines
 
 
 @functools.lru_cache(maxsize=None)
@@ -77,7 +78,7 @@ def read(path):
         stop("there is no file %s at this commit" % path)
     try:
         entries = json.loads((ROOT / path).read_text(encoding="utf-8"), object_pairs_hook=no_key_twice)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         stop("%s is not JSON: %s" % (path, e))
     if not isinstance(entries, list):
         stop("%s must hold an array of matches" % path)
@@ -101,13 +102,13 @@ def check(entry, usual):
         if isinstance(value, bool) or not isinstance(value, (str, int)) or not str(value).isprintable():
             stop(here + "%s must be a number or a string of one line" % key)
         m[key] = str(value)
-    if not re.fullmatch(r"(?!shard-)[A-Za-z0-9][A-Za-z0-9._+-]*", m["name"]):
-        stop(here + "the name becomes a file's: letters, digits and . _ + - only, and no shard- in front")
+    if not re.fullmatch(r"(?!shard-)[A-Za-z0-9][A-Za-z0-9._+-]{0,99}", m["name"]):
+        stop(here + "the name becomes a file's: at most 100 letters, digits and . _ + - only, and no shard- in front")
     for key, least in LEAST.items():
         if m[key] == usual[key]:
             continue
-        if not re.fullmatch("[0-9]+", m[key]) or int(m[key]) < least:
-            stop(here + "%s must be a whole number from %d, not %s" % (key, least, m[key]))
+        if not re.fullmatch("[0-9]{1,9}", m[key]) or int(m[key]) < least:
+            stop(here + "%s must be a whole number from %d with at most 9 digits, not %s" % (key, least, m[key]))
         m[key] = str(int(m[key]))
     for key, choices in CHOICES.items():
         if m[key] not in choices:
@@ -118,6 +119,8 @@ def check(entry, usual):
             stop(here + "b_ref %s is not NAME@COMMIT with one of %s" % (m["b_ref"], ", ".join(OPPONENTS)))
         if m["lexicon"] == "ENABLE":
             stop(here + "%s does not play with ENABLE" % engine)
+        if "b_spec" not in entry:
+            stop(here + "b_spec is missing: %s has settings of its own" % engine)
         if not opponent_has(engine, commit):
             stop(here + "%s has no commit %s" % (engine, commit))
     for key in ("a_ref",) if at else ("a_ref", "b_ref"):
@@ -126,8 +129,11 @@ def check(entry, usual):
         if not found:
             stop(here + "%s %s is no commit, tag or branch of this repository" % (key, m[key]))
         m[key] = found
-    if m["a_net"] and git("cat-file", "-e", "%s:%s/model.pt" % (m["a_ref"], m["a_net"])).returncode:
-        stop(here + "there is no net %s at a_ref" % m["a_net"])
+    if m["a_net"]:
+        if not re.fullmatch("nets/[A-Za-z0-9-]+", m["a_net"]):  # as the workflow's step asks
+            stop(here + "%s is no folder in nets/" % m["a_net"])
+        if git("cat-file", "-e", "%s:%s/model.pt" % (m["a_ref"], m["a_net"])).returncode:
+            stop(here + "there is no net %s at a_ref" % m["a_net"])
     if m["positions"]:
         if m["prefix_until_bag"]:
             stop(here + "positions and prefix_until_bag cannot be combined")
@@ -157,10 +163,14 @@ def plan(inputs):
             stop("parallel must be a whole number from 1, not %s" % inputs["parallel"])
         chosen = [check(entry, usual) for entry in read(inputs["queue"])]
         for key in ("name", "seed"):
-            values = [m[key] for m in chosen]
+            values = [m[key].lower() for m in chosen]  # One.jsonl and one.jsonl are the same file on many machines
             for value in values:
                 if values.count(value) > 1:
                     stop("two matches have the %s %s" % (key, value))
+        shards = sum(int(m["shards"]) for m in chosen)
+        if shards + len(chosen) > JOBS:
+            stop("%d parts and %d summaries are %d jobs, and GitHub allows %d in one run: divide the list" % (
+                shards, len(chosen), shards + len(chosen), JOBS))
     parts, matches = [], []
     for m in chosen:
         # The artifacts are shard-N, in a list shard-NAME@N (no name holds an @).
@@ -168,9 +178,6 @@ def plan(inputs):
         shards = int(m["shards"])
         matches.append({"name": m["name"], "of": of, "shards": shards})
         parts += [{**m, "of": of, "shard": i} for i in range(shards)]
-    if inputs["queue"] and len(parts) + len(matches) > JOBS:
-        stop("%d parts and %d summaries are %d jobs, and GitHub allows %d in one run: divide the list" % (
-            len(parts), len(matches), len(parts) + len(matches), JOBS))
     return parts, matches
 
 

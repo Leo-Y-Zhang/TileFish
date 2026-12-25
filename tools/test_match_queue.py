@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """Tests of tools/match_queue.py, the plan of an experiment run (run with pytest)."""
+import fnmatch
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import textwrap
 
 import pytest
 
 import match_queue as q
 
 WORKFLOW = q.WORKFLOW.read_text(encoding="utf-8")
+ACTION = (q.ROOT / ".github/actions/pool-match/action.yml").read_text(encoding="utf-8")
 HEAD = q.commit_of("HEAD")
 
 
@@ -44,10 +51,16 @@ def test_the_workflow_takes_every_setting_from_the_plan():
     assert "|".join(name + "@*" for name in q.OPPONENTS) + ") continue" in jobs
 
 
+def test_every_setting_goes_where_it_belongs():
+    env = WORKFLOW.split("    needs: plan\n", 1)[1].split("    env:\n", 1)[1].split("    steps:\n", 1)[0]
+    got = dict(re.findall(r"(\w+): \$\{\{ matrix\.part\.(\w+) \}\}", env))
+    same = ("a_ref", "b_ref", "a_spec", "a_net", "b_spec", "movetime", "b_movetime", "threads", "pairs", "seed", "shard", "history", "positions")
+    assert got == {**{name.upper(): name for name in same}, "LEX": "lexicon", "PREFIX_BAG": "prefix_until_bag"}
+
+
 def test_no_script_holds_an_expression():
-    action = (q.ROOT / ".github/actions/pool-match/action.yml").read_text(encoding="utf-8")
     scripts = 0
-    for text in (WORKFLOW, action):
+    for text in (WORKFLOW, ACTION):
         inside = None
         for line in text.splitlines():
             indent = len(line) - len(line.lstrip())
@@ -91,7 +104,7 @@ POSITIONS = "experiments/positions-late-dev.jsonl"
     (match(a_ref="0" * 40), "0" * 40),
     (match(b_ref="v0.0-none"), "v0.0-none"),
     (match(a_ref="macondo@47c8c952c477", lexicon="CSW24"), "a_ref"),
-    (match(b_ref="macondo@123456789abc", lexicon="CSW24"), "123456789abc"),
+    (match(b_ref="macondo@123456789abc", b_spec="simming 2", lexicon="CSW24"), "123456789abc"),
     (match(b_ref="macondo@master", lexicon="CSW24"), "master"),
     (match(b_ref="gnubg@47c8c952c477", lexicon="CSW24"), "gnubg"),
     (match(b_ref="macondo@47c8c952c477"), "ENABLE"),
@@ -99,7 +112,19 @@ POSITIONS = "experiments/positions-late-dev.jsonl"
     (match(name="two words"), "two words"),
     (match(name="a@1"), "a@1"),
     (match(name="../up"), "../up"),
+    (match(name="$(id)"), "$(id)"),
+    (match(name="a;id"), "a;id"),
+    (match(name="-rf"), "-rf"),
+    (match(name="n" * 101), "100"),
     (match(seed="10x"), "10x"),
+    (match(seed="1;id"), "1;id"),
+    (match(seed="9" * 5000), "seed must be"),
+    (match(a_ref="$(id)"), "$(id)"),
+    (match(a_ref="HEAD;id"), "HEAD;id"),
+    (match(a_ref="--all"), "--all"),
+    (match(a_ref="HEAD..HEAD"), "HEAD..HEAD"),
+    (match(b_ref="macondo@47c8c952c477;id", b_spec="simming 2", lexicon="CSW24"), "47c8c952c477;id"),
+    (match(b_ref="macondo@47c8c952c477", lexicon="CSW24"), "b_spec"),
     (match(seed=True), "seed"),
     (match(seed=None), "seed"),
     (match(seed=1001.5), "seed"),
@@ -113,7 +138,9 @@ POSITIONS = "experiments/positions-late-dev.jsonl"
     (match(positions=POSITIONS, shards=100, pairs=100000), "10000000"),
     (match(positions=POSITIONS, shards=1, pairs=1, prefix_until_bag=7), "prefix_until_bag"),
     (match(a_net="nets/none"), "nets/none"),
+    (match(a_net="tools"), "tools is no folder in nets/"),
     (match(shards=254), "257"),
+    (match(shards=10**8), "100000003"),
     ("one", "object"),
 ])
 def test_a_mistake_in_the_list_stops_the_run(tmp_path, entry, says):
@@ -126,9 +153,11 @@ def test_a_mistake_in_the_list_stops_the_run(tmp_path, entry, says):
     ([match("one", 1001), match("two", 1001)], "1001"),
     ([match("one", 1001), match("two", "01001")], "1001"),
     ([match("one", 1001), match("one", 1002)], "one"),
+    ([match("one", 1001), match("One", 1002)], "one"),
     ([], "empty"),
     ({"name": "one"}, "array"),
     ("[{]", "JSON"),
+    ("[" * 100000, "JSON"),
     ('[{"name": "one", "seed": 1001, "seed": 1002}]', "seed"),
 ])
 def test_a_wrong_list_stops_the_run(tmp_path, entries, says):
@@ -174,3 +203,92 @@ def test_the_run_gets_the_plan_as_outputs(tmp_path, monkeypatch):
     got = dict(line.split("=", 1) for line in out.read_text().splitlines())
     assert [p["shard"] for p in json.loads(got["parts"])] == [0, 1]
     assert json.loads(got["matches"])[0]["shards"] == 2
+
+
+def test_no_match_takes_the_logs_of_another(tmp_path):
+    """The names of the artifacts and the patterns that collect them, as the workflow writes them."""
+    names = ["one", "one-1", "on", "1", "0", "one.1", "One-2", "shard", "a+b"]
+    parts, matches = plan(tmp_path, [match(n, 1001 + i, shards=11) for i, n in enumerate(names)])
+    assert "          name: shard-${{ matrix.part.of }}${{ matrix.part.shard }}\n" in WORKFLOW
+    artifacts = {f"shard-{p['of']}{p['shard']}": p["name"] for p in parts}
+    assert len(artifacts) == len(parts)
+    for kind, rows in (("part", parts), ("match", matches)):
+        assert "          logs: shard-${{ matrix.%s.of }}*\n" % kind in WORKFLOW
+        for row in rows:
+            pattern = f"shard-{row['of']}*"
+            assert [artifacts.get(a) for a in [*artifacts, *names] if fnmatch.fnmatchcase(a, pattern)] == [row["name"]] * 11
+
+
+BASH = shutil.which("bash")
+
+
+def script(text, start, end):
+    return textwrap.dedent(text.split(start, 1)[1].split(end, 1)[0])
+
+
+def pool(tmp_path, have, missing, name="one"):
+    """What the action's script does when the parts `have` of three are in; each has two pairs of two games."""
+    (tmp_path / "logs").mkdir()
+    for k in have:
+        lines = [{"meta": {}}] + [{"pair": 2 * k + i // 2, "sa": 400 + i, "sb": 390, "spent": [1, 1], "moves": [9, 9], "maxt": [1, 1],
+                                   "errors": []} for i in range(4)]
+        (tmp_path / f"logs/shard-{k}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    (tmp_path / "tools").mkdir()
+    shutil.copy(q.ROOT / "tools/analyze.py", tmp_path / "tools")
+    run = 'python3() { "$PYTHON" "$@"; }\n' + script(ACTION, "      run: |\n", "    - uses:")
+    r = subprocess.run([BASH, "-e", "-c", run], cwd=tmp_path, capture_output=True, text=True,
+                       env={**os.environ, "PYTHON": sys.executable, "NAME": name, "SHARDS": "3", "MISSING": missing,
+                            "GITHUB_STEP_SUMMARY": "summary", "GITHUB_OUTPUT": "output"})
+    output, summary, log = [(tmp_path / f).read_text() if (tmp_path / f).exists() else "" for f in ("output", "summary", f"{name}.jsonl")]
+    return r, output, summary, sorted(g["pair"] for g in map(json.loads, log.splitlines()) if "pair" in g)
+
+
+@pytest.mark.parametrize("missing", ["pool", "wait", "fail"])
+def test_a_whole_match_is_pooled_once(tmp_path, missing):
+    r, output, summary, pairs = pool(tmp_path, [0, 1, 2], missing)
+    assert r.returncode == 0 and output == "pooled=true\n" and pairs == [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+    assert "A: 12 games in 6 units" in summary and "not complete" not in summary + r.stdout
+
+
+def test_a_part_waits_for_the_others(tmp_path):
+    r, output, summary, _ = pool(tmp_path, [0, 2], "wait")
+    assert r.returncode == 0 and output == summary == "" and "2 of 3 parts" in r.stdout
+
+
+def test_a_list_leaves_no_pooled_log_that_lacks_a_part(tmp_path):
+    r, output, summary, _ = pool(tmp_path, [0, 2], "fail")
+    assert r.returncode == 1 and output == "" and "::error::one is not complete: 2 of 3 parts" in r.stdout
+    assert "one is not complete: 2 of 3 parts" in summary and "A: 8 games in 4 units" in summary
+
+
+def test_a_match_without_a_list_is_pooled_as_far_as_it_was_played(tmp_path):
+    r, output, summary, pairs = pool(tmp_path, [0, 2], "pool")
+    assert r.returncode == 0 and output == "pooled=true\n" and pairs == [0, 0, 1, 1, 4, 4, 5, 5]
+    assert "one is not complete: 2 of 3 parts" in summary
+
+
+def test_the_workflow_says_what_a_missing_part_means():
+    assert "      if: steps.pool.outputs.pooled == 'true'\n" in ACTION
+    early, last = WORKFLOW.split("uses: ./.github/actions/pool-match\n")[1:]
+    assert "          missing: wait\n" in early
+    assert "          missing: ${{ inputs.queue && 'fail' || 'pool' }}\n" in last
+
+
+HOSTILE = "a b;touch pwned $(touch pwned) `touch pwned` "
+
+
+def test_no_value_is_run_by_a_shell(tmp_path):
+    """Without a list nothing checks the values, so the scripts themselves must quote them."""
+    r, _, summary, _ = pool(tmp_path, [0, 1, 2], "pool", name=HOSTILE)
+    assert r.returncode == 0 and HOSTILE in summary
+    stubs = "".join('%s() { printf "%%s\\n" "$@" >> args; }\n' % c for c in ("python3", "git", "g++")) + "nproc() { echo 4; }\n"
+    given = dict.fromkeys(("A_REF", "B_REF", "A_SPEC", "B_SPEC", "MOVETIME", "B_MOVETIME", "SEED", "LEX", "POSITIONS"), HOSTILE)
+    for name in ("Build Tilefish engines", "Play"):
+        run = stubs + script(WORKFLOW, f"      - name: {name}\n        run: |\n", "\n      - ")
+        subprocess.run([BASH, "-c", run], cwd=tmp_path, capture_output=True, check=name == "Play",
+                       env={**os.environ, **given, "GITHUB_ENV": "env", "THREADS": "1", "SHARD": "1", "PAIRS": "2", "HISTORY": "none",
+                            "PREFIX_BAG": ""})
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[args.index("--seed") + 1] == args[args.index("--positions") + 1] == HOSTILE
+    assert HOSTILE + ":tilefish.cpp" in args and HOSTILE + "^{commit}" in args
+    assert not (tmp_path / "pwned").exists()

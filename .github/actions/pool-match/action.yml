@@ -4,7 +4,7 @@ inputs:
   name: { description: "the match, which names the pooled log", required: true }
   logs: { description: "pattern of its parts' artifacts in this run", required: true }
   shards: { description: "how many parts it has", required: true }
-  early: { description: "true: do nothing until all parts are in", default: "false" }
+  missing: { description: "while parts are missing: pool the others, wait (do nothing), or fail (analyse the others, leave no pooled log)", default: "pool" }
 runs:
   using: composite
   steps:
@@ -18,17 +18,21 @@ runs:
       env:
         NAME: ${{ inputs.name }}
         SHARDS: ${{ inputs.shards }}
-        EARLY: ${{ inputs.early }}
+        MISSING: ${{ inputs.missing }}
       run: |
         mkdir -p logs
         have=$(find logs -name '*.jsonl' | wc -l)
         if [ "$have" -lt "$SHARDS" ]; then
           echo "$NAME: $have of $SHARDS parts are in"
-          if [ "$EARLY" = true ]; then exit 0; fi
+          if [ "$MISSING" = wait ]; then exit 0; fi
           echo "**$NAME is not complete: $have of $SHARDS parts.** \"Re-run failed jobs\" plays the others." >> "$GITHUB_STEP_SUMMARY"
         fi
         cat logs/*.jsonl > "$NAME.jsonl"
         { echo "## $NAME"; echo '```'; python3 tools/analyze.py "$NAME.jsonl" --bootstrap 10000 --plan 20 30; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+        if [ "$have" -lt "$SHARDS" ] && [ "$MISSING" = fail ]; then
+          echo "::error::$NAME is not complete: $have of $SHARDS parts are in, so there is no pooled log. \"Re-run failed jobs\" plays the others."
+          exit 1
+        fi
         echo "pooled=true" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: steps.pool.outputs.pooled == 'true'
