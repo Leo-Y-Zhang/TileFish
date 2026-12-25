@@ -48,6 +48,14 @@ few)  # the system has no more threads
   r few3_mid 400 /tmp/few3 mid "$LEXFILE" /tmp/pos.tsv 61 4 15 2
   # and for real: no more threads than this user has already, and 20 more
   for more in 0 20; do now=$(ps -L -u "$USER" --no-headers | wc -l); (ulimit -u $((now + more + 8)); TAIL=2 r real_$more 300 /tmp/norm mid "$LEXFILE" /tmp/pos.tsv 61 9 15 1); done ;;
+key)  # two racks with one number
+  python3 tools/lab/rev93.py norm key keyn chaos
+  b norm -O2 -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b key -O2 -DNEW -DENGINE='"/tmp/v_key.cpp"' & b keyn -O2 -DNEW -DENGINE='"/tmp/v_keyn.cpp"' & b chaos -O2 -DNEW -DENGINE='"/tmp/v_chaos.cpp"' & wait
+  b old -O2 -DENGINE='"/tmp/v_old.cpp"'
+  r twins_old 60 /tmp/old twins "$LEXFILE" /tmp/pos.tsv; r twins_new 60 /tmp/norm twins "$LEXFILE" /tmp/pos.tsv; r twins_key 60 /tmp/key twins "$LEXFILE" /tmp/pos.tsv
+  r same_new 300 /tmp/norm same "$LEXFILE" /tmp/pos.tsv 29 5 60 > /dev/null; r same_key 300 /tmp/keyn same "$LEXFILE" /tmp/pos.tsv 29 5 60 > /dev/null
+  echo "one thread: $(wc -l < out/same_new.txt) results, $(diff out/same_new.txt out/same_key.txt | grep -c '^>') differ with the repair"
+  r key_small 900 /tmp/key small "$LEXFILE" 3000 2102 & r chaos_small 900 /tmp/chaos small "$LEXFILE" 1500 2201 & wait; grep -h ^OPEN out/*_small.txt ;;
 longest)
   export TAIL=9
   python3 tools/lab/rev93.py norm

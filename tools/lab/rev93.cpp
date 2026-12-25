@@ -204,6 +204,7 @@ static int small(App& app, int n, u64 seed) {
       ++solves;
       shared += THREADS_OF(r) > 1;
       open += !r.solved;
+      if (!r.solved) std::printf("OPEN %s, threads %d trial %d bits %d depth %d nodes %ld\n", where(p).c_str(), threads, trial, bits, r.depth, r.nodes);
       std::string why = list_fault(p, r, gen);
       if (why.empty() && r.solved && r.value != truth) why = fmt("value %d is not %d", r.value, truth);
       if (why.empty() && r.solved) {
@@ -452,6 +453,34 @@ static int turns(App& app, double secs, int threads, int n) {
   return 0;
 }
 
+// Two endgames in one process: only a blank on each side, then only As (and the other way round).
+static int twins(App& app, const char* file, int n) {
+  std::vector<Pos> all;
+  if (!read_all(file, app.lex, 50, 3, n, all)) return 2;
+  MoveGen gen(&app.lex, &app.leaves);
+  int bad = 0, wrong = 0, solves = 0;
+  for (Pos p : all) {
+    EndgameSolver eg(&app.lex, 16);
+    for (int k = 0; k < 4; ++k) {
+      p.me.clear();
+      p.opp.clear();
+      p.me.add(k % 2 ? 1 : 0, k % 2 ? 2 : 1);
+      p.opp.add(k % 2 ? 1 : 0);
+      EndgameParams ep;
+      ep.time_limit = 10;
+      EndgameSolver alone(&app.lex, 16);
+      const EndgameResult truth = alone.solve(p.b, p.me, p.opp, p.zeros, ep), r = eg.solve(p.b, p.me, p.opp, p.zeros, ep);
+      ++solves;
+      const std::string why = list_fault(p, r, gen);
+      wrong += r.solved && truth.solved && r.value != truth.value;
+      if (why.empty() && r.value == truth.value) continue;
+      if (++bad <= 4) std::printf("BAD %s, solve %d: %s; %s %d solved %d, a solver of its own says %s %d\n", where(p).c_str(), k + 1, why.c_str(), move_str(p.b, r.best).c_str(), r.value, r.solved ? 1 : 0, move_str(p.b, truth.best).c_str(), truth.value);
+    }
+  }
+  std::printf("twins: %d solves, %d bad, %d of them called proven with a wrong value\n", solves, bad, wrong);
+  return bad > 0;
+}
+
 // Solves that the clock ends at any moment: what they call proven has to be so.
 static int cut(App& app, const char* file, int every, int from, int n, int times, double argc_secs) {
   std::vector<Pos> all;
@@ -549,6 +578,7 @@ int main(int argc, char** argv) {
   if (mode == "same") return same_as_before(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 10));
   if (mode == "loop") return loop(app, argv[3], (int)num(4, 100), (int)num(5, 8), num(6, 0.05));
   if (mode == "longest") return longest(app, argv[3], (int)num(4, 20), num(5, 0.1));
+  if (mode == "twins") return twins(app, argv[3], (int)num(4, 30));
   if (mode == "cut") return cut(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 20), (int)num(7, 40), num(8, 0));
   if (mode == "turns") return turns(app, num(3, 1), (int)num(4, 1), (int)num(5, 20));
   return 2;

@@ -59,6 +59,9 @@ chaos = (
     ("  void finish(int depth) {\n", "  void finish(int depth) {\n    ::rev_chaos(2);\n"),
 )
 m("norm")
+# Only As left, two of them with one side, and only a blank left on each side: the same number for the choices of tiles.
+m("key", eager, ("    pool_key_ = 0;\n", "    pool_key_ = ~0ull;\n"))
+m("keyn", ("    pool_key_ = 0;\n", "    pool_key_ = ~0ull;\n"))
 # The system gives no thread, or only two of those asked for.
 for k in (1, 3):
     m("few%d" % k, eager, ("for (int i = 1; i < nthreads; ++i) helpers.emplace_back(", "for (int i = 1; i < nthreads; ++i) if (i == %d) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again)); else helpers.emplace_back(" % k))
