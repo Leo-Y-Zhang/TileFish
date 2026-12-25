@@ -14,17 +14,17 @@ case "$1" in
 small)  # against a plain full search, with every place where threads meet slowed down at random
   python3 tools/lab/rev93.py eager chaos
   b eager -O2 -DNEW -DENGINE='"/tmp/v_eager.cpp"' & b chaos -O2 -DNEW -DENGINE='"/tmp/v_chaos.cpp"' & wait
-  r eager_small 1500 /tmp/eager small "$LEXFILE" 3000 $((1100 + JOB)) & r chaos_small 1500 /tmp/chaos small "$LEXFILE" 1500 $((1200 + JOB)) & wait
+  r eager_small 1500 /tmp/eager small "$LEXFILE" 3000 $((2100 + JOB)) & r chaos_small 1500 /tmp/chaos small "$LEXFILE" 1500 $((2200 + JOB)) & wait
   r chaos_mid 1300 /tmp/chaos mid "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 3)) 300 1 ;;
 san)
   python3 tools/lab/rev93.py eager chaos norm
   b tsan -O1 -g -fsanitize=thread -DNEW -DENGINE='"/tmp/v_chaos.cpp"' & b asan -O1 -g -fsanitize=address,undefined -DNEW -DENGINE='"/tmp/v_eager.cpp"' & wait
   b tsann -O1 -g -fsanitize=thread -DNEW -DENGINE='"/tmp/v_norm.cpp"'
   export TSAN_OPTIONS="halt_on_error=0 exitcode=66 history_size=4"
-  r tsan_small 1500 /tmp/tsan small "$LEXFILE" 60 $((300 + JOB)) & r asan_small 1500 /tmp/asan small "$LEXFILE" 120 $((400 + JOB)) & wait
-  r tsan_mid 1200 /tmp/tsann mid "$LEXFILE" /tmp/pos.tsv 97 $((JOB + 11)) 10 4
+  r tsan_small 1500 /tmp/tsan small "$LEXFILE" 60 $((350 + JOB)) & r asan_small 1500 /tmp/asan small "$LEXFILE" 120 $((450 + JOB)) & wait
+  r tsan_mid 1200 /tmp/tsann mid "$LEXFILE" /tmp/pos.tsv 97 $((JOB + 51)) 14 4
   r tsan_time 900 /tmp/tsann time "$LEXFILE" /tmp/two.tsv 40 $((JOB + 2)) 6
-  r asan_mid 900 /tmp/asan mid "$LEXFILE" /tmp/pos.tsv 97 $((JOB + 31)) 10 3
+  r asan_mid 900 /tmp/asan mid "$LEXFILE" /tmp/pos.tsv 97 $((JOB + 71)) 14 3
   r asan_time 900 /tmp/asan time "$LEXFILE" /tmp/two.tsv 40 $((JOB + 7)) 6 ;;
 clock)  # the end by the clock, memory and whole turns, each against the version before
   export TAIL=30
@@ -38,10 +38,9 @@ clock)  # the end by the clock, memory and whole turns, each against the version
   r time2_old 900 /tmp/old time "$LEXFILE" /tmp/two.tsv 11 3 30 ;;
 fix)  # without the lock for every move at the root
   export TAIL=9
-  python3 tools/lab/rev93.py norm fix
-  b new -O3 -march=native -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b fix -O3 -march=native -DNEW -DENGINE='"/tmp/v_fix.cpp"' & b old -O3 -march=native -DENGINE='"/tmp/v_old.cpp"' & wait
-  for l in 0.02 0.1; do for v in fix new old fix new old; do r longest_$v-$l 600 /tmp/$v longest "$LEXFILE" /tmp/two.tsv 25 $l; done; done
-  r fix_mid 600 /tmp/fix mid "$LEXFILE" /tmp/pos.tsv 23 4 60 1; r fix_small 600 /tmp/fix small "$LEXFILE" 300 5 ;;
+  python3 tools/lab/rev93.py norm; git show 3b161e1:tilefish.cpp > /tmp/v_prev.cpp
+  b new -O3 -march=native -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b prev -O3 -march=native -DNEW -DENGINE='"/tmp/v_prev.cpp"' & b old -O3 -march=native -DENGINE='"/tmp/v_old.cpp"' & wait
+  for l in 0.02 0.1; do for v in new prev old new prev old; do r longest_$v-$l 600 /tmp/$v longest "$LEXFILE" /tmp/two.tsv 25 $l; done; done ;;
 few)  # the system has no more threads
   python3 tools/lab/rev93.py few1 few3 norm
   b few1 -O1 -g -fsanitize=address,undefined -DNEW -DENGINE='"/tmp/v_few1.cpp"' & b few3 -O1 -g -fsanitize=address,undefined -DNEW -DENGINE='"/tmp/v_few3.cpp"' & b norm -O2 -DNEW -DENGINE='"/tmp/v_norm.cpp"' & wait
@@ -75,7 +74,7 @@ mutants)  # what does the self-test notice?  Every JOBS-th fault here, one after
   for n in "${mine[@]}"; do g++ -O2 -std=c++17 -pthread /tmp/$n.cpp -o /tmp/$n & done; wait
   for n in "${mine[@]}"; do
     e=0; t0=$SECONDS; timeout 500 /tmp/$n --lexicon ENABLE.txt --threads 2 "selftest quick" > out/$n.txt 2>&1 || e=$?
-    echo "== $n: exit $e, $((SECONDS - t0)) s, $(grep -c FAIL out/$n.txt) failed"; grep FAIL out/$n.txt | cut -c1-260; grep "2, 3 and 4 threads" out/$n.txt | cut -c1-260
+    echo "== $n: exit $e, $((SECONDS - t0)) s, $(grep -c FAIL out/$n.txt) failed"; grep FAIL out/$n.txt | cut -c1-260; grep "2, 3 and 4 threads\|cut off by the clock" out/$n.txt | cut -c1-200
   done ;;
 notice)  # do my own tests notice the faults?  Every JOBS-th of them here
   CHAOS=1 python3 tools/lab/rev93.py
@@ -97,7 +96,7 @@ guard)  # the same faults, with a self-test that cuts solves off
 cut)
   python3 tools/lab/rev93.py norm chaos eager
   for v in norm chaos eager; do b $v -O2 -DNEW -DENGINE="\"/tmp/v_$v.cpp\"" & done; wait
-  for v in norm chaos eager; do r cut_$v 700 /tmp/$v cut "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 1)) 320 60 200; done
+  for v in norm chaos eager; do r cut_$v 700 /tmp/$v cut "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 4)) 320 60 200; done
   r cut_two 700 /tmp/norm cut "$LEXFILE" /tmp/two.tsv 3 $((JOB % 3)) 110 60 150 ;;
 web)  # job 0 and 1: ENABLE and CSW24 with eight threads, whole ends of games; and many solves in one process
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
