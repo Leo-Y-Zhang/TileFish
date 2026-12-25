@@ -2,11 +2,11 @@
 Checked: 2026-12-25
 
 ## Product principles
-- Tilefish finds strong plays in crossword games for club and tournament players, and says how sure it is: in the program what a simulation estimates has its margin, on the page win chances are called estimates and plays within 1% of each other are marked, what the solver with 2 to 4 tiles in the bag says is called an estimate without one, and "exact" is said only of what is proven.
+- Tilefish finds strong plays in crossword games for club and tournament players, and says how sure it is: in the program what a simulation estimates has its margin, on the page win chances are called estimates and plays within 1% of the best are marked, what the solver with 2 to 4 tiles in the bag says is called an estimate without one, and "exact" is said only of what is proven.
 - It is free and runs on the player's own device: no account, no server, no tracker. The page works without a network once it has been opened, with the word lists it has loaded by then.
 - It claims only what a registered match has shown, and says against which version, at what time a move and with which word list.
 - It never brings or fetches a word list it has no right to. Collins and NWL are the player's own copy.
-- It does not help anybody to cheat in a game: in a game under tournament rules the page looks up no words and marks none.
+- It does not help anybody to cheat in a game: in Play under tournament rules the page gives no hints and does not show whether a word is in the list.
 
 ## Design principles
 - One file of standard C++ holds the whole engine, so that anybody can build it with one command: `tilefish.cpp`.
@@ -29,6 +29,7 @@ and links that a player opens. Left out on purpose: a player who changes the pro
 | A play looks better than another only by luck of the draws | The margin of the difference is compared with how far 3,000 repeats with random numbers of known size really scatter | `tilefish.cpp::7a. The margin of error between two plays`, `tools/test_output.py::test_plays_never_searched_have_no_numbers` |
 | A hint or a review calls the engine's own best play a mistake, with 2 to 7 tiles in the bag | Nothing yet: hints and reviews still choose among the 30 plays of highest static equity there, the engine for its own move among all | OPEN: let them use the same choice as the search for a move |
 | A word list comes with the program cut short, or a packed one (`.kwg`) is damaged | The number of words of each of the three lists is checked, and a packed list with a changed letter gives no plays that are not words | `.github/workflows/selftest.yml::188980 words`, `.github/workflows/selftest.yml::68135 words`, `.github/workflows/selftest.yml::168551 words`, `tools/test_robust.py::test_kwg_with_a_changed_letter_gives_no_plays_that_are_not_words` |
+| One letter is wrong in one of the three text lists that come with the program | Nothing yet: the number of words stays right | OPEN: compare each list with a fixed checksum in `.github/workflows/selftest.yml` |
 | A player's own Collins or NWL file is an older edition or not complete | The program only says how many words it has read | OPEN: say how many the edition ought to have, and warn if they differ |
 | A strength match is run with another word list than the one named | The lists for matches are compared with fixed checksums | `tools/research-lexicon.sh::expected` |
 | A match is won by luck | Rule, seed and size are fixed before the first game; both games of a deal count as one; the interval comes from the pairs | `experiments/README.md::registered`, `tools/test_screen.py::test_pair_values_count_draws_half_and_need_both_games` |
