@@ -7048,6 +7048,9 @@ class LateSolver {
   static constexpr size_t MOST_ASKED = 4;   // moves asked about that are searched as deep as the best
   static constexpr double SHORTEST = 0.95;  // seconds; in much less `Simulator::widen` chooses as well (a second, less what a protocol keeps back)
   static constexpr double FOUR = 2.85;      // and seconds of one thread's time with four tiles in the bag: at 1 s it is not proven to gain, at 3 s it is
+  // About a move that the caller names it is the better judge in any time, with four tiles in the bag from so many seconds of one
+  // thread's time (docs/HANDOVER.md): a move it would choose with more time it seldom calls a mistake.
+  static constexpr double FOUR_NAMED = 0.5;
 
   struct Set {
     Rack opp;             // what the opponent holds
@@ -8066,10 +8069,13 @@ class Engine {
 
   // Whether `choose` asks LateSolver first: with 2 to EngineConfig::pre tiles in the bag, if nothing but the best move is wanted and
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
+  // If the caller asks about a move, that takes less.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
+    const double thread_time = cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads);
+    const bool named = !cfg.asked.empty() || !cfg.include.empty();
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
-           cfg.opp_has.n == 0 && (cfg.sim.time_limit >= LateSolver::SHORTEST || !cfg.asked.empty()) &&
-           (P.bag_n < 4 || !cfg.asked.empty() || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
+           cfg.opp_has.n == 0 && (named || cfg.sim.time_limit >= LateSolver::SHORTEST) &&
+           (P.bag_n < 4 || thread_time >= (named ? LateSolver::FOUR_NAMED : LateSolver::FOUR));
   }
 
   // Whether a simulation tries all legal moves, or those that the caller names, to the end of the game (Simulator::widen).
@@ -9760,9 +9766,9 @@ eg=0|1 peg=0|1 inf=0|1 z=Z tau=T playout=N latecands=N wide=N pre=N seed=N   e.g
       c.endgame_time = secs;
       c.peg_time = secs;
     }
-    if (P.bag_n == 1 || Engine::solves_late(P, c)) {
-      c.include = include;  // both moves are solved together
-    } else if (!include.empty()) {
+    c.include = include;
+    if (P.bag_n != 1 && !include.empty() && !Engine::solves_late(P, c)) {  // (a solver looks at both moves together)
+      c.include.clear();
       c.sim.time_limit /= 2;  // the other half is for the comparison
       c.pre = 0;              // which is by simulation, and so is the choice
     }
@@ -12508,6 +12514,10 @@ inline void App::cmd_selftest(bool quick) {
       listed.cands = legal;
       known.opp_has.add(1);
       other += !Engine::solves_late(P, named) || Engine::solves_late(P, listed) || Engine::solves_late(P, known);
+      named.sim.time_limit = 0.3;  // about a named move it is asked in less time
+      other += Engine::solves_late(P, named) != (P.bag_n <= 3);
+      named.threads = 2;
+      other += !Engine::solves_late(P, named);
       Position five = P;
       five.bag_n = 5;
       other += Engine::solves_late(five, cfg);

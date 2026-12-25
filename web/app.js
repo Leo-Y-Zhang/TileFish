@@ -1343,7 +1343,8 @@ async function hint(secsArg) {
     return;
   }
   if (busy) return;
-  const sec = secsArg || 1.5;
+  // With 2 to 4 tiles in the bag Tilefish's own move is a solver's from a second on, so a hint takes that long there on any device.
+  const sec = secsArg || 1.5, ask = S.bag >= 2 && S.bag <= 4 ? Math.max(1, secsFor(sec)) : secsFor(sec);
   const my = epoch;
   busy = true;
   G.assisted = true;
@@ -1352,7 +1353,7 @@ async function hint(secsArg) {
   const cancel = $("btn-hint-cancel");
   if (cancel) cancel.onclick = async () => { const st = await restartEngine(); if (st) { S = null; showState(st, null); } };
   let r;
-  try { r = await ui("hint " + secsFor(sec)); } catch (e) { return; }
+  try { r = await ui("hint " + ask); } catch (e) { return; }
   if (my !== epoch) return;
   busy = false;
   if (!r.ok) { render(); toast(capital(r.error)); return; }
@@ -1393,7 +1394,7 @@ function renderHint() {
   html += "</div>";
   if (hs.step >= 3) {
     const top = h.moves[0] && isFinite(h.moves[0].win) ? h.moves[0].win : null;
-    margin = h.moves.some((m) => +m.gapMargin > 0.01);
+    margin = h.moves.slice(0, 5).some((m) => +m.gapMargin > 0.01);
     for (const m of h.moves.slice(0, 5)) {
       const close = top != null && isFinite(m.win) && top - m.win < Math.max(0.01, +m.gapMargin || 0) && m !== h.moves[0];
       const wp = isFinite(m.win) ? (close ? "≈ " : "") + pct(m.win) : "";
