@@ -711,19 +711,45 @@ async function firstVisit(browser, base) {
     await p.click("#btn-start-close");
     await myTurn("the game behind the card");
     const same = (await p.evaluate(() => S.rack)) === was && (await inEngine());
-    const turns = await p.evaluate(async () => {
-      const m = (await ui("moves 1")).moves[0].move, n = G.record.length, post = worker.postMessage.bind(worker);
-      worker.postMessage = (x) => { if (!/^ui (bot|moves)/.test(x.run || "")) post(x); };  // this engine thinks for ever
-      playMove(m);
-      return n;
-    });
-    await waitFor(p, "Tilefish thinks", () => p.waitForFunction((n) => busy && G.record.length === n + 1 && S.turn !== G.human, turns, { timeout: 30000 }));
-    await sleep(300);
-    check(await p.evaluate(() => busy), "Tilefish is still thinking");
+    const think = async () => {
+      const turns = await p.evaluate(async () => {
+        const m = (await ui("moves 1")).moves[0].move, n = G.record.length, post = worker.postMessage.bind(worker);
+        worker.postMessage = (x) => { if (!/^ui (bot|moves)/.test(x.run || "")) post(x); };  // this engine thinks for ever
+        playMove(m);
+        return n;
+      });
+      await waitFor(p, "Tilefish thinks", () => p.waitForFunction((n) => busy && G.record.length === n + 1 && S.turn !== G.human, turns, { timeout: 30000 }));
+      await sleep(300);
+      check(await p.evaluate(() => busy), "Tilefish is still thinking");
+      return turns;
+    };
+    const turns = await think();
     await chooseList();
     await p.click("#btn-start-close");
     await myTurn("Tilefish's answer after the card");
     check(same && (await p.evaluate(() => G.record.length)) === turns + 2 && (await inEngine()), "a list loaded in the middle of a game leaves that game whole when the card is closed, also while Tilefish is thinking");
+    // The same when the board editor is asked for with a list that is not here, while Tilefish thinks.
+    const later = await think();
+    await p.click("#btn-new");
+    await p.click('#start [data-v="NWL23"]');
+    await p.click('#start [data-v="analysis"]');
+    await p.click("#btn-setup");
+    await waitFor(p, "the editor's list is missing", () => p.waitForFunction(() => /your copy of this word list/i.test(document.getElementById("loading-text").textContent), null, { timeout: 30000 }));
+    await p.click('#start [data-v="practice"]');
+    await p.click("#btn-start-close");
+    await myTurn("Tilefish's answer after the board editor");
+    check((await p.evaluate(() => G.record.length)) === later + 2 && (await inEngine()), "the board editor, asked for while Tilefish is thinking and without its list, leaves the game whole");
+    // A file that is read slowly: a game started meanwhile keeps its list.
+    await p.click("#btn-new");
+    await p.click('#start [data-v="NWL23"]');
+    await p.evaluate(() => { window.plainRead = File.prototype.arrayBuffer; File.prototype.arrayBuffer = async function () { await new Promise((r) => setTimeout(r, 2500)); return window.plainRead.call(this); }; });
+    await p.setInputFiles("#own-file", part);
+    await p.click('#start [data-v="ENABLE"]');
+    await p.click("#btn-start");
+    await myTurn("game started while a file is read");
+    await waitFor(p, "the file that came too late", () => p.waitForFunction(() => /choose the file again|not a word list/.test(document.getElementById("own-status").textContent), null, { timeout: 30000 }));
+    await p.evaluate(() => { File.prototype.arrayBuffer = window.plainRead; });
+    check(/ENABLE \(168551 words\)/.test(await p.evaluate(() => call({ run: "lexicon" }))) && (await inEngine()), "a file that is read slowly does not get under a game started meanwhile");
     await p.click("#btn-new");
     await p.click('#start [data-v="practice"]');
     await p.click('#start [data-v="NWL23"]');

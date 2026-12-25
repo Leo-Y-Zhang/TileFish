@@ -114,6 +114,7 @@ const ENGINE_OK = typeof WebAssembly === "object" && typeof Worker === "function
 const RELEASE = "";  // and the number of the release, from tilefish.cpp
 const VERSION = "";  // web/build.sh sets "?v=CODE&d=DATA", passed on to the worker's files
 let worker = null, nextId = 1, waiting = new Map(), loadedLex = null, epoch = 0;
+let held = null;  // the game (G) that is in the engine
 // Search threads the engine got (worker.js: one per core where the page is cross-origin
 // isolated).  With several, timed searches are shortened and still search more than one
 // core did in the full time: the levels answer sooner, and hints, ratings, reviews and
@@ -152,7 +153,7 @@ function freshEngine() {
 }
 function dropWorker() {
   if (worker) { worker.onmessage = worker.onerror = null; worker.terminate(); }  // what it still has to say is about the old game
-  worker = loadedLex = null;
+  worker = loadedLex = held = null;
 }
 // A command for the engine is one command on one line: the engine takes ';' between
 // commands, and ui() reads the last line of an answer as the answer, so text with either
@@ -1065,6 +1066,7 @@ function showState(state, mover) {
   const plan = sameView && mover != null && !humanSide(mover) && !state.over && pending.size ? [...pending.entries()] : [];
   const kept = sameView ? rack.filter((r, i) => r && (plan.length || !r.used) && !xsel.has(i)) : [];
   S = state;
+  held = G;
   shownBoard = state.board;
   rack = rackFrom(state, kept.map((r) => ({ ch: r.ch, id: r.id })));
   pending = new Map();
@@ -3318,9 +3320,10 @@ $("btn-games").onclick = () => openGames();
 $("btn-puzzle").onclick = () => openPuzzle(true);
 $("btn-start-puzzle").onclick = () => { $("start").hidden = true; openPuzzle(true); };
 $("btn-games-close").onclick = () => { $("games").hidden = true; };
-$("banner-retry").onclick = () => { $("banner").hidden = true; backToGame(); };
+$("banner-retry").onclick = () => backToGame();
 // Puts the game shown into a fresh engine and goes on with it.
 async function backToGame() {
+  $("banner").hidden = true;
   if (!G) return openStart();
   const pz = G.mode === "puzzle" ? G.puzzle : null;
   if (pz && !pz.answer) return openPuzzle(!!pz.daily, pz.kind, pz.daily);  // the engine stopped while it was set up
@@ -3447,10 +3450,12 @@ async function loadOwnCopy(file) {
   // The check replaces the engine's list, and the game in it, also when the file is refused: whatever the engine is doing for the
   // game shown ends here, and closing the card brings that game back into it (gameBehindCard).
   freshEngine();
+  const my = epoch;
   $("own-status").textContent = "Reading " + file.name + "...";
   try {
     if (file.size > 64e6) throw new Error("that file is too large to be a word list");
     const bytes = await file.arrayBuffer();
+    if (my !== epoch) throw new Error("a game was started meanwhile, so choose the file again");  // never under that game
     const { words, note } = await call({ own: { lex, name: file.name, bytes } });
     await refreshOnDevice();
     $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words." +
@@ -3813,9 +3818,8 @@ $("setup-clear").onclick = () => { if (!setup) return; setup.board.fill("."); cu
 $("setup-cancel").onclick = () => { closeSetup(); render(); openStart(); };
 $("btn-setup").onclick = async () => {
   const lex = settings.lexicon;
-  await withLoading(lex, async () => {
-    if (busy) await restartEngine();
-  });
+  if (busy) freshEngine();  // closing the card brings the game back (gameBehindCard)
+  await withLoading(lex, async () => {});
   if (loadedLex === lex) openSetup(null);
 };
 $("file-in").onchange = async (e) => {
@@ -3855,9 +3859,9 @@ $("file-in").onchange = async (e) => {
 };
 $("btn-start").onclick = startGame;
 $("btn-start-close").onclick = () => { $("start").hidden = true; $("loading").hidden = true; gameBehindCard(); };
-// The start card is closed, and the engine no longer has the word list of the game behind it: the game goes into it again first.
+// The start card is closed, and the engine no longer has the game behind it, or not its word list: the game goes into it again first.
 async function gameBehindCard() {
-  if (!G || !S || setup || loadedLex === G.lexicon) return;
+  if (!G || !S || setup || (held === G && loadedLex === G.lexicon)) return;
   const my = epoch;
   busy = true;
   render();
