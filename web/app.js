@@ -18,13 +18,13 @@ const NOTES = {
   CSW24: "Collins Scrabble Words 2024, the list of WESPA, the ABSP and the World Championship. It is HarperCollins' copyright, so Tilefish does not provide it: if you have a copy you are entitled to use (a word list, one word per line, or a .kwg file), load it here. It stays on this device.",
   NWL23: "The NASPA Word List 2023, North America's tournament list. It is NASPA's copyright, so Tilefish does not provide it: if you have a copy you are entitled to use (a word list, one word per line, or a .kwg file), load it here. It stays on this device.",
   CEL: "The Common English Lexicon: about 68,000 everyday words, without the obscure ones tournament lists allow. A free list (MIT licence) that comes with Tilefish, good for friendly games and new players.",
-  ENABLE: "A free public-domain list that comes with Tilefish.",
+  ENABLE: "A free North American list, 168,551 words long. The lists of clubs and tournaments, NWL and Collins, have more words.",
   OXENDICT: "British English in Oxford spelling (realize, colour), a free list that comes with Tilefish. Built from the English Speller Database: not the Oxford English Dictionary's own list.",
   beginner: "Plays short, everyday words, scores modestly and rarely bingos: a gentle game for learning.",
   easy: "A friendly club player: sound moves, the odd bingo, and now and then a slip.",
-  casual: "Plays at once, from its evaluation of each move, with an endgame search. Already strong.",
-  strong: "Simulates its 15 best candidates up to 600 times each: about a second a move on one core, less on several.",
-  champion: "Its full search, up to 10 seconds a move (about half that on a multi-core device, searching more).",
+  casual: "Plays at once, judging each move as it stands, and works out the end of the game. Already strong.",
+  strong: "Thinks ahead for up to a second or so before each move. Hard to beat.",
+  champion: "The strongest: up to 10 seconds a move, about half that on a device with several cores.",
   play: "A game against Tilefish with no help. Your clock keeps running if you switch tabs.",
   practice: "Against Tilefish with hints, take-backs and a pause button. Games where you use them are marked as assisted.",
   duo: "Two people at one screen. The rack is hidden between turns.",
@@ -37,7 +37,7 @@ const NOTES = {
 // phony): Tilefish, which knows every word, challenges it off and the turn scores nothing.
 // The player may challenge Tilefish's plays; Tilefish plays only words in the list, so such
 // a challenge fails and costs what the rules say.  Words are not marked as they are placed.
-const RULES_NAME = { checked: "Casual", naspa: "NASPA rules", wespa: "WESPA rules" };
+const RULES_NAME = { checked: "Friendly", naspa: "NASPA rules", wespa: "WESPA rules" };
 const RULES_NOTE = {
   checked: "Words are checked as you place them: a word not in the list cannot be played, so there are no phonies and no challenges.",
   naspa: "North American tournament rules. You may play a word that is not in the list; Tilefish challenges it off and you score nothing that turn. You may challenge Tilefish's plays: with Collins an unsuccessful challenge gives it 5 points a word, otherwise it costs your turn (double challenge). Words are not marked as you place them.",
@@ -96,7 +96,7 @@ function thinkSecs(x) {
   return x == null || x === "" || !Number.isFinite(v) || v <= 0 ? "" : String(Math.min(60, Math.max(0.5, v)));
 }
 const settings = {
-  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, "strong"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
+  mode: pick("mode", ["play", "practice", "duo", "analysis"], "play"), level: pick("level", LEVELS, "easy"), lexicon: pick("lexicon", Object.keys(LEX_NAME), "ENABLE"),
   clock: pick("clock", ["0", "5", "10", "15", "25", "custom"], "0"), customMin: String(Math.max(1, Math.min(120, +store.get("customMin", "20") || 20))),
   first: pick("first", ["first", "second", "alternate"], "first"), overtime: pick("overtime", ["naspa", "wespa", "flag"], "naspa"),
   think: thinkSecs(store.get("think", "")), theme: pick("theme", ["system", "light", "dark"], "system"),
@@ -794,6 +794,7 @@ function pendingStatus() {
   if (checked.words && checked.words.length && bd && (checked.ok || /lexicon/.test(checked.error || ""))) return wordChips(bd, checked);
   if (checked.ok) return "<b>" + esc(pretty(mv.text)) + "</b> scores " + int(checked.score) + ".";
   if (tournament() && isPhonyError(checked)) return "<b>" + esc(pretty(mv.text)) + "</b>" + (bd ? " scores " + int(bd.total) : "") + ".";
+  if (pending.size === 1 && /single tile/.test(checked.error)) return "Now the rest of your word.";
   return '<span class="bad">' + esc(capital(checked.error)) + "</span>";
 }
 // The words a move forms, each with its points and the bonus squares it uses, worked out
@@ -995,6 +996,7 @@ function recall() {
 }
 function advanceCursor() {
   if (!cursor) return;
+  cursor.offered = false;
   const step = cursor.down ? N : 1;
   let s = cursor.sq;
   while (occupied(s)) {
@@ -2151,7 +2153,7 @@ async function analyseGame(sec, keep) {
   if (!S || busy) return;
   if (G.gcg == null && !G.record.length) return;
   await reviewBoards();
-  const my = epoch;
+  let my = epoch;
   busy = true;
   if (!keep) G.verdicts = {};
   G.noVerdict = {};  // why a move could not be judged (an imported record without its racks)
@@ -2162,7 +2164,17 @@ async function analyseGame(sec, keep) {
   renderReviewPanel();
   for (let i = 0; i < todo.length; i++) {
     let r;
-    try { r = await ui("review " + todo[i] + " " + secsFor(sec)); } catch (e) { return; }
+    for (let tries = 1; !r; tries++) {
+      try { r = await ui("review " + todo[i] + " " + secsFor(sec)); } catch (e) {
+        if (my !== epoch || !/engine stopped/.test(e.message)) return;
+        // Safari can refuse the engine memory.  A fresh one goes on at the same move; a move that stops it twice stays without a verdict.
+        $("banner").hidden = true;
+        try { if (!(await restartEngine())) return; } catch (err) { return engineFailed(err.message); }
+        my = epoch;
+        busy = true;
+        if (tries > 1) r = { ok: false, error: "the engine stopped" };
+      }
+    }
     if (my !== epoch) return;
     if (r.ok) G.verdicts[todo[i]] = r; else G.noVerdict[todo[i]] = r.error;
     analysing.done = i + 1;
@@ -3015,7 +3027,8 @@ async function tap(from) {
   if (from.slot != null) {
     const i = from.slot;
     if (exchanging) { if (xsel.has(i)) xsel.delete(i); else xsel.add(i); }
-    else if (cursor && !occupied(cursor.sq) && canArrange()) { if (await place(i, cursor.sq)) { advanceCursor(); checkPending(); } }
+    // Onto the square the player has touched.  The one in the middle that a game begins with is there for the keyboard only.
+    else if (cursor && !cursor.offered && !occupied(cursor.sq) && canArrange()) { if (await place(i, cursor.sq)) { advanceCursor(); checkPending(); } }
     else selected = selected === i ? -1 : i;
     render();
     if (selected >= 0 && canArrange()) setStatus("Now click a square for " + (rack[i].ch === "?" ? "the blank" : esc(rack[i].ch)) + ".");
@@ -3191,7 +3204,7 @@ function animateRack(before) {
 
 // ---------- buttons ----------
 $("btn-shuffle").onclick = shuffle;
-$("btn-recall").onclick = () => { recall(); render(); };
+$("btn-recall").onclick = () => { recall(); cursor = null; selected = -1; render(); };
 $("btn-play").onclick = submit;
 $("btn-hint").onclick = () => hint();
 $("btn-exchange").onclick = () => { recall(); hidePanels(); exchanging = !exchanging; xsel = new Set(); cursor = null; render(); };
@@ -3371,9 +3384,14 @@ function openStart() {
   $("resume").hidden = !cur;
   if (cur) $("resume-text").textContent = describe(cur) + ", " + cur.record.length + " moves";
   $("start").hidden = false;
+  lexChosen = false;
   syncStart();
-  refreshOnDevice();
+  // Collins or NWL chosen some time ago, but no copy of it here: a free list, so that Start game starts one.
+  refreshOnDevice().then(() => {
+    if (!lexChosen && OWN.has(settings.lexicon) && !onDevice.has(settings.lexicon)) { settings.lexicon = "ENABLE"; syncStart(); }
+  });
 }
+let lexChosen = false;  // on the card that is open now
 function lexNote(lex) {
   if (OWN.has(lex)) return onDevice.has(lex) ? (LEX_NAME[lex] || lex) + ": your own copy is on this device. Tilefish's own leave values and win model come with the page." : NOTES[lex];
   if (onDevice.has(lex)) return NOTES[lex] + " Kept on this device, so it loads without a connection.";
@@ -3436,7 +3454,7 @@ document.querySelectorAll(".seg").forEach((seg) => {
     settings[seg.dataset.name] = b.dataset.v;
     store.set(seg.dataset.name, b.dataset.v);
     if (seg.dataset.name === "theme") applyTheme();
-    if (seg.dataset.name === "lexicon") prefetch(b.dataset.v);
+    if (seg.dataset.name === "lexicon") { lexChosen = true; prefetch(b.dataset.v); }
     // Tournament rules come with a tournament's clock: 25 minutes each, and that body's overtime rule.
     if (seg.dataset.name === "rules" && b.dataset.v !== "checked") {
       settings.clock = "25";
@@ -3528,7 +3546,7 @@ async function startGame() {
     if (!r.ok) throw new Error(r.error);
     const st = (await ui("seat " + viewSeat(r.state))).state;
     showState(st, null);
-    if (humanTurn()) cursor = { sq: 7 * N + 7, down: false };
+    if (humanTurn()) cursor = { sq: 7 * N + 7, down: false, offered: true };
     startClock(st.turn);
     save();
     render();

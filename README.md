@@ -48,7 +48,7 @@ bag empty, the opponent's tiles known, only the best play solves it, as found by
 solver, which is exact within the searched depth, with greedy estimates at the depth
 limit); and your **stats** over time. Click a square and type, drag tiles, or tap a tile and then a square; Enter plays. As
 you place tiles, every word the move makes is listed with its points and bonus squares, and
-(under Casual rules) a word not in the list turns red on the board. Practice rates each move once Tilefish has
+(under Friendly rules) a word not in the list turns red on the board. Practice rates each move once Tilefish has
 answered and gives hints in steps (a nudge, then where, then the moves), and can estimate what
 Tilefish kept from its last play (which tiles that play makes likelier than a plain draw). Clocks are
 total time per player: 5, 10, 15 or 25 minutes or your own figure, with the NASPA overtime
@@ -59,7 +59,7 @@ challenges it off and the turn scores nothing), and you may challenge Tilefish's
 association's price: your turn (NASPA with NWL, double challenge), 5 points a word (NASPA with
 Collins, and WESPA's preferred penalty), 10 points a word, or nothing (a free challenge, as in
 many ABSP divisions). They start with 25-minute clocks and that body's overtime rule. Under
-*Casual* rules words are checked as you place them, as before. While Tilefish thinks you can already set
+*Friendly* rules words are checked as you place them, as before. While Tilefish thinks you can already set
 out your next word. After a game, the **game review** works like a chess site's: Tilefish
 judges every move with only what its player could see and classes it (brilliant, great, best,
 excellent, good, inaccuracy, mistake, blunder) by the winning chance it gave up, draws the
