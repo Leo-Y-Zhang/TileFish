@@ -2878,6 +2878,8 @@ class MoveGen {
     u8 ntiles = 0, face = 0;      // tiles played, and their points
     signed char blank = -1, blank2 = -1;  // squares of the line that blanks fill
   };
+  // For `line_plays` it remembers a share-th part of what it may.  What is remembered changes no result.
+  void remember(size_t share) { max_fills_ = MAX_FILLS / share; }
   // Appends every play with those tiles on row `at` (d = 0) or column `at` (d = 1), one for each place a blank can take.
   // A lone tile that makes words both ways is listed with its row.
   void line_plays(const Board& b, const Choices& C, const Choice* choice, int d, int at, std::vector<LinePlay>& out) {
@@ -3841,10 +3843,11 @@ class MoveGen {
   std::vector<Fills> fills_;
   size_t nfills_ = 0;
   static constexpr size_t MAX_FILLS = (size_t)1 << 17;  // before all are forgotten
+  size_t max_fills_ = MAX_FILLS;
   Fills fills(const Choices& C, const Choice* choice, const Span& S) {
     const u64 key = S.key + C.salt + (u64)S.k * 0x9E3779B97F4A7C15ULL;
     if (nfills_ * 2 >= fills_.size()) {  // twice the room, or everything afresh
-      const bool afresh = nfills_ >= MAX_FILLS || fill_.size() > 4 * MAX_FILLS;
+      const bool afresh = nfills_ >= max_fills_ || fill_.size() > 4 * max_fills_;
       std::vector<Fills> old(afresh || fills_.empty() ? (size_t)1 << 12 : fills_.size() * 2);
       old.swap(fills_);
       if (afresh) {
@@ -5690,6 +5693,7 @@ struct EndgameResult {
 class EndgameSolver {
  public:
   explicit EndgameSolver(const Lexicon* lex, int tt_bits = 20) : lex_(lex), default_bits_(tt_bits) {}
+  void beside(int solvers) { beside_ = std::max(1, solvers); }  // of so many it is one, and they share the memory
 
   void resize_tt(int bits) {
     if (bits == tt_bits_ && !tt_.empty()) return;
@@ -5704,7 +5708,7 @@ class EndgameSolver {
   int check_move_source(const Board& b0, const Rack& me, const Rack& opp, Rng& rng, int lines) {
     set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start(0);
+    workers_[0]->start(0, share(1));
     Worker& w = *workers_[0];
     MoveGen full(lex_, nullptr);
     int bad = 0;
@@ -5753,7 +5757,7 @@ class EndgameSolver {
   int check_long_list(const Board& b, const Rack& me, const Rack& opp, Rng& rng, int times) {
     set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start(0);
+    workers_[0]->start(0, share(1));
     Worker& w = *workers_[0];
     const State s = start(b);
     list_both(w, s, 0);
@@ -5781,7 +5785,7 @@ class EndgameSolver {
   void best_plays(const Board& b, const Rack& hand, const Rack& pool, const MoveGen& gen, int bag, size_t k, std::vector<Move>& out) {
     set_racks(hand, Rack(), &pool);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start(0);
+    workers_[0]->start(0, share(1));
     Worker& w = *workers_[0];
     const State s = start(b);
     moves(w, s, 0, w.moved);
@@ -5843,7 +5847,7 @@ class EndgameSolver {
     const State root = start(b);
     const int nthreads = fixed ? 1 : std::max(1, p.threads);
     while ((int)workers_.size() < nthreads) workers_.emplace_back(new Worker(lex_));
-    for (int i = 0; i < nthreads; ++i) workers_[i]->start(i);
+    for (int i = 0; i < nthreads; ++i) workers_[i]->start(i, share(nthreads));
     std::vector<std::thread> helpers;
     for (int i = 1; i < nthreads; ++i)
       helpers.emplace_back([&, i]() {
@@ -5901,7 +5905,7 @@ class EndgameSolver {
       u16 best = 0;    // which one that is
     };
     std::vector<List> lists;
-    size_t nlists = 0;
+    size_t nlists = 0, max_plays = MAX_PLAYS;
     std::vector<MoveGen::Choice> choice;  // the choices of tiles from what is left of a rack
     std::vector<MoveGen::Choices> sets;
     std::vector<int> set_at;  // places in `sets`, by their numbers
@@ -5931,8 +5935,10 @@ class EndgameSolver {
       lists.assign((size_t)1 << 13, List());
       nlists = 0;
     }
-    void start(int number) {
+    void start(int number, size_t share) {
       id = number;
+      max_plays = MAX_PLAYS / share;
+      gen.remember(share);
       nodes = 0;
       std::memset(killer, 0, sizeof killer);
       if (sets.size() > MAX_SETS || set_at.empty()) {
@@ -5945,7 +5951,11 @@ class EndgameSolver {
   static constexpr u16 NO_LIST = 0xFFFF;
   static constexpr size_t LONG_LIST = 1000;
   static constexpr size_t MAX_SETS = 512;  // a solve adds 256 at most: a rack leaves up to 128 different ones
-  static constexpr size_t MAX_PLAYS = (size_t)1 << 19;  // in the lists of a thread, before all are forgotten: 10 MB
+  // In the lists of a thread, before all are forgotten.  With all that goes with them that is up to 95 MB, so more than two
+  // threads share what two may have: in the browser there is 1 GB for everything.
+  static constexpr size_t MAX_PLAYS = (size_t)1 << 19;
+  int beside_ = 1;  // so many solvers are at work at the same time, each on threads of its own
+  size_t share(int nthreads) const { return (size_t)std::max(1, beside_ * nthreads / 2); }
 
   const Lexicon* lex_;
   std::vector<std::unique_ptr<Worker>> workers_;
@@ -6033,7 +6043,7 @@ class EndgameSolver {
   }
   // A place for a new list.
   static Worker::List* add(Worker& w, u64 key) {
-    if (w.plays.size() > MAX_PLAYS || w.nlists > MAX_PLAYS / 2) w.forget();
+    if (w.plays.size() > w.max_plays || w.nlists > w.max_plays / 2) w.forget();
     if (++w.nlists * 2 > w.lists.size()) {  // twice as many places
       std::vector<typename Worker::List> old(w.lists.size() * 2);
       old.swap(w.lists);
@@ -6747,6 +6757,7 @@ class PreEndgameSolver {
   // An endgame solver for each thread, kept from turn to turn.
   const std::vector<std::unique_ptr<EndgameSolver>>& solvers(int threads) {
     while ((int)solvers_.size() < std::max(1, threads)) solvers_.emplace_back(new EndgameSolver(lex_, 18));
+    for (auto& s : solvers_) s->beside(threads);
     return solvers_;
   }
 
