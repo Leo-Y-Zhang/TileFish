@@ -1,13 +1,19 @@
-# Handover (state at 24 December 2026)
+# Handover (state at 25 December 2026)
 
 Read this first in a new session, then `experiments/README.md` sections 9–14.
+
+**25 December: the endgame on several threads.** The workers of `EndgameSolver::solve` share out one tree: all are at the same iteration (`deepen`), a move that one of them is at is
+left for later by the others (`busy_`, only a hint), and the best move found at the root is known to all (`round_`). Searches that only ask who wins (`EndgameParams::decided`)
+or have a budget in nodes run on one thread, and on one thread the search is node for node what it was. In a solve that is not finished the best move can come from the
+last, unfinished iteration and need not be the first of the root's list; that is so on one thread as well. The stress tests and comparisons are on the branch `lab-egt2`
+(`tools/lab/egmerge.sh`), which is never merged.
 
 **24 December: few tiles in the bag.** Most of what the engine lost, it lost with 2 to 20 tiles in the bag (sections 24 and 25 of `experiments/README.md`). Two parts
 are new. `Simulator::widen` chooses among all legal moves with 2 to 7 tiles: static play-outs to the end on even deals, halving, and a bonus for what such play-outs miss.
 `LateSolver` (§13b) chooses with 2 or 3 tiles if there is a second for the move, and with 4 if there are three seconds of thread time: all sets of tiles the bag may hold, static
 play-outs first, then the endgame solver, which is asked only who wins (`EndgameParams::decided`). Hints, reviews and questions about a named move use
-the same two (`EngineConfig::asked`: such a move stays to the end, tried as often as the best); their win% is `SimCandidate::chance`, which the order goes by. Play-outs from 20 tiles between 1 and 3 s (section 25) are in the code but off
-(`EngineConfig::out_from`): two of their four matches had not ended. The endgame solvers
+the same two (`EngineConfig::asked`: such a move stays to the end, tried as often as the best); their win% is `SimCandidate::chance`, which the order goes by. Between 1 and 3 s of thread time play-outs go to the end from 20 tiles in the bag
+(`EngineConfig::out_from`; section 25, on since 25 December). The endgame solvers
 of many threads share what they may remember (`EndgameSolver::share`): with 8 threads the browser build used to reach its 1 GB after a few games; `web/memory.js` checks it.
 
 **23 December: the search for the best play rewritten (2.6 to 3.8 times as fast, the same play).**
@@ -232,7 +238,10 @@ against the old way, 16,000 games each). Since 23 December 2026 the champion's s
 thread's time are too, four plies deep and played out from 13 tiles in the bag (section 18: 50.76% at 3 s, 50.92% at
 10 s). Since 24 December 2026 a search for a move to play with 2 to 7 tiles in the bag
 chooses among all legal plays (`wide`; section 26: 50.37% at 0.3 s, 50.28% at 0.1 s); with 2 or 3 tiles and a second or more, and with 4 and
-three seconds of thread time, a solver does (`pre`; section 27, both changes together: 50.58% (50.42 to 50.73) at 1 s, 50.78% (50.56 to 51.00) at 3 s). Hints and reviews use both since 25 December 2026; with 8 tiles or more in the bag, one or none they are unchanged since v2.2.1 (fixed-work checksum `349.2837`). The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
+three seconds of thread time, a solver does (`pre`; section 27, both changes together: 50.58% (50.42 to 50.73) at 1 s, 50.78% (50.56 to 51.00) at 3 s). Since 25 December 2026
+the champion's searches of 1 s to 3 s of thread time play out to the end from 20 tiles in the bag (`out_from`; section 25: 50.17% (50.06 to 50.28) at 1 s, in games from 20 tiles in the bag). With 2 to 7 tiles in the bag hints and reviews use `wide` and `pre` as well
+(`EngineConfig::asked`). With 8 tiles or more, one or none hints are unchanged since v2.2.1 (fixed-work checksum `349.2837`); a review finds the best play as a hint does,
+but `App::duel`, which then compares it with the play that was made, follows `deep_from` and `out_from` like the champion's search of that time. The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
 `keep` (opponent-rack prior, no effect), `egk` (endgame look-ahead in late play-outs: +1.7
 points a game against Macondo, proven, but no extra wins, so not promoted), `deep` (below).
 

@@ -790,19 +790,37 @@ made 300,000 and 3,000,000 play-outs (MAGPIE 22 and 40 more). MAGPIE's census, a
 it expects that to pay, worked in 3 of the 20 shorter simulations and in all of the longer ones.
 
 300 endgames, each the first position of a game with an empty bag. *Proven*: the engine says in time that its
-value is exact. *Right*: the value it had when the time was over is the exact one, which is known for 287.
+value is exact. *Right*: the value it had when the time was over is the exact one, which is known for 285.
+This table was measured again on 25 December 2026, when Tilefish's threads had begun to share out one search: all engines
+in turn on another GitHub machine (AMD EPYC 7763, four threads on two cores, slower than the one above), best of three rounds.
+MAGPIE and Macondo are those named above, *Tilefish* is `38b9d94`, and *before* is `5b06f94`, whose threads searched the whole tree each.
 
-| Time an endgame | Threads | | Tilefish | MAGPIE | Macondo, deepening | Macondo, to the end at once (its default) |
+| Time an endgame | Threads | | Tilefish | Tilefish before | MAGPIE | Macondo, deepening | Macondo, to the end at once (its default) |
+|---|---|---|---|---|---|---|---|
+| 0.1 s | 1 | proven / right | 147 / 271 | 149 / 271 | 94 / 232 | 93 / 149 | 115 / 115 |
+| 0.1 s | 4 | proven / right | 166 / 273 | 132 / 269 | 117 / 239 | 113 / 179 | 143 / 144 |
+| 1 s | 1 | proven / right | 204 / 279 | 203 / 279 | 171 / 276 | 173 / 249 | 191 / 191 |
+| 1 s | 4 | proven / right | 226 / 281 | 189 / 278 | 193 / 276 | 199 / 268 | 218 / 218 |
+
+On one thread both versions of Tilefish do the same work, and one or two endgames more or less are the clock.
+What more threads are worth was measured on 1,147 other endgames of 826 games (every second one in `tools/lab/eg_positions.tsv.gz`,
+CSW24), both versions in turn on the same machine, on eight GitHub machines of five kinds with four threads on two cores.
+One thread proves 79.2% of them in 0.1 s, 88.5% in 1 s and 93.7% in 10 s.
+
+| Time an endgame | Threads | Proven before | Proven now | More, of 100 endgames | Time now, of the time before | Time now, of that of one thread |
 |---|---|---|---|---|---|---|
-| 0.1 s | 1 | proven / right | 161 / 274 | 107 / 244 | 101 / 168 | 134 / 135 |
-| 0.1 s | 4 | proven / right | 150 / 273 | 135 / 255 | 137 / 211 | 165 / 165 |
-| 1 s | 1 | proven / right | 215 / 282 | 185 / 280 | 187 / 259 | 200 / 200 |
-| 1 s | 4 | proven / right | 206 / 281 | 201 / 284 | 207 / 275 | 234 / 234 |
+| 0.1 s | 2 | 78.9% | 81.5% | +2.6 (1.8 to 3.5) | 0.710 (0.700 to 0.721) | 0.699 (0.689 to 0.710) |
+| 0.1 s | 4 | 77.0% | 82.8% | +5.8 (4.6 to 7.2) | 0.492 (0.481 to 0.504) | 0.623 (0.609 to 0.637) |
+| 1 s | 2 | 88.5% | 90.5% | +2.0 (1.2 to 2.8) | 0.621 (0.607 to 0.634) | 0.610 (0.597 to 0.622) |
+| 1 s | 4 | 87.4% | 91.0% | +3.6 (2.6 to 4.7) | 0.364 (0.355 to 0.374) | 0.513 (0.501 to 0.525) |
+| 10 s | 2 | 93.9% | 94.6% | +0.7 (0.3 to 1.2) | 0.565 (0.556 to 0.576) | 0.549 (0.542 to 0.556) |
+| 10 s | 4 | 92.9% | 94.8% | +1.8 (1.1 to 2.6) | 0.307 (0.301 to 0.316) | 0.450 (0.441 to 0.461) |
 
-**Where Tilefish is not ahead.** On four threads Macondo, searching to the end at once,
-proves more endgames: 165 to 150 in 0.1 s and 234 to 206 in 1 s; its deepening search proves 207 in 1 s, and MAGPIE has the
-right value 284 times to Tilefish's 281. Tilefish's solver proves fewer endgames on four threads than on one; the other two
-prove more. For a new position on one thread the three are as good as level (23.2, 24.1 and 25.8 µs): the lead in the
+The times are those of all endgames that both sides of a comparison prove, added up; the intervals (95%) come from drawing the games again.
+
+**Where Tilefish is not ahead.** With 1 s on four threads Macondo, searching to the end at once, is as good as level: of the
+endgames that only one of the two proves in most rounds, 20 are Tilefish's and 12 Macondo's. With 20 s on four threads Macondo is ahead: it proved 279 of the 300, MAGPIE 269
+and Tilefish 267. Macondo proved 17 that Tilefish did not, Tilefish 5 that Macondo did not. No two proven values differed. For a new position on one thread the three are as good as level (23.2, 24.1 and 25.8 µs): the lead in the
 order of play comes from remembering the lines that the last move left alone.
 
 **What is the same, and what is not.**
@@ -817,7 +835,7 @@ order of play comes from remembering the lines that the last move left alone.
   `ReleaseFast`, its word map and its rack tables. Tilefish is built by `build.sh`, with g++ and without a profile.
 * The positions come from games that Tilefish played against itself by static value, so they are of the kind that
   Tilefish meets. No engine was developed on the endgames.
-* Nobody disagrees on an exact value; one of the 287 was proven by Tilefish alone. Macondo empties its
+* Nobody disagrees on an exact value. Macondo empties its
   table inside the clock (about 3 ms of 0.1 s), as it does in a game.
 * A first full run on another machine (AMD EPYC 9V74) the evening before gave the same picture: Tilefish simulated 1.8 times as fast as MAGPIE
   without PAT and 1.5 times as fast as Macondo on one thread, here 1.8 and 1.4 times. Both machines have processors of one maker.
@@ -878,9 +896,9 @@ Here is where Tilefish stands on each requirement:
 | Post-game analysis | `review`: every move vs the engine, with win % lost and a win-probability timeline. |
 | Proven playing strength | **Partly.** December 2026, one thread, CSW24, every game logged: stronger than Macondo 1.0.8 (51.89%, 51.29 to 52.50) and than MAGPIE (50.61% and 50.45%, both intervals above 50%) at 0.1 s a move, level with both at 1 s, nothing proven at 0.3 s; stronger than Quackle, Wolges and Crab at all three times. October 2026: level with Macondo at BestBot's settings at 20 s (800 games) and, with four threads each, at 60 s a move (832 games). Older matches against MAGPIE were won by more, but were not logged. |
 
-Known limitation: concurrent endgame search threads share transposition tables through
-non-atomic reads and writes, with checksums to detect inconsistent entries; these
-accesses still constitute a C++ data race, and checksums do not make them safe.
+The threads of an endgame search share one transposition table without a lock, through
+atomic reads and writes; an entry that two of them wrote in part fails its checksum and is
+not used.
 
 The last row is the whole job. The plan, in order of expected payoff:
 
@@ -932,7 +950,7 @@ The last row is the whole job. The plan, in order of expected payoff:
 | "Deviance is poorly priced points of letters that can be filtered from noise" | Learned leave values (§7, §17): self-play measures what tiles are really worth. |
 | "There are only endgames - no Scholar's Mate" | Endgame solver (§12), exact within the searched depth, with greedy estimates at the depth limit, plus the pre-endgame solver (§13). |
 | "Use Set Dictionary for English lexicon" | Any word list compiles to a DAWG + GADDAG at start-up (§3). |
-| "Use Stockfish for positional analysis" | Stockfish-style search tools: iterative deepening, transposition table, PVS, Lazy SMP threads (§12). |
+| "Use Stockfish for positional analysis" | Stockfish-style search tools: iterative deepening, transposition table, PVS, threads that share out one tree (§12). |
 | "Search only needs to search through possible ones" | The GADDAG only ever builds legal words, and shadow bounds skip anchors that can't matter (§9). |
 | "255 square board with bias" | The 15x15 = 225-square board with premium squares (§2). |
 | "Roster is like captured pieces in Crazyhouse" | Racks as multisets (`Rack`), exchanges and passes are real moves (§9). |
@@ -970,7 +988,17 @@ tries every word everywhere, the fast best-play search against full generation
 full generation (`verifyendgame`); these checks are not proofs. `benchgen`, `benchsim`
 and `benchendgame` measure speed on fixed positions.
 
-## What changed since 2.2.4 (on the page, not in a release yet)
+## What changed since 2.2.5 (on the page, not in a release yet)
+
+* **Hints and reviews with 2 to 7 tiles in the bag go by the searches that choose Tilefish's own move.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
+  in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
+  In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 9% now, about as often as Tilefish
+  asked twice differs from itself (7%), and a review of half a second said of Tilefish's own play that it costs 3% or more in 9.5% before and in 1.6% now.
+
+## What changed from 2.2.4 to 2.2.5
+
+The first two points and the last are about the setting `champion`, which is the program's own default and the level Champion in the browser. The browser's level
+Strong is the setting `sim`, which has none of the three. The points on the browser's memory and on endgames hold for both.
 
 * **With few tiles in the bag every legal play is looked at.** With 2 to 7 tiles in the bag Tilefish used to simulate the 30 plays
   of highest static equity, and in half of what it lost there the best play was not among them. Now all of them are played out to the
@@ -981,12 +1009,17 @@ and `benchendgame` measure speed on fixed positions.
   four. It asks the endgame search who wins after each of the leading plays, for the 36, 120 or 330 sets of tiles that the bag may hold.
   Together with the choice among all plays it scored 50.58% (50.42 to 50.73) at 1 s and 50.78% (50.56 to 51.00) at 3 s
   against the engine before both, from positions with 2 to 7 tiles in the bag ([section 27](experiments/README.md)).
-* **Hints and reviews go by the same searches there.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
-  in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
-  In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 9% now, about as often as Tilefish
-  asked twice differs from itself (7%), and a review of half a second said of Tilefish's own play that it costs 3% or more in 9.5% before and in 1.6% now.
 * **The browser version no longer runs out of memory on eight cores.** Every search thread remembered up to 95 MB of plays, twice over, and after the
   ends of a few games the engine reached the browser's limit and had to be started again. More than two threads now share what two may remember.
+* **More threads now help with the endgame.** Each of them used to search the whole tree, and four were slower than one. Now they share out one
+  tree: with a second on four threads 91.0% of 1,147 endgames are proven instead of 87.4%, and those that both versions prove take 0.36 of the time
+  ([measurements](#speed-next-to-magpie-and-macondo-csw24-december-2026)). On one thread nothing changes.
+  In games won that is next to nothing, because endgames were played nearly without a mistake before: 50.013% (50.005 to 50.022)
+  over 80,000 games of nothing but endgames at 0.1 s a move ([section 28](experiments/README.md)).
+* **Searches of 1 to 3 seconds of one thread's time play out to the end from 20 tiles in the bag** instead of 7. In games that start with 20 tiles in
+  the bag that scored 50.17% (50.06 to 50.28) against 2.2.4, over 160,000 games at 1 s a move on one thread; over 12,000 whole games it was 50.17%, too, which
+  proves nothing there (49.54 to 50.79). It wins by half a point a game less ([section 25](experiments/README.md)). With several threads the time of all of them counts,
+  and that was not measured. Hints are as before; `review` and `go SECS include MOVE`, which compare two plays, look as far ahead as a search of that time does.
 
 ## What changed from 2.2 to 2.2.4
 
