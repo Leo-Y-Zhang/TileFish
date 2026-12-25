@@ -153,6 +153,18 @@ Tilefish().then((m) => {
     const v = ui("review " + n + " 0.1");
     check(!v.ok && /does not give the rack/.test(v.error), "move " + (n + 1) + " of a record without its rack is not judged: " + JSON.stringify(v).slice(0, 200));
   }
+  // With 7 tiles in the bag a hint and a review go by the search that plays: J9 EH for 30, which leaves 5 of them, is a mistake, and
+  // the plays of the list are worth what the review says.
+  m.FS.writeFile("/data/e.gcg", fs.readFileSync(path.join(__dirname, "..", "docs", "example.gcg")));
+  check(ui("import /data/e.gcg").ok, "example.gcg is read");
+  const late = ui("review 18 1.5");
+  check(late.ok && late.played === "J9 EH" && late.winLoss > 0.03 && Math.abs(late.bestWin - late.playedWin - late.winLoss) < 0.001 && late.alts[0].move === late.best &&
+    late.alts.every((a) => a.win < late.bestWin + 0.03), "a move with 7 tiles in the bag is judged beside the best: " + JSON.stringify(late).slice(0, 400));
+  ui("rewind 18");
+  ui("seat 0");
+  const few7 = ui("hint 1.5");
+  check(few7.ok && few7.hint.moves.length > 5 && few7.hint.moves.slice(0, 5).every((a) => a.win < few7.hint.moves[0].win + 0.03) &&
+    !few7.hint.moves.slice(0, 3).some((a) => a.move === "J9 EH"), "and a hint there names better ones: " + JSON.stringify(few7).slice(0, 400));
   // The Oxford-spelling list loads with its own leave values and win model, and plays.
   for (const f of ["OXENDICT.kwg", "OXENDICT.klv2", "OXENDICT.win"]) m.FS.writeFile("/data/" + f, fs.readFileSync(path.join(data, f)));
   const ox = run("lexicon /data/OXENDICT.kwg");

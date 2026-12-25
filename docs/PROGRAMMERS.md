@@ -30,7 +30,7 @@ the program says `ready` once its word list is loaded.
 |---|---|
 | `cgp <CGP>` or `position cgp <CGP>` | nothing, or a line that starts `error:` |
 | `go 5 json` | after 5 seconds, one line of JSON (below) |
-| `go 5 json include 8D WORD` | the same, with a comparison of that move with the best one, for which half of the time is kept |
+| `go 5 json include 8D WORD` | the same, with a comparison of that move with the best one, for which half of the time is kept (with one to four tiles in the bag, where a solver chooses, it solves both together) |
 | `go movetime 1000` | perhaps a line `info {...}`, then `bestmove 8D WORD` |
 | `history <GCG>`, before `position` | nothing; the game so far, GCG lines joined by ` \| `, so that it can judge from the opponent's last play what they kept |
 | `player champion:plies=4,threads=2` | `player: ...`; settings as in the [README](../README.md#command-reference) |
@@ -50,11 +50,11 @@ number of scoreless turns so far. Macondo and MAGPIE read the same format. **Mov
 | `move`, `score`, `leave` | the play, its points, the tiles kept |
 | `static` | points plus the value of the tiles kept, before any search |
 | `value` | what the mover's lead is expected to gain, in points, after search; `null` if the play was not searched |
-| `win` | the mover's chance to win, 0 to 1, or `null` |
-| `iterations` | in a simulation, how many times the play was tried (0: not searched); otherwise -1. With 2 to 4 tiles in the bag `pre-endgame` gives estimates, without margins |
-| `pruned` | dropped before the end, as it looked weaker |
+| `win` | the mover's chance to win, 0 to 1, or `null`. With 2 to 7 tiles in the bag it is the share of play-outs won, corrected by what play-outs with quick moves miss there |
+| `iterations` | in a simulation, how many times the play was tried (0: not searched); otherwise -1. With 2 to 4 tiles in the bag `pre-endgame` gives estimates |
+| `pruned` | dropped before the end, as it looked weaker, so its numbers are rougher |
 | `valueMargin`, `winMargin` | simulations: the 95% margins of error of `value` and `win` |
-| `gapMargin` | simulations: the margin of the difference in `win` from the first play. It is smaller than `winMargin` suggests, as the plays are tried on the same draws |
+| `gapMargin` | simulations, and the solver with 2 to 4 tiles in the bag: the margin of the difference in `win` from the first play. It is smaller than `winMargin` suggests, as the plays are tried on the same draws |
 
 `include`, if a move was asked about, holds two such rows: the best play and that move. In a simulation both
 were tried equally often, on the same draws. A solved endgame adds `line`, the best play to the end; there only the best move's `value` is proven.

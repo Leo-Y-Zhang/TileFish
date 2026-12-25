@@ -23,6 +23,8 @@ try {
 
 // Play becomes ready after checkPending receives engine validation and scoring.
 const PLAY_READY_TIMEOUT = 60000;
+// docs/example.gcg before move 20: four tiles in the bag.
+const FEW_TILES = "7G6T/1XI2FOAL5I/1UN1G2MADWOMEN/2T1O1VETOED2K/2I1B2NEWT3E/2T1OP1E6R/1NU2Y1S6E/1ALLURES6D/1RE2A2BE5/1C1A1N2EH5/HOODY3L6/3I4t6/3P4E6/3I4R6/3CIGARS6 AAFIJUV/ 392/363 0";
 const DIST = path.join(__dirname, "dist");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".json": "application/json",
   ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".txt": "text/plain" };
@@ -400,6 +402,23 @@ async function offline(browser) {
     await q.click("#btn-hint");
     await waitFor(q, "analysis hint", () => q.waitForFunction(() => !busy && !document.getElementById("hints").hidden, null, { timeout: 30000 }));
     check(true, "Analyse from here opens the position, and a hint answers in it");
+
+    // With 4 tiles in the bag a hint is the solver's, as Tilefish's own move is, and says which moves are level.
+    if (await q.evaluate(() => document.getElementById("start").hidden)) await q.click("#btn-new");
+    await q.click('#start [data-v="analysis"]');
+    await q.fill("#cgp-in", FEW_TILES);
+    await q.click("#btn-start");
+    await waitFor(q, "position with 4 tiles in the bag", () => q.waitForFunction(() => G && G.mode === "analysis" && S && !busy && S.bag === 4, null, { timeout: 60000 }));
+    await q.click("#btn-hint");
+    await waitFor(q, "hint with 4 tiles in the bag", () => q.waitForFunction(() => !busy && !document.getElementById("hints").hidden, null, { timeout: 30000 }));
+    await q.click("#hint-more");
+    await q.click("#hint-more");
+    const late = await q.evaluate(() => ({ moves: hintState.h.moves.slice(0, 5), method: hintState.h.method, threads: engineThreads, foot: document.querySelector("#hints .hint-foot span").textContent,
+      close: [...document.querySelectorAll("#hints .hint-row .wp")].map((e) => e.textContent.startsWith("\u2248")) }));
+    const level = late.moves.map((m, i) => i > 0 && late.moves[0].win - m.win < Math.max(0.01, m.gapMargin || 0));
+    check((late.method === "pre-endgame" || late.threads < 3) && late.moves.length === 5 && late.moves[1].gapMargin >= 0 && JSON.stringify(level) === JSON.stringify(late.close) &&
+      /margin of error/.test(late.foot) === late.moves.some((m) => m.gapMargin > 0.01) && /marks moves within 1%/.test(late.foot),
+      "a hint with 4 tiles in the bag marks the moves that are level: " + JSON.stringify(late).slice(0, 500));
     await ctx2.close();
 
     // The daily puzzle: a weak move is refused, the answer solves it.
