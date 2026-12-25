@@ -6,6 +6,7 @@ on:
       run: { description: "shell commands", default: "sh tools/lab/profile.sh" }
       jobs: { description: "jobs, each with its number in $JOB", default: "1" }
       lex: { description: "word list: ENABLE, CSW24 or NWL23", default: "CSW24" }
+      os: { description: "machine", default: "ubuntu-24.04" }
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,8 @@ jobs:
         run: python3 -c "import json, os; print('jobs=' + json.dumps(list(range(int(os.environ['JOBS'])))))" >> "$GITHUB_OUTPUT"
   lab:
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.os }}
+    defaults: { run: { shell: bash } }
     timeout-minutes: 340
     strategy:
       fail-fast: false
