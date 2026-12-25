@@ -88,7 +88,7 @@ notice)  # do my own tests notice the faults?  Every JOBS-th of them here
 guard)  # the same faults, with a self-test that cuts solves off
   GUARD=1 python3 tools/lab/rev93.py
   k=0; mine=()
-  for f in /tmp/v_norm.cpp /tmp/v_m0*.cpp /tmp/v_m1[0-5]*.cpp; do [ $((k++ % JOBS)) = "$JOB" ] && mine+=("$(basename "$f" .cpp)"); done
+  for f in ${FAULTS:-/tmp/v_norm.cpp /tmp/v_m0*.cpp /tmp/v_m1[0-5]*.cpp}; do [ $((k++ % JOBS)) = "$JOB" ] && mine+=("$(basename "$f" .cpp)"); done
   for n in "${mine[@]}"; do g++ -O2 -std=c++17 -pthread -Wall -Werror /tmp/$n.cpp -o /tmp/$n & done; wait
   for n in "${mine[@]}"; do
     e=0; t0=$SECONDS; timeout 500 /tmp/$n --lexicon ENABLE.txt --threads 2 "selftest quick" > out/$n.txt 2>&1 || e=$?

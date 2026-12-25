@@ -16,7 +16,7 @@ if GUARD:
       }
 """, """        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value || !er.root[0].first.same_as(er.best));
       }
-      several.set_trial(0);  // ended by the clock at any moment: what is called proven has to be so all the same
+      several.set_trial(2);  // the best move late, and ended by the clock at any moment: what is called proven has to be so all the same
       for (int k = 1; k <= 40; ++k) {
         ep.threads = 1 + k % 4;
         ep.time_limit = alone.seconds * k / 30;
@@ -26,7 +26,7 @@ if GUARD:
       }
 """),
         ("    check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,\n",
-         "    check(early > 5 * n && false_proof == 0, fmt(\"%d solves cut off by the clock, none called proven that is not (%d are)\", early, false_proof));\n"
+         "    check(early > 5 * n && false_proof == 0, fmt(\"%d solves cut off by the clock with the best move late, none called proven that is not (%d are)\", early, false_proof));\n"
          "    check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,\n"),
     ):
         assert s.count(a) == 1, a
