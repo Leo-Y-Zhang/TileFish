@@ -26,6 +26,6 @@ for b in "$@"; do
   exes="$exes ./tf_$n"
 done
 wait $judge
-./late positions "$LEXFILE" "$seed" "$games" "$JOB" "$JOBS" > positions.tsv
+./late positions "$LEXFILE" "$seed" "$games" "$JOB" "$JOBS" | awk -F'\t' -v b="${BAGS:-234567}" 'index(b, $2)' > positions.tsv
 wc -l positions.tsv
 python3 tools/lab/hints.py "$LEXFILE" "$secs" $exes

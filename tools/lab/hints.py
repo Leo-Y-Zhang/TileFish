@@ -50,7 +50,9 @@ ASK = [("c4", 4, "go 0.75 json"), ("c4b", 4, "go 0.75 json"), ("h4", 4, "ui hint
        ("i2", 4, "go 2 json include @H"),
        ("rL5", 4, "ui judge 0 @L 0.5"), ("rH5", 4, "ui judge 0 @H 0.5"), ("rR5", 4, "ui judge 0 @R 0.5"), ("rL3", 4, "ui judge 0 @L 0.3"),
        ("rH3", 4, "ui judge 0 @H 0.3"), ("pL", 4, "ui judge 0 @L 3"), ("pH", 4, "ui judge 0 @H 3"),
-       ("c1", 1, "go 1.5 json"), ("c1b", 1, "go 1.5 json"), ("h1", 1, "ui hint 1.5"), ("rL1", 1, "ui judge 0 @L 1"), ("rH1", 1, "ui judge 0 @H 1")]
+       ("c1", 1, "go 1.5 json"), ("c1b", 1, "go 1.5 json"), ("h1", 1, "ui hint 1.5"), ("rL1", 1, "ui judge 0 @L 1"), ("rH1", 1, "ui judge 0 @H 1"),
+       ("rL6s", 1, "ui judge 0 @L 0.6"), ("rH6s", 1, "ui judge 0 @H 0.6"), ("rL3s", 1, "ui judge 0 @L 0.3"), ("rH3s", 1, "ui judge 0 @H 0.3"),
+       ("rL15s", 1, "ui judge 0 @L 0.15"), ("rH15s", 1, "ui judge 0 @H 0.15")]
 if SETS:
     ASK = [a for a in ASK if a[0] in SETS.split(",")]
 

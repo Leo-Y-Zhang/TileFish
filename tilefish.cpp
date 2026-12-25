@@ -4846,8 +4846,8 @@ class Simulator {
     return 0.5 * (LEFT[std::max(0, std::min(RACK_SIZE, P.bag_n - played))] + 0.088 * played + 0.0029 * (m.equity - best_equity));
   }
   // So much of it a usual move has: it says which of two moves is better, and nothing about the chance of winning, of which such
-  // play-outs even think a little too well.  Fitted to 963 moves that the same judge has valued (docs/HANDOVER.md).
-  static double usual_worth(const Position& P) { return 0.3 + 0.02 * P.bag_n; }
+  // play-outs even think a little too well.  Fitted to 1,194 moves that the same judge has valued (docs/HANDOVER.md).
+  static double usual_worth(const Position& P) { return 0.31 + 0.02 * P.bag_n; }
 
   // `wide`, for 2 to 7 tiles in the bag: the best of all legal moves by play-outs to the end of the game, best first and at
   // most `hand_on` of them.  Static equity wants the bag emptied and so chooses candidates badly there: half of what the
@@ -8068,7 +8068,8 @@ class Engine {
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
-           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
+           cfg.opp_has.n == 0 &&
+           cfg.sim.time_limit * (cfg.asked.empty() ? 1 : std::max(cfg.sim.threads, cfg.threads)) >= LateSolver::SHORTEST &&
            (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
   }
 
