@@ -32,6 +32,7 @@ on:
       threads: { description: "threads per engine", default: "1" }
       shards: { description: "parallel jobs", default: "10" }
       pairs: { description: "deal pairs per job", default: "20" }
+      parallel: { description: "jobs at the same time, of the 20 machines the organisation has", default: "16" }
       seed: { description: "deal seed", default: "1001" }
       lexicon: { description: "word list: ENABLE, CSW24 or NWL23", default: "ENABLE" }
       history: { description: "send the game's history (for inference) to: none, a, b or both", default: "none" }
@@ -55,7 +56,7 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
-      max-parallel: 16 # of the 20 machines the organisation has at once, so that other checks are not held up
+      max-parallel: ${{ fromJSON(inputs.parallel) }} # not all 20 machines, so that other checks are not held up
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:

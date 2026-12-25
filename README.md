@@ -26,18 +26,12 @@ In December 2026 it met the current versions of five other engines under a neutr
 The version of 23 December is also **stronger than Macondo 1.0.8 and MAGPIE at 0.1 seconds a move**, by almost two points of
 score in a hundred and by about half a point; at 1 second it is **level with both**, and at 0.3 seconds nothing is proven
 ([the tables](#24-december-2026-against-macondo-and-magpie-140000-games)).
-Before that, in September and October, it played older versions of both of the Woogles team's engines:
-**MAGPIE**, their open-source C engine, and **Macondo** with the settings of BestBot,
-which Woogles calls the best crossword-game engine it knows of. On one core at 1 to 20
-seconds a move, Tilefish won 57.1% of 760 CSW24 games against MAGPIE's full search, and
-68.5% of 100 NWL23 games. Against Macondo with BestBot's settings at 20 seconds a move
-it is level on wins: 49.9% of 400 games and then 52.3% of 400 more on fresh deals, neither
-different from 50% (an earlier 55.0% of 100 games did not reproduce). At a tournament-like
-budget, **four threads each and 60 seconds a move**, it is again level within the interval
-against Macondo with BestBot's settings: 48.6% of 832 games (95% interval 45.8% to 51.4%),
-+3.2 points a game. With four threads each at 5 seconds a move it won 51.5% of 200 games
-against MAGPIE, averaging +16.7 points a game. What that does and does not prove is set out in
-[How strong is it?](#how-strong-is-it).
+Longer times were last played in October, against older versions of both: against Macondo with the settings of
+BestBot, which Woogles calls the best crossword-game engine it knows of, it was level on wins at 20 seconds a move
+(49.9% of 400 games, then 52.3% of 400 more on fresh deals) and, with **four threads each and 60 seconds a move**,
+level within the interval (48.6% of 832 games, 45.8% to 51.4%). The first matches of all, against MAGPIE,
+came out higher, but their engine versions and game logs were not recorded, so no claim rests on them. What each match
+does and does not prove is set out in [How strong is it?](#how-strong-is-it).
 
 **Fresh matches against pinned current versions** (October 2026, CSW24, one thread each,
 200 deal pairs per match, versions recorded in every log): against MAGPIE `375ad95`,
@@ -151,8 +145,8 @@ SmartScreen's warning has a "Run anyway" button (under "More info"); on a Mac, "
 System Settings, Privacy & Security. **Smart App Control** (Windows 11, on some new installations)
 may block the program outright, with no override; whether it does is decided file by file. On one
 such laptop the v2.2 program ran and v2.2.1, built from the same source, was blocked. If that
-happens, use the browser version above, which needs no download. From the release
-after v2.2.3 on, GitHub's build attestation stands in for a signature: it shows that GitHub built the file from this source
+happens, use the browser version above, which needs no download. From v2.2.4
+on, GitHub's build attestation stands in for a signature: it shows that GitHub built the file from this source
 ([how to check it](docs/PLAYERS.md#check-the-download); on signing: [docs/windows.md](docs/windows.md)).
 
 ## What's in this folder
@@ -544,7 +538,7 @@ sizes fixed before any game. Tilefish's score, with its 95% interval:
 
 | Engine | 0.1 s a move | 0.3 s | 1 s |
 |---|---|---|---|
-| Macondo 1.0.8 | **51.89%** (51.29 to 52.50) | 50.33% (49.77 to 50.90), Macondo thinking its full time | 49.99% (49.47 to 50.51) |
+| Macondo 1.0.8 | **51.89%** (51.29 to 52.50) | 50.33% (49.77 to 50.90), Macondo stopping early only by its strictest rule | 49.99% (49.47 to 50.51) |
 | MAGPIE, 22 December | **50.61%** (50.02 to 51.21), and in a second match **50.45%** (50.02 to 50.87) | not played | 49.85% (49.30 to 50.41) |
 
 At 0.1 s a move Tilefish is **stronger than both**: than Macondo by almost two points in a hundred, than MAGPIE by
@@ -598,7 +592,7 @@ the seats swapped.
 | Tilefish 2.0 in progress (fast move generation) vs MAGPIE, 5 s a move | 60 | 61.7% ± 11.2 | +21.4 ± 24.9 |
 | Tilefish 2.0 before the review fixes vs MAGPIE, 1 s a move | 100 | 58.5% ± 8.8 | +16.8 ± 17.9 |
 | Tilefish 2.0 vs MAGPIE, 1 s a move | 100 | 51.5% ± 8.4 | +11.9 ± 14.6 |
-| Tilefish 2.1 (this version) vs MAGPIE, 1 s a move | 100 | 57.0% ± 8.4 | +21.6 ± 16.4 |
+| Tilefish 2.1 vs MAGPIE, 1 s a move | 100 | 57.0% ± 8.4 | +21.6 ± 16.4 |
 | **All six one-thread CSW24 matches at 1–5 s pooled** | **560** | **57.5% ± 3.7** | **+19.9 ± 7.2** |
 | Tilefish 2.1 vs MAGPIE, 10 s a move | 100 | 58.0% ± 7.6 | +9.5 ± 16.9 |
 | Tilefish 2.1 vs MAGPIE, 20 s a move | 100 | 54.0% ± 8.3 | +20.8 ± 15.7 |
@@ -607,7 +601,7 @@ the seats swapped.
 | Tilefish 2.0 before the time fix vs MAGPIE, 5 s a move, 4 threads each | 50 | 51.0% ± 14.6 | +10.8 ± 28.5 |
 | Tilefish 2.0 vs MAGPIE, 5 s a move, 4 threads each | 50 | 55.0% ± 13.3 | +19.2 ± 21.5 |
 | Tilefish 2.1 before the iteration-cap fix vs MAGPIE, 5 s a move, 4 threads each | 50 | 50.0% ± 12.7 | +19.9 ± 19.3 |
-| Tilefish 2.1 (this version) vs MAGPIE, 5 s a move, 4 threads each | 50 | 50.0% ± 11.3 | +16.7 ± 23.3 |
+| Tilefish 2.1 vs MAGPIE, 5 s a move, 4 threads each | 50 | 50.0% ± 11.3 | +16.7 ± 23.3 |
 | **All four four-thread matches pooled** | **200** | **51.5% ± 6.4** | **+16.7 ± 11.5** |
 | Self-play: Tilefish 2.1 vs 2.0, 1 s a move | 400 | 54.1% ± 4.2 | +8.1 ± 8.1 |
 | Control: Tilefish static vs MAGPIE static (no search at all) | 400 | 49.9% ± 3.2 | +1.9 ± 5.8 |
@@ -642,7 +636,8 @@ What this shows, and what it does not:
   The referee sends positions, not game histories, so Tilefish never infers the
   opponent's rack from their last play in these matches (MAGPIE's move picker has no
   such inference).
-* **On one core Tilefish is ahead, up to 20 s a move.** Each match on its own is
+* **On one core Tilefish of that time was ahead of MAGPIE of that time, up to 20 s a move** (unlogged matches, see above).
+  Each match on its own is
   borderline, with intervals of ±8–11%. Pooled over the six CSW24 matches at 1–5 s
   (560 games), Tilefish won 57.5% ± 3.7 and averaged +19.9 ± 7.2 points a game. At
   10 and 20 s a move it won 56.0% ± 5.6 of 200 games (+15.2 ± 11.5 points), and over
@@ -879,11 +874,11 @@ Here is where Tilefish stands on each requirement:
 | Standard formats | GCG game records (read, write, review), CGP positions, KLV/KLV2 leave files. |
 | Machine interface for broadcasts and GUIs | `--quiet` mode with one-line JSON analyses (win %, spread, every candidate). |
 | Post-game analysis | `review`: every move vs the engine, with win % lost and a win-probability timeline. |
-| Proven playing strength | **Partly.** Against MAGPIE: 57.1% ± 3.1 on one core at 1–20 s a move (760 CSW24 games), 68.5% ± 8.9 on NWL23 (100 games), 51.5% ± 6.4 with four threads each at 5 s a move (200 games). Against Macondo with BestBot's settings at 20 s a move: level on wins, 49.9% of 400 games and 52.3% of 400 more (October 2026; an earlier 55.0% of 100 games did not reproduce). With four threads each at 60 s a move: level within the interval, 48.6% (45.8% to 51.4%) of 832 games. |
+| Proven playing strength | **Partly.** December 2026, one thread, CSW24, every game logged: stronger than Macondo 1.0.8 (51.89%, 51.29 to 52.50) and than MAGPIE (50.61% and 50.45%, both intervals above 50%) at 0.1 s a move, level with both at 1 s, nothing proven at 0.3 s; stronger than Quackle, Wolges and Crab at all three times. October 2026: level with Macondo at BestBot's settings at 20 s (800 games) and, with four threads each, at 60 s a move (832 games). Older matches against MAGPIE were won by more, but were not logged. |
 
-Known limitation: concurrent endgame search threads share transposition tables through
-non-atomic reads and writes, with checksums to detect inconsistent entries; these
-accesses still constitute a C++ data race, and checksums do not make them safe.
+The threads of an endgame search share one transposition table without a lock, through
+atomic reads and writes; an entry that two of them wrote in part fails its checksum and is
+not used.
 
 The last row is the whole job. The plan, in order of expected payoff:
 
@@ -935,7 +930,7 @@ The last row is the whole job. The plan, in order of expected payoff:
 | "Deviance is poorly priced points of letters that can be filtered from noise" | Learned leave values (§7, §17): self-play measures what tiles are really worth. |
 | "There are only endgames - no Scholar's Mate" | Endgame solver (§12), exact within the searched depth, with greedy estimates at the depth limit, plus the pre-endgame solver (§13). |
 | "Use Set Dictionary for English lexicon" | Any word list compiles to a DAWG + GADDAG at start-up (§3). |
-| "Use Stockfish for positional analysis" | Stockfish-style search tools: iterative deepening, transposition table, PVS, Lazy SMP threads (§12). |
+| "Use Stockfish for positional analysis" | Stockfish-style search tools: iterative deepening, transposition table, PVS, threads that share out one tree (§12). |
 | "Search only needs to search through possible ones" | The GADDAG only ever builds legal words, and shadow bounds skip anchors that can't matter (§9). |
 | "255 square board with bias" | The 15x15 = 225-square board with premium squares (§2). |
 | "Roster is like captured pieces in Crazyhouse" | Racks as multisets (`Rack`), exchanges and passes are real moves (§9). |
@@ -973,7 +968,21 @@ tries every word everywhere, the fast best-play search against full generation
 full generation (`verifyendgame`); these checks are not proofs. `benchgen`, `benchsim`
 and `benchendgame` measure speed on fixed positions.
 
-## What changed since 2.2 (not released yet)
+## What changed since 2.2.4 (on the page, not in a release yet)
+
+* **With few tiles in the bag every legal play is looked at.** With 2 to 7 tiles in the bag Tilefish used to simulate the 30 plays
+  of highest static equity, and in half of what it lost there the best play was not among them. Now all of them are played out to the
+  end of the game on the same few draws, the better half on more, and so on. From positions with 2 to 7 tiles in the bag that scored 50.37%
+  (50.23 to 50.51) at 0.3 s a move and 50.28% (50.13 to 50.42) at 0.1 s against the engine before it, 39,904 games each
+  ([section 26](experiments/README.md)).
+* **With two to four tiles in the bag a solver chooses, if there is time for it:** a second for the move with two or three, three seconds with
+  four. It asks the endgame search who wins after each of the leading plays, for the 36, 120 or 330 sets of tiles that the bag may hold.
+  Together with the choice among all plays it scored 50.58% (50.42 to 50.73) at 1 s and 50.78% (50.56 to 51.00) at 3 s
+  against the engine before both, from positions with 2 to 7 tiles in the bag ([section 27](experiments/README.md)).
+* **The browser version no longer runs out of memory on eight cores.** Every search thread remembered up to 95 MB of plays, twice over, and after the
+  ends of a few games the engine reached the browser's limit and had to be started again. More than two threads now share what two may remember.
+
+## What changed from 2.2 to 2.2.4
 
 * **Short searches are stronger.** When Tilefish looks for a move to play and has up to a
   second of one thread's time, it now shares that time out by halves: after each round the
@@ -1071,6 +1080,11 @@ and `benchendgame` measure speed on fixed positions.
     playing greedily to the end, then searches the leaders one ply deeper at a time,
     all to the same depth, while time allows. Positions with a blank on the rack used
     to take up to 11 s for a 1 s budget.
+  * With two or three tiles in the bag and a second or more for the move, or four and three
+    seconds, as many legal moves as there is time for are played out by static play with a few of
+    the 36, 120 or 330 sets of tiles the bag may hold; for the leaders the endgame solver says who
+    wins, on more and more of the sets, after a reply of the opponent where the move leaves tiles
+    in the bag.
   * The simulation keeps the closest challenger in play instead of stopping once one
     candidate is ahead, continuing until the time or iteration limit is reached
     (or only one candidate remains). Inference of the opponent's
@@ -1085,7 +1099,9 @@ Type `help` inside the program. Command-line use:
 for example `./tilefish "autoplay 1000 sim static threads=8"`. Engine settings are written
 `NAME:option=value,...` where NAME is `static`, `static+`, `sim` or `champion` and the
 options are `time`, `iters`, `plies`, `cands`, `threads`, `win` (0 = rank by spread),
-`tau` (trust in the static evaluation), `playout`, `eg`, `egtime`, `peg`, `pegtime`,
+`tau` (trust in the static evaluation), `playout`, `wide` (0 = with 2 to 7 tiles in the bag, too, only the
+plays of highest static equity are looked at, as `cands`, `latecands`, `egk`, `keep` and `win=0` ask as well), `pre` (0 = no solver with 2 to 4 tiles in the bag, 3 = none with 4;
+`iters`, `playout`, `wide=0`, `cands`, `latecands`, `egk`, `keep` and `win=0` turn it off, too), `eg`, `egtime`, `peg`, `pegtime`,
 `inf`, `leaves=FILE`, `winmodel=FILE`.
 
 ## License

@@ -8,12 +8,14 @@ on:
       - nets/**
       - tools/offline_*.py
       - .github/workflows/offline-check.yml
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   offline-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # With 30 the last step, which is no part of the check, was cut off on a slow machine (22 December 2026).
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:

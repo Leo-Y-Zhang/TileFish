@@ -1853,7 +1853,7 @@ Six of the nine registered matches are complete: 140,000 games without an illega
 | [`def-macondo-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51455918546) | 20,000 | **51.89%** (51.29 to 52.50) | +5.3 (+4.2 to +6.4) | 99.86%, 99.79% |
 | [`def-magpie-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51455913127) | 20,000 | **50.61%** (50.02 to 51.21) | +2.1 (+0.9 to +3.2) | 99.93%, 99.83% |
 | [`def-magpie-0.1s-again`](https://github.com/TilefishDev/TileFish/actions/runs/51512190120) | 40,000 | **50.45%** (50.02 to 50.87) | +1.9 (+1.1 to +2.7) | 99.92%, 99.85% |
-| [`def-macondo-0.3s-full`](https://github.com/TilefishDev/TileFish/actions/runs/51465121578), Macondo thinks to the end of its time | 20,000 | 50.33% (49.77 to 50.90) | +3.1 (+2.0 to +4.1) | 99.96%, 99.98% |
+| [`def-macondo-0.3s-full`](https://github.com/TilefishDev/TileFish/actions/runs/51465121578), Macondo with `stopcondition=99.9` | 20,000 | 50.33% (49.77 to 50.90) | +3.1 (+2.0 to +4.1) | 99.96%, 99.98% |
 | [`def-macondo-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51465132583) | 20,000 | 49.99% (49.47 to 50.51) | +1.8 (+0.9 to +2.7) | 99.99%, 99.99% |
 | [`def-magpie-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51465126858) | 20,000 | 49.85% (49.30 to 50.41) | +1.3 (+0.3 to +2.3) | 99.99%, 100.00% |
 
@@ -1864,7 +1864,9 @@ Rule 3 is met in all six: at most 0.3% of an engine's moves were fallbacks to a 
 - **At 0.1 s a move Tilefish of 23 December (`ed41f81`), `champion`, is stronger than Macondo 1.0.8 and than MAGPIE of 22 December, on one thread with CSW24.** Against Macondo by almost two points of score in a hundred. Against MAGPIE by
   about half a point: 50.61% and, in the match registered to check it, 50.45%. Both lower ends are 50.02%, so it is proven, and it is small.
 - At 1 s it is level with both within half a point. Macondo used 0.59 s of its second on average, because it stops when its own rule calls the best move settled.
-- At 0.3 s nothing is claimed. "Stronger than Macondo" needed two matches, and the one in which Macondo thinks to the end of its time has 50% inside its interval.
+- At 0.3 s nothing is claimed. "Stronger than Macondo" needed two matches, and the one with `stopcondition=99.9` has 50% inside its interval.
+- *Corrected on 24 December 2026, 20:20:* the two lines above said that Macondo thinks to the end of its time with `stopcondition=99.9`. It does not: that is the strictest value of its rule for stopping, and it still
+  stops when even that calls the best move settled. In `def-macondo-0.3s-full` it took 0.242 s a move on average, over all its moves.
 - In all six Tilefish gains more points than it loses, by 1.3 to 5.3 a game. Wins decide here, not points.
 
 **What was expected and what came.** The forecasts from single turns were +1.5 against Macondo and +0.4 against MAGPIE at 0.1 s, before the new endgame solver, and the matches gave +1.89 and +0.61 and +0.45. At 1 s they were +0.5 and
@@ -1991,6 +1993,188 @@ from recorded positions, and it does not turn into wins. A number from the turns
 
 **What stays open.** On all fresh turns together (2,800 games) the engine as it is loses 1.42 points of winning chance (1.29 to 1.55) a game and player with 2 to 7 tiles in the bag, at 1 s and at 0.3 s alike.
 An order of the plays by what they leave in the bag does not recover it.
+
+## 25. Play-outs from 20 tiles in the bag, for searches of 1 to 3 seconds (registered 24 December 2026, 12:26, before any game)
+
+**Why.** Two studies on positions (`tools/lab/late.cpp` on the branch `late-moves`) looked for the turns in which the engine loses winning chance. With 8 to 20 tiles in the bag it
+loses 0.68 points a game and player at 1 s (0.55 to 0.81; 3,552 games, seed 740061), and as much at 0.3 s; its long search (6 s and 100 plays; from 3 s on it looks four plies ahead and plays out
+from 13 tiles) loses 0.09. Its choice was compared with that of a slow judge, both valued on 400 fresh deals with both sides simulating at every turn.
+
+Then settings were compared on other games. At 1 s a move, playing out to the end of the game from 20 tiles in the bag instead of 7 gains **0.40 points** of winning chance a game (0.30 to 0.50; 3,592
+games, seed 740063) and, on new games again, **0.32** (0.20 to 0.46; 1,976 games, seed 740064). The second number was not used to choose the setting. Four plies on top, 30 tiles instead of 20,
+or more plays gain nothing more. At 0.3 s and at 0.1 s nothing gains.
+
+**What speaks against it.** Section 21 tried play-outs from 13 tiles with four plies: 50.21% (49.89 to 50.53) at 1 s where such a study had promised +0.77. The judge here is another one, but the promise is to be read as an upper limit.
+
+**The change.** The champion's searches for a move to play of 1 s and more of one thread's time, up to 3 s, play out to the end from 20 tiles in the bag. Shorter and longer ones, hints, reviews and the other players are as before.
+
+**Runs.** A is the engine at the commit that adds this section, B the one it is built on (`d833117`, on the page since this morning); both `champion`, CSW24, one thread each, no history, no interim looks.
+In all but the last a static Tilefish plays both seats until 20 tiles are left in the bag, as in section 21. At 0.3 s nothing is played, because nothing changes there.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `late-out-1s-a` | 20 tiles in the bag | 1 s | 40,000 | 9864 |
+| `late-out-1s-b` | 20 tiles in the bag | 1 s | 40,000 | 9865 |
+| `late-out-2s` | 20 tiles in the bag | 2 s | 10,000 | 9866 |
+| `late-out-games-1s` | the first move | 1 s | 6,000 | 9867 |
+
+The first two are one match in two halves, so that the machines can be shared with other work: they are counted together, and the first is not looked at before the second has ended.
+The other two are played after them, and only if condition 1 is met.
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the change becomes the default if
+
+1. the interval of the two halves of `late-out-1s` together lies entirely above 50%;
+2. the lower end of `late-out-2s` is above 49.7%, and the lower end of `late-out-games-1s` is above 49.3%;
+3. in none of the matches it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+Condition 2 asks for no harm, not for proof. If only 2 s fails, the change is made for searches of 1 s to less than 2 s, and the text says so. Otherwise nothing is changed. Whatever is played is reported. A gain of 0.2 points in a
+hundred shows in the first condition with a chance of about 97 in 100, one of 0.15 with 83 in 100, one of 0.1 with 49 in 100.
+
+### Section 25 on 25 December 2026, 00:01: the first condition is met, the rest is still being played
+
+`late-out-1s`, both halves counted together as registered: 160,000 games, **50.17%** (50.06 to 50.28), -0.5 points a game (-0.6 to -0.3), no late move on either side ([a](https://github.com/TilefishDev/TileFish/actions/runs/51584686910), [b](https://github.com/TilefishDev/TileFish/actions/runs/51614813554);
+logs `late-out-1s-a.jsonl.gz` and `late-out-1s-b.jsonl.gz`). The matches at 2 s and over whole games have not ended, so nothing is decided: the change is in the engine, but off (`EngineConfig::out_from`).
+
+## 26. Two to seven tiles in the bag: a choice among all legal moves (registered 24 December 2026, 18:20, before any game)
+
+**Why.** With 2 to 7 tiles in the bag the engine loses 1.42 points of winning chance a game and player, at 1 s and at 0.3 s alike (section 24). It simulates the 30 plays of highest static equity,
+and static equity wants the bag emptied: in half of what is lost the best move is not among the 30. The table of section 24, which only reorders them, brought nothing.
+
+**The change** (`Simulator::widen`, the option `wide`, on by default). With 2 to 7 tiles in the bag every legal move is played out to the end of the game, all on the same few deals; the better half
+goes on to more deals, and so on until three or four are left for the last round, each round with the same share of the time. When there are too many moves for the time, static equity and the number of tiles left in the bag say which
+begin. The deals are even: every unseen tile is equally often in every place of the bag, and with 2 or 3 tiles in the bag all deals there are come once before any comes again.
+A move is judged by its share of wins, half of it with the final spread taken as uncertain by 12 points, and by a bonus for what play-outs with static moves miss: up to 0.24 of a win in a level
+game for tiles left in the bag and 0.044 for each tile played. The bonus was fitted to 2,300 moves which play-outs with a search on every turn had valued, and halved, which did better on others.
+It serves the champion's searches for a move to play; hints, reviews and searches of named moves are as before, and so are positions with 8 tiles or more, 1 or none.
+
+**What the bench says.** 3,068 judged turns of 2,800 games (seeds 740010 to 740050, the turns of section 24), the choices among all moves valued on the same deals. The method was made on one half of the games
+and then asked on the other: **+0.58** points of winning chance a game at 1 s (0.44 to 0.73) and **+0.60** at 0.3 s (0.45 to 0.74). Points of winning chance lost a turn on both halves, by tiles in the bag:
+
+| | 2 | 3 | 4 | 5 | 6 | 7 | all | a game |
+|---|---|---|---|---|---|---|---|---|
+| 0.3 s, as before | 2.84 | 2.42 | 2.22 | 1.55 | 1.13 | 0.97 | 1.90 | 1.42 |
+| 0.3 s, all moves | 1.49 | 1.43 | 1.12 | 1.15 | 0.75 | 0.86 | 1.15 | 0.86 |
+| 1 s, as before | 2.77 | 2.45 | 2.18 | 1.54 | 1.15 | 0.96 | 1.89 | 1.41 |
+| 1 s, all moves | 1.51 | 1.36 | 1.05 | 1.05 | 0.79 | 0.73 | 1.10 | 0.82 |
+
+That was the version on the lab's branch (`f222487`). The engine registered here differs in small things: it measures how long a play-out takes instead of assuming it, and a review changed what happens with many threads,
+coarse clocks and fixed numbers of iterations. Its own run on the bench has not ended when this is written; it is reported with the results.
+
+In 20,000 trial games at 0.3 s from positions with 2 to 7 tiles in the bag (`experiments/positions-few-tiles.jsonl`, trial seed 8601) the version on the lab's branch scored 50.41% (50.20 to 50.63),
+and on the same positions without the bonus 50.08% (49.88 to 50.29): most of the gain comes from the bonus, 0.33 (0.09 to 0.56), and not from looking at more moves.
+Those games are not counted here.
+
+**Which searches this section decides.** Those of less than a second of one thread's time. For a second and more a solver for 2 and 3 tiles in the bag is to join the choice (both together scored 50.62%, 50.41 to 50.83,
+in 20,000 trial games at 1 s); that version gets a section and matches of its own. Until they are decided, longer searches stay as they are, although the engine registered here makes the choice at every time.
+
+**Runs.** A is the engine at the commit that adds this section, B the one it is built on (`2b52c09`, whose engine is that of v2.2.4); both `champion`, CSW24, one thread each, no interim looks.
+The positions are new: `experiments/positions-2-to-7.jsonl`, 19,958 of them, one from a deal, from the match `def-magpie-0.1s-again` of section 22 (seed 9855), which was not used for the change or its trials.
+Each is played from both sides, without history. In the whole games both engines are told the moves before and guess from them what the opponent kept, as on the page;
+the deals of the play-outs are then drawn from that guess and are not even, which no trial has tried.
+
+| Run | From | History | Time a move | Pairs | Seed |
+|---|---|---|---|---|---|
+| `wide-0.1s` | 2 to 7 tiles in the bag | no | 0.1 s | 19,952 | 9868 |
+| `wide-0.3s` | 2 to 7 tiles in the bag | no | 0.3 s | 19,952 | 9869 |
+| `wide-games-0.3s` | the first move | yes, both | 0.3 s | 6,000 | 9872 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the choice among all moves becomes the default for these searches if
+
+1. the interval of `wide-0.3s` lies entirely above 50%;
+2. the lower end of `wide-0.1s` is above 49.8%, and that of `wide-games-0.3s` is above 49.2%;
+3. in none of the three it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+If only 0.1 s fails, the change is made for searches of 0.3 s and more, and the text says so. Otherwise nothing is changed. All three are reported whatever they show.
+Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100, one of 0.2 with 75 in 100.
+
+### Results of section 26 (24 December 2026): the rule is met; the choice among all moves is the default below a second
+
+All three matches were played to full size, 91,808 games, without an illegal move or a crash. Logs without the moves of the games: `wide-0.1s.jsonl.gz`, `wide-0.3s.jsonl.gz`, `wide-games-0.3s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before |
+|---|---|---|---|---|
+| [`wide-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51642789694) | 39,904 | **50.28%** (50.13 to 50.42) | +0.9 (+0.7 to +1.1) | 1 and 0 |
+| [`wide-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51642784768) | 39,904 | **50.37%** (50.23 to 50.51) | +0.9 (+0.7 to +1.1) | 0 and 0 |
+| [`wide-games-0.3s`](https://github.com/TilefishDev/TileFish/actions/runs/51642794636), whole games with history | 12,000 | 50.23% (49.56 to 50.92) | +0.9 (-0.4 to +2.1) | 0 and 0 |
+
+Condition 1 is met at 0.3 s, and so are conditions 2 and 3: the lower end of the whole games, 49.56%, is above 49.2%. At 0.1 s, where no harm was asked for, the gain is proven too. At 0.3 s it shows with every number of tiles: 50.35% from positions with 2, 50.51% with 3, 50.27, 50.33,
+50.37 and 50.40% with 4 to 7.
+
+**The bench, with the engine as registered** ([run](https://github.com/TilefishDev/TileFish/actions/runs/51635695786)), on the 3,068 judged turns, points of winning chance:
+
+| | lost a turn, before | lost a turn, all moves | gained a game (95%) |
+|---|---|---|---|
+| 0.1 s | 1.97 | 1.31 | 0.50, by the difference of the two |
+| 0.3 s | 1.90 | 1.14 | 0.57 (0.46 to 0.68) |
+| 1 s | 1.89 | 1.09 | 0.60 (0.49 to 0.71) |
+| 3 s | 1.89 | 1.07 | 0.61 (0.50 to 0.72) |
+
+**What the matches make of it.** The bench promised 0.57 at 0.3 s for each player's turns in a game; the match gave 0.37. That is two thirds, more than any forecast before it (section 24: a tenth to a half), as these turns had not chosen the method.
+
+**What it does not say.** Nothing about searches of a second and more, which section 27 decides, and nothing about other engines. Hints and reviews still look at the 30 plays of highest static equity,
+so with 2 to 7 tiles in the bag they can call a move a mistake that the engine itself would play.
+
+## 27. Two to seven tiles in the bag at 1 s and more: with a solver (registered 24 December 2026, 21:26, before any game)
+
+**Why.** Section 26 tries a choice among all legal moves with 2 to 7 tiles in the bag, and decides it for searches of less than a second. With more time there is a better way for the smallest bags. With 2, 3 or 4 tiles in the bag
+there are only 36, 120 or 330 sets of tiles that it can hold, few enough to ask the endgame solver who wins after each. At 1 s a lab version of both, the solver with 2 and 3 tiles, scored **50.62%** (50.41 to 50.83) against the engine of
+today in 20,000 trial games (seed 8603); on the same positions the choice among all moves alone scored 50.31% (50.11 to 50.51), so the solver adds 0.31 (0.11 to 0.50). At 0.3 s the solver added nothing (50.38%, 50.15 to 50.61, against
+50.41%, 50.20 to 50.63, without it).
+
+**The change** (`LateSolver`, the option `pre`). In a search for a move to play of a second or more, with 2 or 3 tiles in the bag, and with 4 if there are 3 seconds of one thread's time: every legal move is played out by static play for a few
+of the sets of tiles that the bag can hold, the better half for more, down to 24. For these the endgame solver says who wins once the bag is empty; after a move that leaves tiles in the bag the opponent first replies, seeing neither our rack
+nor the bag, with the best of up to ten plays by play-outs over the tiles it does not see. The next set always goes to a move for which the choice is still open, and the best few are searched deeper in the end. With more tiles, up to 7, the
+choice is that of section 26, and so it is where the solver has nothing to say. Hints, reviews, named moves, searches with a fixed number of iterations and positions with 8 tiles or more are as in section 26.
+
+**What the bench says.** The judged turns of section 26 with 2 to 4 tiles in the bag, points of winning chance lost a turn, one thread:
+
+| | 2 | 3 | 4 |
+|---|---|---|---|
+| 1 s, v2.2.4 | 2.77 | 2.45 | 2.18 |
+| 1 s, all moves (section 26) | 1.50 | 1.32 | 1.03 |
+| 1 s, the solver with 2 and 3 tiles | 0.42 | 0.72 | |
+| 3 s, v2.2.4 | 2.77 | 2.49 | 2.15 |
+| 3 s, all moves (section 26) | 1.50 | 1.35 | 0.92 |
+| 3 s, the solver with 2, 3 and 4 tiles | 0.36 | 0.44 | 0.51 |
+
+([run](https://github.com/TilefishDev/TileFish/actions/runs/51664668753), and [that of section 26](https://github.com/TilefishDev/TileFish/actions/runs/51635695786); with 2 and 3 tiles the solver was asked twice, the mean is given.) With 4 tiles the solver was set against the choice among all moves on the same turns, in
+[two](https://github.com/TilefishDev/TileFish/actions/runs/51657865890) [runs](https://github.com/TilefishDev/TileFish/actions/runs/51664668753): at 3 s it loses 0.45 less a turn (0.18 to 0.74) in the one and 0.49 (0.25 to 0.78) in the other, at 1 s 0.20 (-0.05 to 0.46) and 0.18 (-0.05 to 0.43). So with 4 tiles it waits for 3 seconds.
+All these turns also served to make the solver, so the numbers are hopes, not proof; the matches decide.
+The choice with 5 to 7 tiles is that of section 26, whose bench stands there.
+
+**Runs.** A is the engine at the commit that adds this section, B the one before both sections (`2b52c09`, whose engine is that of v2.2.4), so these matches measure the solver and the choice among all moves together. The play-outs from 20
+tiles of section 25 are in A too, but act only with 8 tiles or more in the bag, which no position here has. `champion`, CSW24, one thread each, no history, no interim looks. The positions are those of section 26,
+`experiments/positions-2-to-7.jsonl`; nothing about this change was chosen from games that begin there.
+
+| Run | From | Time a move | Pairs | Seed |
+|---|---|---|---|---|
+| `solver-1s` | 2 to 7 tiles in the bag | 1 s | 19,952 | 9870 |
+| `solver-3s` | 2 to 7 tiles in the bag | 3 s | 10,000 | 9871 |
+
+**Rule, fixed now** (score with draws as halves, 95% interval from 10,000 bootstrap resamples of the pairs, `tools/analyze.py`): the solver and the choice among all moves become the default for searches of a second and more if
+
+1. the interval of `solver-1s` lies entirely above 50%;
+2. the lower end of `solver-3s` is above 49.8%;
+3. in neither of the two it is late (a move later than 1.2 times the limit and 20 ms more) in more games than B plus 3.
+
+If only 3 s fails, the change is made for searches from 1 s to less than 3 s, and the text says so. Otherwise nothing is changed for searches of a second and more. Both are reported whatever they show.
+Condition 2 asks for no harm, not for proof. A gain of 0.3 points in a hundred shows in condition 1 with a chance of about 97 in 100.
+
+### Results of section 27 (25 December 2026): the rule is met; the solver and the choice among all moves are the default for a second and more
+
+Both matches were played to full size, 59,904 games, without an illegal move or a crash. Logs without the moves of the games: `solver-1s.jsonl.gz`, `solver-3s.jsonl.gz`. (The heading of the section says 21:26; the commit that registers it, `88bcecc`, is of 21:23, and the first game was played after it.)
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before |
+|---|---|---|---|---|
+| [`solver-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51669397799) | 39,904 | **50.58%** (50.42 to 50.73) | +0.8 (+0.6 to +1.0) | 0 and 0 |
+| [`solver-3s`](https://github.com/TilefishDev/TileFish/actions/runs/51669401875) | 20,000 | **50.78%** (50.56 to 51.00) | +0.9 (+0.7 to +1.2) | 0 and 0 |
+
+At 1 s it shows with every number of tiles: 51.22% from positions with 2, 50.55% with 3, 50.49, 50.62, 50.52 and 50.50% with 4 to 7. The trial games had said 50.62%. At 3 s it is 51.35, 50.48, 50.91, 50.40, 50.82 and 50.93%
+with 2 to 7. All three conditions are met.
+
+**What is the default now.** The engine that played has the play-outs of section 25 switched on, the default has them off until that section is decided. They act only with 8 tiles or more in the bag, which no position of these matches has: with a clock that counts
+work instead of time (`tools/lab/same.sh` on the branch `lab-fts`) both versions gave the same answer in every number in each of the 111 positions with 2 to 7 tiles, 18 with one and 181 with none that were tried, at 1 and at 3 s ([run](https://github.com/TilefishDev/TileFish/actions/runs/51672038148)).
+In the same way the engine was compared with the one that won section 26, at 0.1, 0.3 and 0.9 s and with fixed work: 12,652 answers to 3,163 positions, the same in every number ([run](https://github.com/TilefishDev/TileFish/actions/runs/51671584247)).
 
 ## Results recorded automatically
 
