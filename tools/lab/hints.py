@@ -46,10 +46,10 @@ def brief(q, r):
 
 
 # name, threads, question; @L: the champion's move with the most time, @H: the play of highest static equity, @R: some other one
-ASK = [("c4", 4, "go 0.75 json"), ("c4b", 4, "go 0.75 json"), ("h4", 4, "ui hint 0.75"), ("h4long", 4, "ui hint 4"),
+ASK = [("c4s", 4, "go 1 json"), ("h4s", 4, "ui hint 1"), ("c4", 4, "go 0.75 json"), ("c4b", 4, "go 0.75 json"), ("h4", 4, "ui hint 0.75"), ("h4long", 4, "ui hint 4"),
        ("i2", 4, "go 2 json include @H"),
        ("rL5", 4, "ui judge 0 @L 0.5"), ("rH5", 4, "ui judge 0 @H 0.5"), ("rR5", 4, "ui judge 0 @R 0.5"), ("rL3", 4, "ui judge 0 @L 0.3"),
-       ("rH3", 4, "ui judge 0 @H 0.3"), ("pL", 4, "ui judge 0 @L 3"), ("pH", 4, "ui judge 0 @H 3"),
+       ("rH3", 4, "ui judge 0 @H 0.3"), ("rT5", 4, "ui judge 0 @T 0.5"), ("pL", 4, "ui judge 0 @L 3"), ("pH", 4, "ui judge 0 @H 3"),
        ("c1", 1, "go 1.5 json"), ("c1b", 1, "go 1.5 json"), ("h1", 1, "ui hint 1.5"), ("rL1", 1, "ui judge 0 @L 1"), ("rH1", 1, "ui judge 0 @H 1"),
        ("rL6s", 1, "ui judge 0 @L 0.6"), ("rH6s", 1, "ui judge 0 @H 0.6"), ("rL3s", 1, "ui judge 0 @L 0.3"), ("rH3s", 1, "ui judge 0 @H 0.3"),
        ("rL15s", 1, "ui judge 0 @L 0.15"), ("rH15s", 1, "ui judge 0 @H 0.15")]
@@ -66,6 +66,8 @@ def ask_all(eng, threads, x):
             continue
         for k, m in x["played"].items():
             q = q.replace("@" + k, m)
+        if "@T" in q:  # what its own hint named
+            q = q.replace("@T", out["h4s"]["best"])
         if q.startswith("ui judge") and not forced:
             eng.ask("ui force " + x["played"]["H"])
             forced = True
