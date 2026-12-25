@@ -701,6 +701,29 @@ async function firstVisit(browser, base) {
     await myTurn("game after a refused list starts");
     const after = (await p.evaluate(() => call({ run: "lexicon" }))).trim();
     check(/ENABLE \(168551 words\)/.test(after), "a refused file leaves nothing in the engine: the next game has " + after);
+    // The card is closed instead: the game behind it goes on as it was, also if Tilefish was thinking when the file was chosen.
+    const part = { name: "part.txt", mimeType: "text/plain", buffer: Buffer.from("AA\nAB\nQI\nZA\n") };
+    const inEngine = () => p.evaluate(async () => { const st = (await ui("state")).state; return st.lexicon === "ENABLE" && st.rack === S.rack && st.history.length === G.record.length && S.history.length === G.record.length; });
+    const chooseList = async () => { await p.click("#btn-new"); await p.click('#start [data-v="NWL23"]'); await p.setInputFiles("#own-file", part); };
+    const was = await p.evaluate(() => S.rack);
+    await chooseList();
+    await waitFor(p, "part of a list refused again", () => p.waitForFunction(() => /not a word list/.test(document.getElementById("own-status").textContent), null, { timeout: 60000 }));
+    await p.click("#btn-start-close");
+    await myTurn("the game behind the card");
+    const same = (await p.evaluate(() => S.rack)) === was && (await inEngine());
+    const turns = await p.evaluate(async () => {
+      const m = (await ui("moves 1")).moves[0].move, n = G.record.length, post = worker.postMessage.bind(worker);
+      worker.postMessage = (x) => { if (!/^ui (bot|moves)/.test(x.run || "")) post(x); };  // this engine thinks for ever
+      playMove(m);
+      return n;
+    });
+    await waitFor(p, "Tilefish thinks", () => p.waitForFunction((n) => busy && G.record.length === n + 1 && S.turn !== G.human, turns, { timeout: 30000 }));
+    await sleep(300);
+    check(await p.evaluate(() => busy), "Tilefish is still thinking");
+    await chooseList();
+    await p.click("#btn-start-close");
+    await myTurn("Tilefish's answer after the card");
+    check(same && (await p.evaluate(() => G.record.length)) === turns + 2 && (await inEngine()), "a list loaded in the middle of a game leaves that game whole when the card is closed, also while Tilefish is thinking");
     await p.click("#btn-new");
     await p.click('#start [data-v="practice"]');
     await p.click('#start [data-v="NWL23"]');

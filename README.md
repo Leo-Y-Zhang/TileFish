@@ -1023,7 +1023,8 @@ The move Tilefish plays is the same as in 2.2.5.
 * **Report a problem**, at the foot of the page, in Help, and as the command `report` in the program: it shows the position and the version.
   The page opens a form on GitHub with them filled in, the program gives its address and the lines to paste. Nothing is sent before you send it. The program now also says which release it is (`version`).
 * **Your own Collins or NWL file:** Tilefish says so if the edition has another number of words than the file. A file saved with a byte order mark
-  no longer loses its first word, and a file that was refused is no longer played with in the next game.
+  no longer loses its first word, and a file that was refused is no longer played with in the next game. On the page, a list loaded in the middle
+  of a game no longer spoils that game.
 * **More is checked at every change and every night:** the word lists letter for letter, the endgame solver against a plain full search and under a
   thread checker, and that the page opens without a network.
 

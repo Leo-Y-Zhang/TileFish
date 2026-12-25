@@ -142,6 +142,14 @@ function engineStopped() {
   waiting.clear();
   engineFailed("The engine stopped unexpectedly.");
 }
+function freshEngine() {
+  epoch++;
+  for (const w of waiting.values()) w.reject(new Error("cancelled"));
+  waiting.clear();
+  dropWorker();
+  startWorker();
+  busy = false;
+}
 function dropWorker() {
   if (worker) { worker.onmessage = worker.onerror = null; worker.terminate(); }  // what it still has to say is about the old game
   worker = loadedLex = null;
@@ -213,20 +221,19 @@ window.addEventListener("online", () => { if (!$("start").hidden) syncStart(); }
 window.addEventListener("offline", () => { if (!$("start").hidden) syncStart(); });
 // Throw away the running search (if any) and rebuild the engine's game from the record.  Null: something newer took its place.
 async function restartEngine() {
-  const my = ++epoch;
-  for (const w of waiting.values()) w.reject(new Error("cancelled"));
-  waiting.clear();
-  dropWorker();
-  startWorker();
-  busy = false;
+  freshEngine();
+  const my = epoch;
+  busy = true;  // a move made now would get between those of the record
   setStatus("Restarting the engine", "thinking");
   try {
     await loadLexicon(G.lexicon);
+    const st = my === epoch ? await replay() : null;
     if (my !== epoch) return null;
-    const st = await replay();
-    return my === epoch ? st : null;
+    busy = false;
+    return st;
   } catch (e) {
     if (my !== epoch) return null;
+    busy = false;
     throw e;
   }
 }
@@ -1123,9 +1130,9 @@ async function playPhony(text) {
   busy = true;
   renderControls();
   let r;
-  try { r = await ui("phony " + text); } catch (e) { busy = false; if (my === epoch) engineFailed(e.message); return; }
+  try { r = await ui("phony " + text); } catch (e) { if (my === epoch) engineFailed(e.message); return; }
+  if (my !== epoch) return;  // (`busy` is then about something newer)
   busy = false;
-  if (my !== epoch) return;
   if (!r.ok) { toast(capital(r.error)); render(); return; }
   hidePanels();
   $("rating").hidden = true;
@@ -1191,13 +1198,14 @@ async function challenge(only) {
   render();
 }
 async function playMove(text) {
+  if (busy) return;
   const my = epoch, mover = S.turn;
   busy = true;
   renderControls();
   let r;
-  try { r = await ui("move " + text); } catch (e) { busy = false; if (my === epoch) engineFailed(e.message); return; }
-  busy = false;
+  try { r = await ui("move " + text); } catch (e) { if (my === epoch) engineFailed(e.message); return; }
   if (my !== epoch) return;
+  busy = false;
   if (!r.ok) { toast(capital(r.error)); render(); return; }
   hidePanels();
   $("rating").hidden = true;
@@ -2185,7 +2193,7 @@ async function analyseGame(sec, keep) {
         if (my !== epoch) return;
         // A fresh engine goes on at the same move; a move that stops it twice stays without a verdict.
         $("banner").hidden = true;
-        try { if (!(await restartEngine())) return; } catch (err) { analysing = null; return engineFailed(err.message); }
+        try { if (!(await restartEngine())) return; } catch (err) { analysing = null; renderReviewPanel(); return engineFailed(err.message); }
         my = epoch;
         busy = true;
         if (tries > 1) r = { ok: false, error: "the engine stopped" };
@@ -2412,8 +2420,8 @@ async function openPuzzle(daily, kind, day) {
       pz = kind === "endgame" ? await findEndgame(base, !!daily) : await findPuzzle(base);
       if (pz && daily && kind === "endgame" && my === epoch) saveDailyEndgame(lex, key, pz);
     }
-    busy = false;
     if (my !== epoch) return;
+    busy = false;
     if (!pz) throw new Error("no puzzle could be set up; try again");
     G.seed = pz.seed;
     G.human = pz.turn;
@@ -2438,8 +2446,8 @@ async function puzzleCheck() {
   let r;
   const eg = pz.kind === "endgame";
   try { r = await ui("review " + k + " " + (eg ? 6 : secs(1.5))); } catch (e) { return; }
-  busy = false;
   if (my !== epoch || G.mode !== "puzzle") return;
+  busy = false;
   pz.tries++;
   pz.last = r.ok ? r : null;
   const cls = r.ok ? classify(r) : null;
@@ -3310,14 +3318,25 @@ $("btn-games").onclick = () => openGames();
 $("btn-puzzle").onclick = () => openPuzzle(true);
 $("btn-start-puzzle").onclick = () => { $("start").hidden = true; openPuzzle(true); };
 $("btn-games-close").onclick = () => { $("games").hidden = true; };
-$("banner-retry").onclick = async () => {
-  $("banner").hidden = true;
+$("banner-retry").onclick = () => { $("banner").hidden = true; backToGame(); };
+// Puts the game shown into a fresh engine and goes on with it.
+async function backToGame() {
   if (!G) return openStart();
   const pz = G.mode === "puzzle" ? G.puzzle : null;
   if (pz && !pz.answer) return openPuzzle(!!pz.daily, pz.kind, pz.daily);  // the engine stopped while it was set up
   if (pz && !pz.solved) G.record = G.record.slice(0, pz.at);               // or while it judged a move, which does not count then
-  try { const st = await restartEngine(); if (st) { S = null; showState(st, null); if (pz) renderPuzzle(); nextTurn(); } } catch (e) { engineFailed(e.message); }
-};
+  const at = reviewAt;
+  analysing = null;
+  try {
+    const st = await restartEngine();
+    if (!st) return;
+    S = null;
+    showState(st, null);
+    if (at >= 0) return enterReview(at);
+    if (pz) renderPuzzle();
+    nextTurn();
+  } catch (e) { engineFailed(e.message); }
+}
 function engineFailed(msg) {
   busy = false;
   $("banner-text").textContent = capital(msg).replace(/[^.!?]$/, "$&.") + " Your game is kept.";
@@ -3425,12 +3444,13 @@ function lexNote(lex) {
 async function loadOwnCopy(file) {
   const lex = settings.lexicon;
   if (!OWN.has(lex) || !file) return;
-  if (!worker) startWorker();
+  // The check replaces the engine's list, and the game in it, also when the file is refused: whatever the engine is doing for the
+  // game shown ends here, and closing the card brings that game back into it (gameBehindCard).
+  freshEngine();
   $("own-status").textContent = "Reading " + file.name + "...";
   try {
     if (file.size > 64e6) throw new Error("that file is too large to be a word list");
     const bytes = await file.arrayBuffer();
-    loadedLex = null;  // the check replaces the engine's list, also when the file is refused
     const { words, note } = await call({ own: { lex, name: file.name, bytes } });
     await refreshOnDevice();
     $("own-status").textContent = "Your copy of " + LEX_NAME[lex] + " is ready: " + (+words).toLocaleString() + " words." +
@@ -3440,7 +3460,8 @@ async function loadOwnCopy(file) {
   }
   syncStart();
 }
-$("own-file").onchange = (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; loadOwnCopy(f); };
+$("own-file").onchange = (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; ownCopy = loadOwnCopy(f); };
+let ownCopy = null;  // the copy being read
 $("btn-own").onclick = () => $("own-file").click();
 function syncStart() {
   document.querySelectorAll(".seg").forEach((seg) => {
@@ -3833,7 +3854,16 @@ $("file-in").onchange = async (e) => {
   });
 };
 $("btn-start").onclick = startGame;
-$("btn-start-close").onclick = () => { $("start").hidden = true; $("loading").hidden = true; };
+$("btn-start-close").onclick = () => { $("start").hidden = true; $("loading").hidden = true; gameBehindCard(); };
+// The start card is closed, and the engine no longer has the word list of the game behind it: the game goes into it again first.
+async function gameBehindCard() {
+  if (!G || !S || setup || loadedLex === G.lexicon) return;
+  const my = epoch;
+  busy = true;
+  render();
+  await ownCopy;
+  if (my === epoch) backToGame();
+}
 
 // Zoom (phones): the board grows inside a window you can pan with a finger, and follows
 // the cursor as you type.  The magnifier button, or a double tap on the board.
