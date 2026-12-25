@@ -316,6 +316,22 @@ def test_one_tile_in_the_bag(e):
     assert "info string mode peg" in said and said[-1].split()[1] == next(x for x in said if x.startswith("info peg")).split()[3]
 
 
+def test_two_and_three_tiles_in_the_bag(e):
+    for rows, sets in (("G14", 36), ("15", 120)):
+        cgp = "position cgp " + PEG.replace("/G6D7 ENOSTXY/ACEISUY ", "/" + rows + " ENOSTXY/ ")
+        e.ask(cgp)
+        said = e.go("auto movetime 1000")
+        moves = [x.split() for x in said if x.startswith("info peg move ")]
+        assert "info string mode peg" in said and said[-1].split()[1] == moves[0][3] and len(moves) > 1
+        assert all(PLAY.fullmatch(m[3]) and m[4::2] == ["points", "spread"] and 0 <= float(m[5]) <= sets for m in moves)
+        assert not any(x.startswith("info sim") for x in said)
+        for what in ("auto movetime 200", "sim movetime 1000"):  # no time for it, or not asked
+            said = e.go(what)
+            assert "info string mode peg" not in said and any(x.startswith("info sim status") for x in said)
+        e.ask(cgp.replace("ENOSTXY/ ", "ENOSTXY/AC "))  # tiles that the opponent is known to hold: a simulation deals them
+        assert "info string mode sim" in e.go("auto movetime 1000")
+
+
 def test_the_history_is_read(e):
     e.ask("position cgp " + EMPTY + " / 0/0 0 moves 8H.ZA")
     said = e.go("infer top 5 movetime 2000")

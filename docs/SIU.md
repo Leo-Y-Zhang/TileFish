@@ -39,9 +39,11 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 | `EndgameHash` | 24 to 192 MB; default 24 | table of the endgame search |
 | `Strength` | `champion` (default), `sim`, `static+`, `static` | how `go auto` thinks |
 
-- `go auto` picks the search for the position: simulation, one tile in the bag, or endgame. `movetime` is a maximum. Without
+- `go auto` picks the search for the position: simulation, one to four tiles in the bag, or endgame. `movetime` is a maximum. Without
   it the clocks in the position decide (CGP's `-tmr 600000/540000 -ti 5000`, milliseconds; the protocol itself has no
   clocks), and without those the level's own time, 12 seconds.
+- Of `movetime` 3% and 3 ms are kept back. What the engine does only with three seconds of one thread's time (four plies ahead)
+  therefore begins, with one thread, at `movetime 3100`.
 - `go sim` takes `depth`, `iterations`, `candidates`, `top`, `movetime`, `only`, `also`, `useinference`, `seed` and
   `threads`; without a limit it runs until `stop`.
 - A word list is loaded before the position that needs it is answered, not during a search: `movetime` starts at `go`.
@@ -51,8 +53,9 @@ for people go to standard error. With `tools/siu_bot.py -- ./tilefish siu` it pl
 
 ## What is missing
 
-- `go peg`: `go auto` solves the pre-endgame with one tile in the bag, but not with counts of wins, draws and losses. Its
-  `info peg move` lines give `points` and `spread` only.
+- `go peg`: `go auto` solves the pre-endgame with one tile in the bag, with two or three if there is a second for the move and with four
+  if there are three, but not with counts of wins, draws and losses. Its `info peg move` lines give `points` and `spread` only: points
+  of the 8, 36, 120 or 330 sets of tiles that the bag may hold, an estimate but for one tile.
 - Endgames report their final line, not one for each depth, and only the best move; `top`, `only`, `also` and `firstwin`
   are answered with `info string ignored`. So is `stopcondition`.
 - `result` queries are answered with `unsupported-result`. There is no `ponder`: the protocol has none.

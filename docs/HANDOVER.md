@@ -1,6 +1,14 @@
-# Handover (state at 23 December 2026)
+# Handover (state at 24 December 2026)
 
 Read this first in a new session, then `experiments/README.md` sections 9–14.
+
+**24 December: few tiles in the bag.** Most of what the engine lost, it lost with 2 to 20 tiles in the bag (sections 24 and 25 of `experiments/README.md`). Two parts
+are new. `Simulator::widen` chooses among all legal moves with 2 to 7 tiles: static play-outs to the end on even deals, halving, and a bonus for what such play-outs miss.
+`LateSolver` (§13b) chooses with 2 or 3 tiles if there is a second for the move, and with 4 if there are three seconds of thread time: all sets of tiles the bag may hold, static
+play-outs first, then the endgame solver, which is asked only who wins (`EndgameParams::decided`). Hints, reviews and questions about a named move still use the old
+simulation there, so they can call a move of the engine a mistake. Play-outs from 20 tiles between 1 and 3 s (section 25) are in the code but off
+(`EngineConfig::out_from`): two of their four matches had not ended. The endgame solvers
+of many threads share what they may remember (`EndgameSolver::share`): with 8 threads the browser build used to reach its 1 GB after a few games; `web/memory.js` checks it.
 
 **23 December: the search for the best play rewritten (2.6 to 3.8 times as fast, the same play).**
 `MoveGen::generate_best`, which play-outs call all the time, gives bit for bit what it gave
@@ -199,7 +207,9 @@ Since 22 December 2026 a search for a move to play that may take up to a second 
 time is shared out by halves (`halve`; section 15: 52.38% at 0.1 s, 51.28% at 0.3 s, 49.99% at 1 s
 against the old way, 16,000 games each). Since 23 December 2026 the champion's searches of 3 s and more of one
 thread's time are too, four plies deep and played out from 13 tiles in the bag (section 18: 50.76% at 3 s, 50.92% at
-10 s). Hints and reviews are unchanged since v2.2.1 (fixed-work checksum `349.2837`). The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
+10 s). Since 24 December 2026 a search for a move to play with 2 to 7 tiles in the bag
+chooses among all legal plays (`wide`; section 26: 50.37% at 0.3 s, 50.28% at 0.1 s); with 2 or 3 tiles and a second or more, and with 4 and
+three seconds of thread time, a solver does (`pre`; section 27, both changes together: 50.58% (50.42 to 50.73) at 1 s, 50.78% (50.56 to 51.00) at 3 s). Hints and reviews are unchanged since v2.2.1 (fixed-work checksum `349.2837`). The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
 `keep` (opponent-rack prior, no effect), `egk` (endgame look-ahead in late play-outs: +1.7
 points a game against Macondo, proven, but no extra wins, so not promoted), `deep` (below).
 

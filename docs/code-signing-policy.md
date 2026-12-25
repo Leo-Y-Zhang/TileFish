@@ -1,9 +1,10 @@
 # Code signing policy
 
-*This policy takes effect once the Windows releases are signed (see
-`docs/windows.md`).*
+**Not in force:** the application to SignPath Foundation was turned down in December 2026, and the downloads are
+unsigned (see `docs/windows.md`). The policy below is kept for a later application and takes effect once the Windows
+releases are signed.
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+Free code signing would then be provided by [SignPath.io](https://about.signpath.io), with a certificate by
 [SignPath Foundation](https://signpath.org).
 
 ## What is signed

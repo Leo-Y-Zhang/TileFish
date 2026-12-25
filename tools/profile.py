@@ -172,8 +172,9 @@ def main():
         print("time a move: generate %.3fs, infer %.3fs, simulate %.2fs, total %.2fs (means)"
               % (mean([i["t"]["gen"] for i in v]), mean([i["t"]["inf"] for i in v]), mean([i["t"]["sim"] for i in v]),
                  mean([i["t"]["total"] for i in v])))
-        sr = collections.Counter(min(i["best"]["s"], 5) for i in v)
-        print("chosen move's static rank: " + ", ".join("%s: %.1f%%" % ("#%d" % (k + 1) if k < 5 else "#6+", 100 * sr[k] / len(v))
+        listed = [i for i in v if "wide" not in i] or v  # with few tiles in the bag every legal move is tried, not the first by static equity
+        sr = collections.Counter(min(i["best"]["s"], 5) for i in listed)
+        print("chosen move's static rank: " + ", ".join("%s: %.1f%%" % ("#%d" % (k + 1) if k < 5 else "#6+", 100 * sr[k] / len(listed))
                                                        for k in range(6)))
         inf = [i["inf"] for i in v]
         print("inference used on %d of %d moves" % (sum(1 for x in inf if x >= 0), len(inf)))
