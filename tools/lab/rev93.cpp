@@ -452,6 +452,43 @@ static int turns(App& app, double secs, int threads, int n) {
   return 0;
 }
 
+// Solves that the clock ends at any moment: what they call proven has to be so.
+static int cut(App& app, const char* file, int every, int from, int n, int times) {
+  std::vector<Pos> all;
+  if (!read_all(file, app.lex, every, from, n, all)) return 2;
+  MoveGen gen(&app.lex, &app.leaves);
+  EndgameSolver one(&app.lex, 18), eg(&app.lex, 16);
+  Rng rng(77 + (u64)from);
+  int bad = 0, claims[2] = {}, solves = 0, used = 0;
+  for (const Pos& p : all) {
+    EndgameParams a;
+    a.tt_bits = 18;
+    a.max_nodes = 150000;
+    TRIAL(one, 0);
+    const EndgameResult truth = one.solve(p.b, p.me, p.opp, p.zeros, a);
+    if (!truth.solved || truth.nodes < 100) continue;
+    ++used;
+    for (int k = 0; k < times; ++k) {
+      EndgameParams ep;
+      const int ts[] = {1, 2, 3, 4, 8};
+      ep.threads = ts[rng.below(5)];
+      ep.tt_bits = 16;
+      ep.time_limit = truth.seconds * std::pow(10.0, -1.7 + 2.0 * rng.uniform());  // a fiftieth of what one thread needs, to twice that
+      const int trial = (int)rng.below(3);
+      TRIAL(eg, trial);
+      const EndgameResult r = eg.solve(p.b, p.me, p.opp, p.zeros, ep);
+      ++solves;
+      claims[r.solved]++;
+      std::string why = list_fault(p, r, gen);
+      if (why.empty() && r.solved && r.value != truth.value) why = fmt("called proven: %d, but it is %d", r.value, truth.value);
+      if (why.empty()) continue;
+      if (++bad <= 5) std::printf("BAD %s, threads %d trial %d limit %g s: %s\n", where(p).c_str(), ep.threads, trial, ep.time_limit, why.c_str());
+    }
+  }
+  std::printf("cut: %d endgames, %d solves, %d called proven, %d not, %d bad\n", used, solves, claims[1], claims[0], bad);
+  return bad > 0;
+}
+
 // The endgames with the longest lists of moves: how deep, and how late, on 1 to 64 threads?
 static int longest(App& app, const char* file, int n, double limit) {
   std::vector<Pos> all;
@@ -509,6 +546,7 @@ int main(int argc, char** argv) {
   if (mode == "same") return same_as_before(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 10));
   if (mode == "loop") return loop(app, argv[3], (int)num(4, 100), (int)num(5, 8), num(6, 0.05));
   if (mode == "longest") return longest(app, argv[3], (int)num(4, 20), num(5, 0.1));
+  if (mode == "cut") return cut(app, argv[3], (int)num(4, 1), (int)num(5, 0), (int)num(6, 20), (int)num(7, 40));
   if (mode == "turns") return turns(app, num(3, 1), (int)num(4, 1), (int)num(5, 20));
   return 2;
 }

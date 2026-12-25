@@ -4,15 +4,18 @@ import sys
 
 s = open("tilefish.cpp", encoding="utf-8", newline="").read().replace("\r\n", "\n")
 want = sys.argv[1:]
+CHAOS = "CHAOS" in __import__("os").environ
 
 
 def m(name, *subs):
     if want and name not in want:
         return
     t = s
+    if CHAOS and name[0] == "m":  # the faults with every place where threads meet slowed down at random
+        subs = list(subs) + [x for x in (eager,) + chaos if all(x[0] not in y[0] and y[0] not in x[0] for y in subs)]
     for a, b, *n in subs:
         n = n[0] if n else 1
-        assert t.count(a) == n, (name, t.count(a), a)
+        assert t.count(a) == n or CHAOS and t.count(a), (name, t.count(a), a)
         t = t.replace(a, b)
     open("/tmp/v_%s.cpp" % name, "w", encoding="utf-8", newline="").write(t)
 

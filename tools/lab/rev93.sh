@@ -60,6 +60,19 @@ mutants)  # what does the self-test notice?  Every JOBS-th fault here, one after
     e=0; t0=$SECONDS; timeout 500 /tmp/$n --lexicon ENABLE.txt --threads 2 "selftest quick" > out/$n.txt 2>&1 || e=$?
     echo "== $n: exit $e, $((SECONDS - t0)) s, $(grep -c FAIL out/$n.txt) failed"; grep FAIL out/$n.txt | cut -c1-260; grep "2, 3 and 4 threads" out/$n.txt | cut -c1-260
   done ;;
+notice)  # do my own tests notice the faults?  Every JOBS-th of them here
+  CHAOS=1 python3 tools/lab/rev93.py
+  k=0; mine=()
+  for f in /tmp/v_chaos.cpp /tmp/v_m0*.cpp /tmp/v_m1[0-5]*.cpp; do [ $((k++ % JOBS)) = "$JOB" ] && mine+=("$(basename "$f" .cpp)"); done
+  for n in "${mine[@]}"; do b $n -O2 -DNEW -DENGINE="\"/tmp/$n.cpp\"" & while [ "$(jobs -rp | wc -l)" -ge 4 ]; do wait -n; done; done; wait
+  export TAIL=1
+  for n in "${mine[@]}"; do echo; echo "######## $n"
+    r ${n}_small 200 /tmp/$n small "$LEXFILE" 250 77; r ${n}_mid 200 /tmp/$n mid "$LEXFILE" /tmp/pos.tsv 37 5 25 1; r ${n}_cut 200 /tmp/$n cut "$LEXFILE" /tmp/pos.tsv 23 6 60 40; done 2>&1 | cut -c1-230 ;;
+cut)
+  python3 tools/lab/rev93.py norm chaos eager
+  for v in norm chaos eager; do b $v -O2 -DNEW -DENGINE="\"/tmp/v_$v.cpp\"" & done; wait
+  for v in norm chaos eager; do r cut_$v 700 /tmp/$v cut "$LEXFILE" /tmp/pos.tsv 7 $((JOB + 1)) 320 60; done
+  r cut_two 700 /tmp/norm cut "$LEXFILE" /tmp/two.tsv 3 $((JOB % 3)) 110 60 ;;
 web)  # job 0 and 1: ENABLE and CSW24 with eight threads, whole ends of games; and many solves in one process
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null 2>&1 && ./emsdk activate 6.0.11 > /dev/null 2>&1)
