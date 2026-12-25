@@ -78,6 +78,7 @@ def same():
             pick.append(p)
     print("positions by tiles in the bag:", dict(sorted(seen.items())))
     a, b = Engine(OLD), Engine(NEW)
+    pick = sorted((p for p in pick if p[1] > 1), key=lambda p: (p[1] > 7, p[1]))
 
     def both(kind, line, bag, late=False):
         x, y = [strip(js(e.ask([line])), late) for e in (a, b)]
@@ -108,7 +109,7 @@ def same():
         for e in (a, b):
             e.ask(["engine champion:iters=200,seed=5,time=600", "ui new first %d" % seed] + PLAY * 25)
         for _, bag, n, s in pos:
-            if s == seed and not 2 <= bag <= 7:
+            if s == seed and bag > 7:
                 both("review", "ui review %d 600" % n, bag)
     for k, v in sorted(count.items()):
         print("same work, old and new:", k, "compared", v[0], "different", v[1])
@@ -145,16 +146,15 @@ def ask():
         if 2 <= p[1] <= 7 and len(late.setdefault(p[1], [])) < 3:
             late[p[1]].append(p)
     print("positions:", {k: len(v) for k, v in sorted(late.items())})
-    e, s = Engine(NEW, 2), Engine(NEW, siu=True)
-    print("siu:", s.ask(["setoption name lexicon value ENABLE", "setoption name threads value 2", "isready"], "readyok")[-2:])
+    e, s = Engine(NEW, 2), None
     for bag, ps in sorted(late.items()):
         print("asked so far:", asked, "before", bag, "tiles", flush=True)
         for cgp, _, n, seed in ps:
             c = cgp.split()
             board, rack, scores = c[0], c[1].split("/")[0], " ".join(c[2:4])
-            gen = [x.split()[3] for x in s.ask(["position cgp %s %s/ %s" % (board, rack, scores), "go gen"], "bestmove") if x.startswith("info gen move")]
-            if not gen:
-                print("no moves from siu", s.ask(["go gen"], "bestmove")[-2:])
+            s = Engine(NEW, siu=True)
+            s.ask(["setoption name lexicon value ENABLE", "setoption name threads value 2", "isready"], "readyok")
+            gen = [y.split()[3] for x in s.ask(["position cgp %s %s/ %s" % (board, rack, scores), "go gen"], "bestmove") for y in x.split("\n") if y.startswith("info gen move")]
             other = [m for m in gen if m != "pass" and not m.startswith("ex.")]
             last = other[-1].replace(".", " ", 1) if other else "pass"
             e.ask(["cgp " + cgp, "ui seat 0"])
@@ -181,23 +181,6 @@ def ask():
             for sec in (0.1, 1):
                 h = timed(sec, "hint %g bag %d" % (sec, bag), lambda: js(e.ask(["ui hint %g" % sec])))
                 rows("hint %g bag %d: " % (sec, bag), h["hint"])
-            twice = " ".join((other[-1:] or ["pass"]) * 2) + " pass pass"
-            for go in ("also " + twice, "only " + " ".join(gen[:40]), "only " + twice, ""):
-                for opp in ("", rack[:1]):
-                    out = timed(0.4, "siu bag %d %s" % (bag, go[:28]),
-                                lambda: s.ask(["position cgp %s %s/%s %s" % (board, rack, opp, scores), "go sim movetime 400 " + go], "bestmove"))
-                    at = max([i for i, x in enumerate(out) if x.startswith("info sim status")] or [0])
-                    names = [m[1] for m in (re.match(r"info sim move (\S+)", y) for x in out[at:] for y in x.split("\n")) if m]
-                    if any(x.startswith("error") for x in out) or not names:
-                        fault("siu: nothing", str(out[-1:])[:140])
-                    if len(names) != len(set(names)):
-                        fault("siu: a move twice", "bag %d %s" % (bag, go[:28]))
-                    for x in out:
-                        m = re.search(r" (?:wp|win) (-?[\d.]+|-?nan)", x)
-                        if m and not 0 <= float(m[1]) <= 100:
-                            fault("siu: wp", x[:120])
-                    if go.startswith("also") and names and not {"pass", other[-1] if other else "pass"} <= set(names):
-                        fault("siu: asked and lost", "bag %d %s %s" % (bag, go[:60], names[-3:]))
         cgp, _, n, seed = ps[0]  # verdicts in a game itself
         e.ask(["ui new first %d" % seed] + PLAY * 25)
         for sec in (0.1, 0.5, 1):

@@ -5,7 +5,7 @@ case "${JOB}" in
 0) build 346744e tf_old; build 77a2712 tf_new
    for b in tf_old tf_new; do ./$b --lexicon ENABLE.txt "benchsim 0 1 3000" | grep checksum; done
    timeout 1100 python3 -u -X utf8 tools/lab/revh.py same 2>&1 | tee out/same.txt ;;
-8) bash tools/lab/revh2.sh ;;
+8) build 346744e tf_old; build 77a2712 tf_new; timeout 1100 python3 -u -X utf8 tools/lab/revh3.py 2>&1 | sed 's/^/SIU /' ;;
 1) build 77a2712 tf_new; timeout 1100 python3 -u -X utf8 tools/lab/revh.py ask 2>&1 | tee out/ask.txt ;;
 [2-6]) python3 -X utf8 tools/lab/revh.py mutant $((JOB - 2)) 2>&1 | tee out/mutant.txt ;;
 7) git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
