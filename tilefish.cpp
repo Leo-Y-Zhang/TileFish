@@ -7904,8 +7904,8 @@ struct EngineConfig {
   // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it, with 4 more than with 2 or 3
   // (Engine::solves_late).
   int pre = 0;
-  // Searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag.  0: never, and so
-  // it is until the matches of section 25 have ended.
+  // The champion's searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag
+  // (section 25).  0: never; the same options turn it off.
   double out_from = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
@@ -7945,6 +7945,7 @@ struct EngineConfig {
       c.deep_from = 3.0;
       c.sim.wide = 5000;
       c.pre = LateSolver::MOST;
+      c.out_from = 1.0;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -12573,8 +12574,8 @@ inline void App::cmd_selftest(bool quick) {
               "verdict on %d moves within %.3f of a plain calculation, on %d that leave a tile within %.3f, a search within %.3f:%s%s",
               solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], near, said.c_str(), err.c_str()));
   }
-  // 7j. Which searches play out to the end of the game: the champion's of 3 s and more of one thread's time from 13 tiles in the
-  //     bag, all others from 7, unless an option says otherwise; and those with `out_from` from 20.
+  // 7j. Which searches play out to the end of the game: the champion's of 1 s to 3 s of one thread's time from 20 tiles in the
+  //     bag, longer ones from 13, all others from 7, unless an option says otherwise.
   {
     const struct {
       const char* player;
@@ -12608,7 +12609,6 @@ inline void App::cmd_selftest(bool quick) {
         ec.inference = false;
         ec.threads = c.threads;
         ec.include = c.include;
-        if (c.from == 20) ec.out_from = 1.0;
         const Decision D = eng().choose(at[bag], ec);
         ++tested;
         between += bag > 7 && bag <= 20;

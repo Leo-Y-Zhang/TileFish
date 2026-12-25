@@ -1004,6 +1004,8 @@ and `benchendgame` measure speed on fixed positions.
   ([measurements](#speed-next-to-magpie-and-macondo-csw24-december-2026)). On one thread nothing changes.
   In games won that is next to nothing, because endgames were played nearly without a mistake before: 50.013% (50.005 to 50.022)
   over 80,000 games of nothing but endgames at 0.1 s a move ([section 28](experiments/README.md)).
+* **Searches of 1 to 3 seconds of one thread's time play out to the end from 20 tiles in the bag** instead of 7: 50.17% (50.06 to 50.28) over
+  160,000 games at 1 s a move on one thread ([section 25](experiments/README.md)). Shorter and longer ones, hints and reviews are as before.
 
 ## What changed from 2.2 to 2.2.4
 
