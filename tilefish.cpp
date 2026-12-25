@@ -8068,8 +8068,7 @@ class Engine {
   // there is the time for it, by the clock and whatever the number of threads; with 4 tiles, more of one thread's time as well.
   static bool solves_late(const Position& P, const EngineConfig& cfg) {
     return P.bag_n >= 2 && P.bag_n <= cfg.pre && cfg.simulate && cfg.sim.win_objective && cfg.cands.empty() &&
-           cfg.opp_has.n == 0 &&
-           cfg.sim.time_limit * (cfg.asked.empty() ? 1 : std::max(cfg.sim.threads, cfg.threads)) >= LateSolver::SHORTEST &&
+           cfg.opp_has.n == 0 && cfg.sim.time_limit >= LateSolver::SHORTEST &&
            (P.bag_n < 4 || cfg.sim.time_limit * std::max(cfg.sim.threads, cfg.threads) >= LateSolver::FOUR);
   }
 

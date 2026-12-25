@@ -1387,13 +1387,15 @@ function renderHint() {
   const h = hs.h;
   let html = '<div class="panel-head"><span>Hint <span class="dim">' + int(hs.step) + " of 3</span></span><span class=\"dim\">" +
     esc(h.exact ? h.method + ", solved" : h.method + ", " + h.seconds + " s") + "</span></div>";
+  let margin = false;  // some moves are level with the first within the search's margin of error
   html += '<div class="hint-steps"><p class="hint-step">' + esc(hintNudge(h)) + "</p>";
   if (hs.step >= 2) html += '<p class="hint-step where">' + esc(hintWhere(h) || "It is not a play on the board.") + "</p>";
   html += "</div>";
   if (hs.step >= 3) {
     const top = h.moves[0] && isFinite(h.moves[0].win) ? h.moves[0].win : null;
+    margin = h.moves.some((m) => +m.gapMargin > 0.01);
     for (const m of h.moves.slice(0, 5)) {
-      const close = top != null && isFinite(m.win) && top - m.win < 0.01 && m !== h.moves[0];
+      const close = top != null && isFinite(m.win) && top - m.win < Math.max(0.01, +m.gapMargin || 0) && m !== h.moves[0];
       const wp = isFinite(m.win) ? (close ? "≈ " : "") + pct(m.win) : "";
       html += '<button class="hint-row" data-move="' + esc(m.move) + '" title="Put this move on the board"><span>' + esc(moveLabel(m.move)) + '</span><span class="sc">' +
         (m.score ? "+" + int(m.score) : "") + '</span><span class="wp">' + wp + '</span><span class="sub">keeps ' + esc(m.leave || "nothing") +
@@ -1401,7 +1403,7 @@ function renderHint() {
     }
   }
   if (hs.step >= 3 && h.exact && h.line && h.line.length) html += '<p class="coach-line hint-line"><span class="lbl">Best play to the end:</span> ' + lineHtml(h.line, S.turn) + "</p>";
-  html += '<div class="hint-foot"><span>' + (hs.step >= 3 ? (h.exact ? "Solved exactly: the last figure is the end result of each move." : "Win chances are estimates; ≈ marks moves within 1%.") : "Each step tells a little more.") + "</span>" +
+  html += '<div class="hint-foot"><span>' + (hs.step >= 3 ? (h.exact ? "Solved exactly: the last figure is the end result of each move." : "Win chances are estimates; ≈ marks moves within 1%" + (margin ? " or the margin of error." : ".")) : "Each step tells a little more.") + "</span>" +
     (hs.step < 3 ? '<button class="ctl small" id="hint-more">' + (hs.step === 1 ? "Where?" : "Show the moves") + "</button>"
       : !h.exact ? '<button class="link strong" id="hint-longer">Analyse longer</button>' : "") + "</div>";
   box.innerHTML = html;

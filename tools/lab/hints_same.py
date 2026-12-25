@@ -1,41 +1,64 @@
-"""Lab: with a fixed amount of work and a seed, two engines give the same hints, reviews and moves wherever 2 to 7 tiles are not in the bag,
-and the same moves to play everywhere.   hints_same.py OLD NEW"""
-import json, re, subprocess, sys
+"""Lab: with a fixed amount of work and a seed, two engines give the same hints, reviews and moves with 8 tiles or more in the bag and with none,
+and the same moves to play with 2 to 7.   hints_same.py OLD NEW"""
+import json, subprocess, sys
 
-def run(exe, commands):
-    r = subprocess.run([exe, "--lexicon", "ENABLE.txt", "--threads", "1"], input="\n".join(commands) + "\n", stdout=subprocess.PIPE, text=True, timeout=900)
-    return r.stdout
 
-out = {exe: {} for exe in sys.argv[1:3]}
-for exe in out:
-    for seed in range(1, 7):
-        c = ["player champion:iters=300,time=1000,seed=%d,egtime=0.2,pegtime=100" % seed, "ui new first %d" % seed]
-        # a game by the static best move; before each move a hint and the engine's own choice, after it the review of both
-        for n in range(24):
-            c += ["ui seat %d" % (n % 2), "ui state", "ui hint 1000", "go json", "ui moves 7", "ui bot static", "ui seat %d" % (1 - n % 2), "ui bot static", "ui seat %d" % (n % 2)]
-            c += ["ui review %d 1000" % n]
-        text = run(exe, c)
-        kept = []
-        bag = None
-        for line in text.split("\n"):
+class Engine:
+    def __init__(self, exe):
+        self.p = subprocess.Popen([exe, "--lexicon", "ENABLE.txt", "--threads", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+    def say(self, text):
+        self.p.stdin.write(text + "\n")
+        self.p.stdin.flush()
+
+    def ask(self, text):
+        self.say(text)
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError("engine gone at " + text)
             k = line.find("{")
-            if k < 0: continue
-            try: r = json.loads(line[k:])
-            except ValueError: continue
-            if "state" in r: bag = r["state"].get("bag"); continue
-            r.pop("seconds", None)
-            if "hint" in r: r["hint"].pop("seconds", None)
-            kind = "hint" if "hint" in r else "review" if "played" in r else "go" if "moves" in r and "best" in r else "moves"
-            kept.append((kind, bag, json.dumps(r, sort_keys=True)))
-        out[exe][seed] = kept
-old, new = (out[e] for e in sys.argv[1:3])
+            if k >= 0:
+                r = json.loads(line[k:])
+                r.pop("seconds", None)
+                if "hint" in r:
+                    r["hint"].pop("seconds", None)
+                return r
+
+
+def walk(e, seed, count, answers):
+    e.say("player champion:iters=200,time=1000,seed=%d" % seed)
+    st = e.ask("ui new first %d" % seed)["state"]
+    n = 0
+    while not st["over"]:
+        turn, bag = st["turn"], st["bag"]
+        e.ask("ui seat %d" % turn)
+        phase = "none" if bag == 0 else "one" if bag == 1 else "2 to 7" if bag <= 7 else "8 and more"
+        here = []
+        if bag > 1:
+            here += [("hint", e.ask("ui hint 1000")), ("go", e.ask("go json"))]
+        elif bag == 0:
+            here += [("hint", e.ask("ui hint 0 nodes=30000"))]
+        for kind, r in here:
+            answers.append((kind, phase, r))
+        e.ask("ui seat %d" % (1 - turn))
+        st = e.ask("ui bot static")["state"]
+        if bag > 1:
+            answers.append(("review", phase, e.ask("ui review %d 1000" % n)))
+        n += 1
+
+
 count = {}
-for seed in old:
-    assert len(old[seed]) == len(new[seed]), (len(old[seed]), len(new[seed]))
-    for a, b in zip(old[seed], new[seed]):
-        phase = "none" if a[1] == 0 else "one" if a[1] == 1 else "2 to 7" if a[1] is not None and a[1] <= 7 else "8 and more"
-        same = a == b
-        if a[0] == "go" and not same: same = "other numbers" if json.loads(a[2])["best"] == json.loads(b[2])["best"] else "ANOTHER MOVE"
-        key = (a[0], phase, str(same))
-        count[key] = count.get(key, 0) + 1
-for k in sorted(count): print("%-7s bag %-11s same: %-14s %d" % (k + (count[k],)))
+for seed in range(1, 9):
+    both = []
+    for exe in sys.argv[1:3]:
+        e, a = Engine(exe), []
+        walk(e, seed, count, a)
+        e.p.kill()
+        both.append(a)
+    assert len(both[0]) == len(both[1])
+    for a, b in zip(*both):
+        same = "every number" if a == b else "the move, other numbers" if a[0] == "go" and a[2]["best"] == b[2]["best"] else "NO"
+        count[a[:2] + (same,)] = count.get(a[:2] + (same,), 0) + 1
+for k in sorted(count):
+    print("%-7s bag %-11s same: %-24s %d" % (k + (count[k],)))
