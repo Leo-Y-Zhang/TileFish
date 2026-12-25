@@ -1010,6 +1010,10 @@ and `benchendgame` measure speed on fixed positions.
 
 The move Tilefish plays is the same as in 2.2.5.
 
+* **Safari:** the engine no longer stops there with few tiles left in the bag. In a test with Safari's engine (WebKit 26, four threads) it had stopped
+  in 22 of 24 game reviews, when the memory that its threads share grew; since it has all its memory from the start, in none of 24.
+* **The first visit:** *Start game* is always in sight, the free word lists come first, a new visitor meets the level Easy, a tapped tile waits for
+  its square, and the help begins with four lines.
 * **Hints and reviews with 2 to 7 tiles in the bag go by the searches that choose Tilefish's own move.** They used to look at the 30 plays of highest static equity only, so with 2 to 7 tiles
   in the bag a hint could name another play than Tilefish would make, and a review could call Tilefish's own play a mistake.
   In 624 such positions a hint of 0.75 s named another play than Tilefish in the same time in 32% before and in 8% now, as often as Tilefish

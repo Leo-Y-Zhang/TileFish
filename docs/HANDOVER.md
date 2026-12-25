@@ -47,6 +47,8 @@ play-outs first, then the endgame solver, which is asked only who wins (`Endgame
 the same two (`EngineConfig::asked`: such a move stays to the end, tried as often as the best); their win% is `SimCandidate::chance`, which the order goes by. Between 1 and 3 s of thread time play-outs go to the end from 20 tiles in the bag
 (`EngineConfig::out_from`; section 25, on since 25 December). The endgame solvers
 of many threads share what they may remember (`EndgameSolver::share`): with 8 threads the browser build used to reach its 1 GB after a few games; `web/memory.js` checks it.
+In Safari that memory must never grow while threads run (22 of 24 reviews stopped with `std::bad_alloc` or a read out of bounds, December 2026): `web/worker.js` gives it
+all at the start there, and `web/webkit.js` checks it.
 
 **23 December: the search for the best play rewritten (2.6 to 3.8 times as fast, the same play).**
 `MoveGen::generate_best`, which play-outs call all the time, gives bit for bit what it gave
