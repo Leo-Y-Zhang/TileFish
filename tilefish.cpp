@@ -161,9 +161,9 @@ inline double steady_s() {
 // The clock every search looks at.  A search told to stop (g_stopped: when, by steady_s; 0: it was not)
 // sees it run a billion times as fast from then on, so that all its time limits are over at once.
 inline std::atomic<double> g_stopped{0};
-// work(0) to work(n - 1), side by side: the last of them on the thread that asks, each other one on a thread of its own.  The system may
-// give fewer threads than that (Safari does, in the middle of a long search): then the thread that asks does the rest, one after
-// another.  Whatever happens, no thread is left running: a std::thread that is destroyed while it runs ends the program.
+// work(0) to work(n - 1), side by side: the last of them on the thread that asks, each other one on a thread of its own.  If the system
+// gives fewer threads than that, the thread that asks does the rest, one after another, and no thread is left running: a std::thread
+// that is destroyed while it runs ends the program.
 inline int g_most_threads = 1 << 30;  // for the self-test: the system gives no more at a time
 template <class Work>
 void side_by_side(int n, const Work& work) {
@@ -11829,6 +11829,18 @@ inline void App::cmd_selftest(bool quick) {
       same += eq;
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
+  }
+  // The system may refuse a thread at any moment.
+  {
+    bool once = true;
+    for (const int most : {0, 1, 3}) {
+      g_most_threads = most;
+      std::atomic<int> done[4] = {};
+      side_by_side(4, [&](int k) { done[k].fetch_add(1); });
+      for (const auto& d : done) once = once && d.load() == 1;
+    }
+    g_most_threads = 1 << 30;
+    check(once, "work for four threads is done, each part once, when the system gives fewer or none");
   }
   // One solver after another endgame with other tiles: what it remembers of a rack must not serve for a different one.
   {

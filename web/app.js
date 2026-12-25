@@ -2168,7 +2168,7 @@ async function analyseGame(sec, keep) {
     for (let tries = 1; !r; tries++) {
       try { r = await ui("review " + todo[i] + " " + secsFor(sec)); } catch (e) {
         if (my !== epoch || !/engine stopped/.test(e.message)) return;
-        // Safari can refuse the engine memory.  A fresh one goes on at the same move; a move that stops it twice stays without a verdict.
+        // A fresh engine goes on at the same move; a move that stops it twice stays without a verdict.
         $("banner").hidden = true;
         try { if (!(await restartEngine())) return; } catch (err) { return engineFailed(err.message); }
         my = epoch;

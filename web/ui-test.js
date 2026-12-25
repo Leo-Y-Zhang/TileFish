@@ -439,7 +439,7 @@ async function firstVisit(browser, base) {
     await waitFor(q, "linked game review judgements", () => q.waitForFunction(() => G && G.mode === "review" && S && S.history.length > 0 && !analysing && unjudged().length === 0, null, { timeout: 240000 }));
     check(await q.evaluate(() => S.history.length) === judged[1] && (await q.evaluate(() => location.hash)) === "", "the link opens the same game, judged, and clears the address");
 
-    // The engine stops in the middle of a review (Safari can refuse it memory): the review goes on by itself.
+    // The engine stops in the middle of a review: the review goes on by itself.
     await q.evaluate(() => {
       window.stops = 0;
       const plain = window.call;

@@ -46,7 +46,8 @@ Read `docs/HANDOVER.md` before engine or experiment work. Since version 2.2.6 Ti
   game, the review, a game link, the puzzles and the board editor; needs
   `npm install --no-save playwright@1.56.1`, or the preinstalled one with
   `NODE_PATH=/opt/node22/lib/node_modules`; CI runs it with the runner's Chrome), then try it: `python3 -m http.server -d web/dist` and open
-  http://localhost:8000 (Playwright with the preinstalled Chromium works headless).
+  http://localhost:8000 (Playwright with the preinstalled Chromium works headless). `node web/webkit.js` asks Safari's
+  engine for the solvers' answers (Ubuntu 24.04 or macOS): when a memory shared by threads grows, that engine stops.
 - `web/build.sh` versions every file the page loads; never hand-edit `web/dist`. It makes
   two engines: `tilefish.js` (one core) and `tilefish-mt.js` (a search thread per core,
   up to 8). `web/coi-sw.js` makes the page cross-origin isolated so the second can run (and keeps
