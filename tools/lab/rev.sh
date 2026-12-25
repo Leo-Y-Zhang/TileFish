@@ -14,5 +14,5 @@ g++ -O2 -std=c++17 -pthread tilefish.cpp -o tilefish || exit 1
 pip install -q pytest 2>/dev/null || pip install -q --break-system-packages pytest
 ./tilefish --threads 2 "selftest quick" > st.txt 2>&1; a=$?; grep -E "FAIL|brute-force" st.txt | head -5
 python3 -m pytest -q tools/test_siu.py -k fixed_time 2>&1 | tail -3; b=${PIPESTATUS[0]}
-python3 -m pytest -q tools/test_output.py -k report 2>&1 | tail -3; c=${PIPESTATUS[0]}
+python3 tools/test_output.py ./tilefish -k report 2>&1 | tail -3; c=${PIPESTATUS[0]}
 echo "RESULT job $JOB: selftest $a, SIU $b, report $c (0 is good; job 1 has to fail SIU, job 2 report, job 3 the self-test)"
