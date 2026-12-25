@@ -9453,6 +9453,19 @@ struct App {
   // Folders that hold Tilefish's own data files (the current one, then the program's).
   std::vector<std::string> data_dirs{""};
 
+  // The two editions players bring themselves, by the name of the file (CSW2024.txt is CSW24 too), and how many words they have.
+  struct Edition {
+    const char* name;
+    const char* year;  // the other way to write it
+    const char* title;
+    size_t words;
+  };
+  static const Edition* edition(const std::string& list) {
+    static const Edition known[] = {{"CSW24", "CSW2024", "Collins 2024", 280887}, {"NWL23", "NWL2023", "NWL 2023", 196601}};
+    for (const Edition& e : known)
+      if (starts_with(to_upper(list), e.name) || starts_with(to_upper(list), e.year)) return &e;
+    return nullptr;
+  }
   bool load_lexicon(const std::string& path, bool auto_data) {
     std::string err;
     const double t0 = now_s();
@@ -9467,6 +9480,9 @@ struct App {
     engine.reset();
     std::cout << fmt("lexicon %s: %zu words, %zu graph nodes, %s in %.1fs\n", lex.name.c_str(), lex.nwords, lex.nodes.size(),
                      kwg ? "loaded" : "built", now_s() - t0);
+    const Edition* const ed = edition(lex.name);
+    if (ed && lex.nwords != ed->words)
+      std::cout << fmt("note: %s has %zu words and this file %zu: it may be another edition, or not complete\n", ed->title, ed->words, lex.nwords);
     if (auto_data) {
       std::string stem = path;
       const size_t dot = stem.find_last_of('.');
@@ -9477,11 +9493,7 @@ struct App {
       // player's own copy of CSW24, saved as CSW24.txt or CSW2024.txt, say) in the current
       // folder or the program's.
       std::vector<std::string> stems{stem};
-      std::string canon = to_upper(lex.name);
-      if (starts_with(canon, "CSW24") || starts_with(canon, "CSW2024")) canon = "CSW24";
-      else if (starts_with(canon, "NWL23") || starts_with(canon, "NWL2023")) canon = "NWL23";
-      else canon = lex.name;
-      for (const std::string& dir : data_dirs) stems.push_back(dir + canon);
+      for (const std::string& dir : data_dirs) stems.push_back(dir + (ed ? ed->name : lex.name));
       bool leaves_found = false, win_found = false;
       for (const std::string& st : stems) {
         for (const char* ext : {".leaves", ".klv2", ".klv"}) {

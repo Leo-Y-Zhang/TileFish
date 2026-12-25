@@ -84,6 +84,11 @@ jobs:
           ./tilefish --threads 1 --lexicon mine/CSW24.txt "quit" | tee own-csw.txt
           grep -q "leave values: .*CSW24.klv2" own-csw.txt
           grep -q "win model from CSW24.win" own-csw.txt
+          # It is told that the edition has another number of words; a list that comes with Tilefish gets no such note.
+          grep -q "^note: NWL 2023 has 196601 words and this file 168551" own-nwl.txt
+          grep -q "^note: Collins 2024 has 280887 words and this file 168551" own-csw.txt
+          ./tilefish --threads 1 --lexicon ENABLE.txt "quit" | tee own-none.txt
+          test "$(grep -c "^note:" own-none.txt)" = 0
       - name: The three word lists are letter for letter the ones that were checked
         # A changed letter leaves the number of words as it was. A list changed on purpose needs its new checksum here.
         if: runner.os == 'Linux'

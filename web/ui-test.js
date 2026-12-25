@@ -519,7 +519,8 @@ async function offline(browser) {
       "NWL 2023 is not provided: the start card offers to load your own copy");
     await p.setInputFiles("#own-file", { name: "my-nwl.txt", mimeType: "text/plain", buffer: fs.readFileSync(path.join(__dirname, "..", "ENABLE.txt")) });
     await waitFor(p, "own word list compiled", () => p.waitForFunction(() => /is ready: 168,551 words/.test(document.getElementById("own-status").textContent), null, { timeout: 120000 }));
-    check(true, "your own copy is read, compiled and kept on this device (168,551 words)");
+    check(await p.evaluate(() => /NWL 2023 has 196,601 words and this file 168,551: it may be another edition, or not complete\.$/.test(document.getElementById("own-status").textContent)),
+      "your own copy is read, compiled and kept on this device (168,551 words), and the page says that the edition has another number of words");
     await p.click('#start [data-name="rules"] [data-v="checked"]');
     await p.click('#start [data-name="clock"] [data-v="0"]');
     await p.click("#btn-start");
