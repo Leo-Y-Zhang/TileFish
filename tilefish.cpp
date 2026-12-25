@@ -5658,7 +5658,7 @@ struct EndgameParams {
   double time_limit = 10.0;
   int max_depth = 40;
   int tt_bits = 20;  // 2^20 entries x 24 bytes = 24 MB
-  int threads = 1;   // Lazy SMP: helpers share the transposition table
+  int threads = 1;   // workers that search the same tree together
   bool verbose = false;
   // A budget in search nodes instead of seconds (0: none).  Such a solve runs on one thread
   // from an empty table with a fixed salt, so whether it finishes, and what it finds, depend
@@ -5671,6 +5671,7 @@ struct EndgameParams {
   // For a caller who wants to know who wins, not by how much (LateSolver): the side to move is `lead` points ahead, and the
   // search ends when after d plies it would end decided[d] points ahead or behind (the last one: after more plies, too).
   // Values further from a draw than decided[1] are bounds only, and there is no line of play.  decided[0] = 0: off.
+  // Such a search is short and runs on one thread.
   int lead = 0;
   std::array<int, 8> decided{};
   long work = 0;  // the search ends after so many nodes, too (0: any number); unlike max_nodes this changes nothing else
@@ -5685,6 +5686,7 @@ struct EndgameResult {
   int depth = -1;        // deepest completed iteration (0: greedy play-out estimate only)
   long nodes = 0;
   double seconds = 0;
+  int threads = 1;  // that took part: a short solve needs no help
   std::vector<Move> pv;
   std::vector<std::pair<Move, int>> root;  // root moves with their (last completed) values
 };
@@ -5703,7 +5705,7 @@ class EndgameSolver {
   void resize_tt(int bits) {
     if (bits == tt_bits_ && !tt_.empty()) return;
     tt_bits_ = bits;
-    tt_.assign((size_t)1 << bits, TTE());
+    tt_.assign((size_t)1 << bits, Slot());
     tt_mask_ = ((u64)1 << bits) - 1;
   }
 
@@ -5713,7 +5715,7 @@ class EndgameSolver {
   int check_move_source(const Board& b0, const Rack& me, const Rack& opp, Rng& rng, int lines) {
     set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start(0, share(1));
+    workers_[0]->start(share(1));
     Worker& w = *workers_[0];
     MoveGen full(lex_, nullptr);
     int bad = 0;
@@ -5762,7 +5764,7 @@ class EndgameSolver {
   int check_long_list(const Board& b, const Rack& me, const Rack& opp, Rng& rng, int times) {
     set_racks(me, opp, nullptr);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start(0, share(1));
+    workers_[0]->start(share(1));
     Worker& w = *workers_[0];
     const State s = start(b);
     list_both(w, s, 0);
@@ -5790,7 +5792,7 @@ class EndgameSolver {
   void best_plays(const Board& b, const Rack& hand, const Rack& pool, const MoveGen& gen, int bag, size_t k, std::vector<Move>& out) {
     set_racks(hand, Rack(), &pool);
     if (workers_.empty()) workers_.emplace_back(new Worker(lex_));
-    workers_[0]->start(0, share(1));
+    workers_[0]->start(share(1));
     Worker& w = *workers_[0];
     const State s = start(b);
     moves(w, s, 0, w.moved);
@@ -5831,6 +5833,11 @@ class EndgameSolver {
     if (out.size() > k) out.pop_back();
   }
 
+  // Test hook: what happens seldom with several workers, all the time.  1: every move counts as one that another worker is
+  // at; 2: the best four moves at the root come in the wrong order, so that the workers find better ones for each other.
+  // Neither may change what a solve proves.  0: as usual.
+  void set_trial(int trial) { trial_ = trial; }
+
   // `me` is the side to move.
   EndgameResult solve(const Board& b, const Rack& me, const Rack& opp, int zeros, const EndgameParams& p) {
     EndgameResult R;
@@ -5838,10 +5845,10 @@ class EndgameSolver {
     const bool fixed = p.max_nodes > 0;
     deadline_ = fixed ? 1e300 : t0 + p.time_limit;
     max_nodes_ = p.max_nodes > 0 ? p.max_nodes : p.work;
-    stop_.store(false);
+    done_.store(0);
     resize_tt(p.tt_bits > 0 ? p.tt_bits : default_bits_);
     if (fixed) {  // nothing from earlier solves: the table empty, the salt and generation fixed
-      std::fill(tt_.begin(), tt_.end(), TTE());
+      std::fill(tt_.begin(), tt_.end(), Slot());
       salt_ = 0x9E3779B97F4A7C15ULL;
       gen_ = 1;
     } else if (p.fresh || !solves_) {
@@ -5850,18 +5857,29 @@ class EndgameSolver {
     }
     set_racks(me, opp, p.pool);
     const State root = start(b);
-    const int nthreads = fixed ? 1 : std::max(1, p.threads);
+    const int nthreads = fixed || p.decided[0] ? 1 : std::max(1, p.threads);
     while ((int)workers_.size() < nthreads) workers_.emplace_back(new Worker(lex_));
-    for (int i = 0; i < nthreads; ++i) workers_[i]->start(i, share(nthreads));
+    for (int i = 0; i < nthreads; ++i) workers_[i]->start(share(nthreads));
+    sharing_ = trial_ == 1;
+    if ((nthreads > 1 || trial_) && !busy_) busy_.reset(new std::atomic<u64>[BUSY]());
     std::vector<std::thread> helpers;
-    for (int i = 1; i < nthreads; ++i)
-      helpers.emplace_back([&, i]() {
-        EndgameResult dummy;
-        root_search(*workers_[i], root, zeros, p, dummy, t0);
-      });
-    root_search(*workers_[0], root, zeros, p, R, t0);
-    stop_.store(true);
+    const std::function<void()> get_help = [&]() {
+      sharing_ = true;
+      try {
+        for (int i = 1; i < nthreads; ++i) helpers.emplace_back([&, i]() { deepen(*workers_[i], root, zeros, p, t0, nullptr); });
+      } catch (const std::system_error&) {  // the system has no more threads: those that it gave do the work
+      }
+    };
+    const bool estimated = root_search(*workers_[0], root, zeros, p);
+    deepen(*workers_[0], root, zeros, p, t0, nthreads > 1 ? &get_help : nullptr);
+    finish(STOPPED);
     for (auto& h : helpers) h.join();
+    R.depth = round_.depth ? round_.depth : estimated ? 0 : -1;
+    R.solved = round_.solved;
+    R.best = as_move(root.b, round_.best);
+    R.value = round_.value;
+    for (size_t i = 0; i < round_.root.size() && !p.decided[0]; ++i) R.root.push_back({as_move(root.b, round_.root[i]), round_.vals[i]});
+    R.threads = 1 + (int)helpers.size();
     R.nodes = 0;
     for (int i = 0; i < nthreads; ++i) R.nodes += workers_[i]->nodes;
     R.seconds = now_s() - t0;
@@ -5879,7 +5897,6 @@ class EndgameSolver {
   static constexpr int MARGIN[3] = {-1, 12, 8}, ROOT_MARGIN = 30;
 
   struct TTE {
-    u64 check = 0;  // key ^ digest(data): torn concurrent writes fail verification
     i16 value = 0;
     u8 depth = 0;
     u8 flag = 0;  // 0 empty, 1 exact, 2 lower bound, 3 upper bound
@@ -5888,6 +5905,21 @@ class EndgameSolver {
     u32 word = 0;
     i16 score = 0;
     signed char blank = -1, blank2 = -1;
+  };
+  // An entry as it is in the table.  Threads write there without a lock: what two of them wrote in part fails the check.
+  struct Slot {
+    std::atomic<u64> check{0}, a{0}, b{0};  // key ^ digest(a, b), and the data (both 0: empty)
+    Slot() = default;
+    Slot(const Slot& s) { *this = s; }
+    Slot& operator=(const Slot& s) {
+      put(s.check.load(std::memory_order_relaxed), s.a.load(std::memory_order_relaxed), s.b.load(std::memory_order_relaxed));
+      return *this;
+    }
+    void put(u64 c, u64 x, u64 y) {
+      check.store(c, std::memory_order_relaxed);
+      a.store(x, std::memory_order_relaxed);
+      b.store(y, std::memory_order_relaxed);
+    }
   };
   enum { F_EXACT = 1, F_LOWER = 2, F_UPPER = 3 };
   static constexpr u8 DEPTH_EXACT = 255;
@@ -5928,9 +5960,10 @@ class EndgameSolver {
       std::vector<u8> number;
     } groups[2];
     u32 killer[PLIES][2];
+    std::vector<Play> later[PLIES];  // moves that another worker was at
     long nodes = 0;
     u32 ticks = 0;  // the clock is read after 32 of these: a node, a step of a play-out, a quarter of a list, an estimate
-    int id = 0;
+    int depth = 1;  // of the iteration it is at
     explicit Worker(const Lexicon* l) : gen(l, nullptr), at(PLIES) {
       sets.reserve(MAX_SETS + 256);  // they stay where they are
       forget();
@@ -5940,11 +5973,11 @@ class EndgameSolver {
       lists.assign((size_t)1 << 13, List());
       nlists = 0;
     }
-    void start(int number, size_t share) {
-      id = number;
+    void start(size_t share) {
       max_plays = share > 1 ? MAX_PLAYS / share / 16 * 15 : MAX_PLAYS;  // the lists end below a power of two as well
       gen.remember(share);
       nodes = 0;
+      depth = 1;
       std::memset(killer, 0, sizeof killer);
       if (sets.size() > MAX_SETS || set_at.empty()) {
         sets.clear();
@@ -5968,12 +6001,35 @@ class EndgameSolver {
   u64 unit_[NLET] = {};     // what a tile adds to Play::used: four bits for every different one of both racks (14 at most, 16 fit)
   int shift_[NLET] = {};    // and where these are
   u64 pool_key_ = 0;        // for which tiles that is
-  std::vector<TTE> tt_;
+  std::vector<Slot> tt_;
   u64 tt_mask_ = 0;
   int tt_bits_ = 0;
   double deadline_ = 0;
   long max_nodes_ = 0;
-  std::atomic<bool> stop_{false};
+  std::atomic<int> done_{0};  // the depth of the last iteration that a worker has finished: the others leave it
+  static constexpr int STOPPED = 1 << 30;  // in `done_`: they leave every iteration
+  // What the workers know of the root's moves: their order and values after the last finished iteration, and the best move
+  // that one of them has found in the next.
+  struct Round {
+    std::mutex lock;
+    std::vector<Play> root;
+    std::vector<int> vals;
+    Play best;
+    int value = 0, depth = 0;
+    bool solved = false;
+    size_t found = 0;  // place in `root`
+    int found_value = 0, found_depth = 0;
+    bool found_exact = false;
+    std::atomic<unsigned> news{1};  // goes up with every move found, so that nobody has to take the lock to learn that there is none
+  } round_;
+  // The moves that are being searched, by position and move, when there are several workers.  One that comes to such a move
+  // does the others first, and then finds the answer in the table (after Kerrigan's simplified ABDADA).  This is only a
+  // hint, so that one place for each will do.
+  static constexpr size_t BUSY = 4096;
+  std::unique_ptr<std::atomic<u64>[]> busy_;
+  bool sharing_ = false;
+  int trial_ = 0;  // see set_trial
+  static constexpr double SHARE_AFTER = 0.0003;  // seconds of a solve before others help: starting a thread takes about 0.05 ms
   u64 salt_ = 0, solves_ = 0;
   u8 gen_ = 0;
   int default_bits_ = 20;
@@ -5981,7 +6037,7 @@ class EndgameSolver {
   void set_racks(const Rack& me, const Rack& opp, const Rack* pool) {
     rack_[0] = me;
     rack_[1] = opp;
-    pool_key_ = 0;
+    pool_key_ = ~0ull;  // not 0: `choices` would then take two As for one blank, if there are no other tiles
     for (int L = 0, k = 0; L < NLET; ++L) {
       const bool there = me.c[L] || opp.c[L] || (pool && pool->c[L]);
       shift_[L] = there ? 4 * k++ : 0;
@@ -6176,19 +6232,27 @@ class EndgameSolver {
     s.face[side] -= p.face;
   }
 
-  static u64 digest(const TTE& e) {
-    const u64 a = (u64)(u16)e.value | (u64)e.depth << 16 | (u64)e.flag << 24 | (u64)e.line << 32 | (u64)e.lo << 40 | (u64)e.hi << 48;
-    const u64 b = (u64)e.word | (u64)(u16)e.score << 32 | (u64)(u8)e.blank << 48 | (u64)(u8)e.blank2 << 56;
-    return mix64(a ^ mix64(b));
+  static u64 digest(u64 a, u64 b) { return mix64(a ^ mix64(b)); }
+  static bool read(const Slot& slot, u64 key, TTE& e) {
+    const u64 a = slot.a.load(std::memory_order_relaxed), b = slot.b.load(std::memory_order_relaxed);
+    e.value = (i16)(u16)a;
+    e.depth = (u8)(a >> 16);
+    e.flag = (u8)(a >> 24);
+    e.gen = (u8)(a >> 32);
+    e.line = (u8)(a >> 40);
+    e.lo = (u8)(a >> 48);
+    e.hi = (u8)(a >> 56);
+    e.word = (u32)b;
+    e.score = (i16)(u16)(b >> 32);
+    e.blank = (signed char)(u8)(b >> 48);
+    e.blank2 = (signed char)(u8)(b >> 56);
+    return e.flag != 0 && (slot.check.load(std::memory_order_relaxed) ^ digest(a, b)) == key;
   }
-  bool probe(u64 key, TTE& out) const {
-    out = tt_[key & tt_mask_];
-    return out.flag != 0 && (out.check ^ digest(out)) == key;
-  }
+  bool probe(u64 key, TTE& out) const { return read(tt_[key & tt_mask_], key, out); }
   void store(u64 key, int value, u8 depth, u8 flag, const Play* m) {
-    TTE& slot = tt_[key & tt_mask_];
-    const TTE old = slot;
-    const bool old_ok = old.flag != 0 && (old.check ^ digest(old)) == key;
+    Slot& slot = tt_[key & tt_mask_];
+    TTE old;
+    const bool old_ok = read(slot, key, old);
     if (old_ok && old.depth == DEPTH_EXACT && depth != DEPTH_EXACT) return;  // keep proven results
     // Play-out estimates at the leaves are plentiful: they never evict a searched
     // entry (a bound or a best move) written during this solve.
@@ -6207,8 +6271,9 @@ class EndgameSolver {
       e.blank = m->blank;
       e.blank2 = m->blank2;
     }
-    e.check = key ^ digest(e);
-    slot = e;
+    const u64 a = (u64)(u16)e.value | (u64)e.depth << 16 | (u64)e.flag << 24 | (u64)e.gen << 32 | (u64)e.line << 40 | (u64)e.lo << 48 | (u64)e.hi << 56;
+    const u64 b = (u64)e.word | (u64)(u16)e.score << 32 | (u64)(u8)e.blank << 48 | (u64)(u8)e.blank2 << 56;
+    slot.put(key ^ digest(a, b), a, b);
   }
   // The move of an entry; false if it has none that can be made here.
   bool unpack(const State& s, int side, const TTE& e, Play& p) const {
@@ -6249,7 +6314,7 @@ class EndgameSolver {
 
   // Leaf estimate at the depth limit: both sides in turn play their highest-scoring
   // play (going out first) until the game ends; returns the spread gained by `side`.
-  // Once the search is stopped the value is meaningless (callers check stop_).
+  // Once the search is stopped the value is meaningless (callers check `stopped`).
   int greedy_playout(Worker& w, const State& from, State& s, int side0, int passes, int zeros) {
     s = from;
     int side = side0, spread = 0;
@@ -6394,21 +6459,36 @@ class EndgameSolver {
     return spread + face[1] - face[0];
   }
 
+  void finish(int depth) {
+    int was = done_.load();
+    while (was < depth && !done_.compare_exchange_weak(was, depth)) {
+    }
+  }
+  // Whether the worker's iteration is over: the time is up, or another one has finished it.
+  bool stopped(const Worker& w) const { return done_.load(std::memory_order_relaxed) >= w.depth; }
   bool out_of_time(Worker& w) {
-    if (stop_.load(std::memory_order_relaxed)) return true;
+    if (stopped(w)) return true;
     if (max_nodes_ && w.nodes >= max_nodes_) {
-      stop_.store(true);
+      finish(STOPPED);
       return true;
     }
     if (++w.ticks >= 32) {
       w.ticks = 0;
       if (now_s() > deadline_) {
-        stop_.store(true);
+        finish(STOPPED);
         return true;
       }
     }
     return false;
   }
+
+  std::atomic<u64>& busy(u64 id) const { return busy_[(size_t)(id >> 40) % BUSY]; }
+  bool is_busy(u64 id) const { return busy(id).load(std::memory_order_relaxed) == id || trial_ == 1; }
+  void begin(u64 id) const {
+    u64 none = 0;
+    busy(id).compare_exchange_strong(none, id, std::memory_order_relaxed);
+  }
+  void end(u64 id) const { busy(id).compare_exchange_strong(id, 0, std::memory_order_relaxed); }
 
   static u32 hash_of(const Play& p) {
     return (u32)(mix64((u64)p.word << 24 | (u64)p.line << 16 | (u64)p.lo << 8 | (u64)((p.blank + 1) * 16 + p.blank2 + 1)) >> 32) | 1u;
@@ -6457,7 +6537,7 @@ class EndgameSolver {
     if (depth <= 0 || ply >= PLIES - 2) {
       exact = false;
       const int v = greedy_playout(w, s, w.at[ply + 1], side, passes, zeros);
-      if (!stop_.load(std::memory_order_relaxed)) store(key, v, 0, F_EXACT, nullptr);
+      if (!stopped(w)) store(key, v, 0, F_EXACT, nullptr);
       return v;
     }
     const int alpha0 = alpha;
@@ -6467,17 +6547,26 @@ class EndgameSolver {
     bool all_exact = true;
     int searched = 0;
     bool cut = false;
-    auto consider = [&](const Play& m) {
+    std::vector<Play>& later = w.later[ply];
+    later.clear();
+    auto consider = [&](const Play& m, bool wait) {  // wait: not now if another worker is at it
       bool ex = true;
       int v;
-      if (searched == 0) {
+      if (searched == 0) {  // the first move they search together
         v = child_value(w, side, passes, zeros, m, depth, alpha, beta, ply, ex);
       } else {
+        const u64 id = sharing_ ? key ^ mix64(hash_of(m)) : 0;
+        if (sharing_ && wait && is_busy(id)) {
+          later.push_back(m);
+          return;
+        }
+        if (sharing_) begin(id);
         v = child_value(w, side, passes, zeros, m, depth, alpha, alpha + 1, ply, ex);
-        if (!stop_.load(std::memory_order_relaxed) && v > alpha && v < beta)
+        if (!stopped(w) && v > alpha && v < beta)
           v = child_value(w, side, passes, zeros, m, depth, alpha, beta, ply, ex);
+        if (sharing_) end(id);
       }
-      if (stop_.load(std::memory_order_relaxed)) return;
+      if (stopped(w)) return;
       ++searched;
       all_exact &= ex;
       if (v > best) {
@@ -6500,8 +6589,8 @@ class EndgameSolver {
     // First the move that was best here before, or else the one a greedy player makes: it often settles the matter, and
     // finding it takes less than listing all moves.
     if (!have_tt) have_tt = greedy(w, s, side, ttm) >= 0;
-    if (have_tt) consider(Play(ttm));
-    if (!cut && !stop_.load(std::memory_order_relaxed)) {
+    if (have_tt) consider(Play(ttm), true);
+    if (!cut && !stopped(w)) {
       std::vector<Play>& mv = w.tried[ply];
       moves(w, s, side, mv);
       put_in_order(w, s, side, ply, mv);
@@ -6523,7 +6612,7 @@ class EndgameSolver {
             mv[n] = mv[j];
             mv[n++].order = (i16)e;
           }
-          if (stop_.load(std::memory_order_relaxed)) break;
+          if (stopped(w)) break;
           mv.resize(n);
           std::sort(mv.begin() + (long)i, mv.end(), goes_first);
           if (i >= mv.size()) break;
@@ -6534,8 +6623,8 @@ class EndgameSolver {
             best = std::max(best, alpha);
             break;
           }
-          consider(Play(mv[i]));
-          if (stop_.load(std::memory_order_relaxed)) break;
+          consider(Play(mv[i]), true);
+          if (stopped(w)) break;
           continue;
         }
         // The first few one by one, as one of them often settles it; then the rest at once.
@@ -6543,11 +6632,19 @@ class EndgameSolver {
         else if (i == 3) std::sort(mv.begin() + 3, mv.end(), goes_first);
         const Play m = mv[i];
         if (have_tt && same(m, ttm)) continue;
-        consider(m);
-        if (stop_.load(std::memory_order_relaxed)) break;
+        consider(m, true);
+        if (stopped(w)) break;
+      }
+      for (size_t i = 0; i < later.size() && !cut && !stopped(w); ++i) {
+        if (margin >= 0 && later[i].order + margin <= alpha) {
+          all_exact = false;
+          best = std::max(best, alpha);
+          continue;
+        }
+        consider(Play(later[i]), false);
       }
     }
-    if (stop_.load(std::memory_order_relaxed)) {
+    if (stopped(w)) {
       exact = false;
       return best > -100000 ? best : 0;
     }
@@ -6577,12 +6674,10 @@ class EndgameSolver {
     mv.push_back(pass);
   }
 
-  // Iterative deepening at the root: one ply, two, four, six and so on, since an odd depth costs about as much as the next
-  // even one and says less (MAGPIE's solver takes these steps too).  Worker 0 reports results; helpers only feed the
-  // shared table (odd helpers search one ply deeper to diversify).
-  void root_search(Worker& w, const State& at, int zeros, const EndgameParams& p, EndgameResult& R, double t0) {
-    w.at[0] = at;
-    std::vector<Play> root;
+  // The moves at the root in the order of their estimates, for the first iteration, and a first value.  False: there was no
+  // time for that.
+  bool root_search(Worker& w, const State& at, int zeros, const EndgameParams& p) {
+    std::vector<Play>& root = round_.root;
     moves(w, at, 0, root);
     put_in_order(w, at, 0, -1, root);
     list_both(w, at, 0);
@@ -6596,34 +6691,64 @@ class EndgameSolver {
       root[i].order = (i16)estimate(w, at, 0, root[i], proven);
     }
     std::sort(root.begin(), root.end(), goes_first);
-    std::vector<int> vals(root.size(), 0);
-    Play best = root[0];
-    int best_val = root[0].order;  // the estimate, should there be no time for more
+    round_.vals.assign(root.size(), 0);
+    round_.best = root[0];
+    round_.value = root[0].order;  // the estimate, should there be no time for more
+    round_.depth = round_.found_depth = 0;
+    round_.solved = false;
     // Depth 0: both sides play greedily to the end.  A first estimate of the value,
     // for when not even one ply of search fits in the time limit.  If no more than that is asked for (the pre-endgame's
     // first pass), the best of the estimates of all moves serves: it says more and is there already.
-    const bool who = p.decided[0] > 0;  // who wins is all that is asked
-    if (w.id == 0 && (p.max_depth == 0 || who)) {
-      if (!stop_.load()) R.depth = 0;
-    } else if (w.id == 0) {
+    if (p.max_depth > 0 && !p.decided[0]) {
       const int v = greedy_playout(w, at, w.at[1], 0, 0, zeros);
-      if (!stop_.load()) {
-        best_val = v;
-        R.depth = 0;
-      }
+      if (!stopped(w)) round_.value = v;
     }
-    const int start_depth = 1 + (w.id & 1);
-    const auto beyond_doubt = [&](int depth) { return who && std::abs(p.lead + best_val) >= p.decided[(size_t)std::min(depth, 7)]; };
-    for (int depth = start_depth, done = 0; depth <= p.max_depth && !beyond_doubt(done); done = depth, depth += depth < 2 ? 1 : 2) {
-      int alpha = who ? -p.lead - p.decided[1] - 1 : -100000;
-      const int beta = who ? -p.lead + p.decided[1] + 1 : 100000;
-      bool all_exact = true;
-      int it_best = -1, it_val = -100000;
-      std::vector<int> nv(root.size(), -100000);
-      bool finished = true;
+    return !stopped(w);
+  }
+
+  // Iterative deepening at the root: one ply, two, four, six and so on, since an odd depth costs about as much as the next
+  // even one and says less (MAGPIE's solver takes these steps too).  All workers are at the same iteration: when one has
+  // finished it the others leave it, and all begin the next with its order of the moves.
+  void deepen(Worker& w, const State& at, int zeros, const EndgameParams& p, double t0, const std::function<void()>* get_help) {
+    const bool who = p.decided[0] > 0;  // who wins is all that is asked
+    const int low = who ? -p.lead - p.decided[1] - 1 : -100000, beta = who ? -p.lead + p.decided[1] + 1 : 100000;
+    w.at[0] = at;
+    std::vector<Play> root;
+    std::vector<int> nv;
+    std::vector<size_t> later;
+    for (;;) {
+      {
+        const std::lock_guard<std::mutex> hold(round_.lock);
+        w.depth = round_.depth + (round_.depth < 2 ? 1 : 2);
+        if (round_.solved || w.depth > p.max_depth) return;
+        if (who && std::abs(p.lead + round_.value) >= p.decided[(size_t)std::min(round_.depth, 7)]) return;  // beyond doubt
+        root = round_.root;
+      }
+      if (get_help && now_s() - t0 > SHARE_AFTER) {
+        (*get_help)();
+        get_help = nullptr;
+      }
+      const int depth = w.depth;
+      int alpha = low, it_best = -1, it_val = -100000;
+      bool all_exact = true, best_exact = true;
+      nv.assign(root.size(), it_val);
+      unsigned seen = 0;
+      later.clear();
       const int margin = depth <= 2 ? MARGIN[depth] : depth <= 4 ? ROOT_MARGIN : -1;
-      for (size_t i = 0; i < root.size(); ++i) {
+      for (size_t k = 0; k < root.size() + later.size(); ++k) {
+        const size_t i = k < root.size() ? k : later[k - root.size()];
         const Play& m = root[i];
+        // Has another worker found a better one?  Not asked under the lock for every move: with both blanks there are up to
+        // 60,000 of them, nearly all skipped.  News that is seen a little late costs time, nothing else.
+        if (i && round_.news.load(std::memory_order_relaxed) != seen) {
+          const std::lock_guard<std::mutex> hold(round_.lock);
+          seen = round_.news.load(std::memory_order_relaxed);
+          if (round_.found_depth == depth && round_.found_value > alpha) {
+            alpha = it_val = round_.found_value;
+            it_best = (int)round_.found;
+            best_exact = round_.found_exact;
+          }
+        }
         if (i && margin >= 0 && m.order + margin <= alpha) {  // not worth a search yet
           all_exact = false;
           nv[i] = std::min((int)m.order, alpha);
@@ -6634,61 +6759,73 @@ class EndgameSolver {
         if (i == 0) {
           v = child_value(w, 0, 0, zeros, m, depth, alpha, beta, 0, ex);
         } else {
+          const u64 id = salt_ ^ mix64(hash_of(m));
+          if (sharing_ && k < root.size() && is_busy(id)) {
+            later.push_back(i);
+            continue;
+          }
+          if (sharing_) begin(id);
           v = child_value(w, 0, 0, zeros, m, depth, alpha, alpha + 1, 0, ex);
-          if (!stop_.load() && v > alpha && v < beta) v = child_value(w, 0, 0, zeros, m, depth, alpha, beta, 0, ex);
+          if (!stopped(w) && v > alpha && v < beta) v = child_value(w, 0, 0, zeros, m, depth, alpha, beta, 0, ex);
+          if (sharing_) end(id);
         }
-        if (stop_.load()) {
-          finished = false;
-          break;
-        }
+        if (stopped(w)) break;
         all_exact &= ex;
         nv[i] = v;
-        if (v > it_val) {
-          it_val = v;
-          it_best = (int)i;
+        if (v <= it_val) continue;
+        it_val = v;
+        it_best = (int)i;
+        best_exact = true;  // as far as `all_exact` says
+        alpha = std::max(alpha, v);
+        {
+          const std::lock_guard<std::mutex> hold(round_.lock);
+          if (round_.found_depth < depth || (round_.found_depth == depth && round_.found_value < v)) {
+            round_.found_depth = depth;
+            round_.found_value = v;
+            round_.found = i;
+            round_.found_exact = ex;
+            ++round_.news;
+          }
         }
-        if (v > alpha) alpha = v;
         if (alpha >= beta) {  // the others need not be searched
           all_exact = ex;
-          for (++i; i < root.size(); ++i) nv[i] = std::min((int)root[i].order, alpha - 1);
+          for (size_t j = i + 1; j < root.size(); ++j) nv[j] = std::min((int)root[j].order, alpha - 1);
+          break;
         }
       }
-      if (!finished) {
+      const std::lock_guard<std::mutex> hold(round_.lock);
+      if (round_.depth >= depth) continue;  // another worker was faster
+      if (stopped(w)) {
         // A move that beat the previous best in the unfinished iteration is trusted, unless all that is known is that both lose.
-        if (it_best > 0 && (!who || it_val > -p.lead - p.decided[1] - 1)) {
-          best = root[(size_t)it_best];
-          best_val = it_val;
+        if (round_.found_depth == depth && round_.found > 0 && round_.found_value > low) {
+          round_.best = round_.root[round_.found];
+          round_.value = round_.found_value;
         }
-        break;
+        return;
       }
-      best = root[(size_t)it_best];
-      best_val = it_val;
-      if (w.id == 0) R.depth = depth;
+      nv[(size_t)it_best] = it_val;
+      all_exact &= best_exact;
+      round_.best = root[(size_t)it_best];
+      round_.value = it_val;
+      round_.depth = depth;
+      round_.solved = all_exact;
       std::vector<size_t> idx(root.size());
       std::iota(idx.begin(), idx.end(), 0);
+      // The best move is first, also before those in front of it that are only known to be no better: with several workers one
+      // may have looked at them when another had found the best already.
+      if (sharing_) std::rotate(idx.begin(), idx.begin() + it_best, idx.begin() + it_best + 1);
       std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return nv[x] > nv[y]; });
-      std::vector<Play> nr;
-      std::vector<int> nvals;
-      for (size_t k : idx) {
-        nr.push_back(root[k]);
-        nvals.push_back(nv[k]);
+      if (trial_ == 2 && !all_exact) std::reverse(idx.begin(), idx.begin() + (long)std::min<size_t>(4, idx.size()));
+      for (size_t i = 0; i < idx.size(); ++i) {
+        round_.root[i] = root[idx[i]];
+        round_.vals[i] = nv[idx[i]];
       }
-      root.swap(nr);
-      vals.swap(nvals);
-      if (p.verbose && w.id == 0)
-        std::cerr << fmt("  endgame depth %2d: best %-22s value %+4d  %.2fs%s\n", depth, move_str(at.b, as_move(at.b, best)).c_str(), best_val,
+      if (p.verbose)
+        std::cerr << fmt("  endgame depth %2d: best %-22s value %+4d  %.2fs%s\n", depth, move_str(at.b, as_move(at.b, round_.best)).c_str(), it_val,
                          now_s() - t0, all_exact ? "  (exact)" : "");
-      if (all_exact) {
-        if (w.id == 0) R.solved = true;
-        break;
-      }
-      if (now_s() > deadline_ || stop_.load()) break;
-    }
-    if (w.id == 0) {
-      R.best = as_move(at.b, best);
-      R.value = best_val;
-      R.root.clear();
-      for (size_t i = 0; i < root.size() && i < vals.size() && !who; ++i) R.root.push_back({as_move(at.b, root[i]), vals[i]});
+      const bool last = all_exact || now_s() > deadline_;
+      finish(last ? STOPPED : depth);
+      if (last) return;
     }
   }
 
@@ -7773,8 +7910,8 @@ struct EngineConfig {
   // With 2 to so many tiles in the bag LateSolver chooses, if the search has the time for it, with 4 more than with 2 or 3
   // (Engine::solves_late).
   int pre = 0;
-  // Searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag.  0: never, and so
-  // it is until the matches of section 25 have ended.
+  // The champion's searches of this many seconds and more, up to `deep_from`, play out to the end from 20 tiles in the bag
+  // (section 25).  0: never; the same options turn it off.
   double out_from = 0;
   bool asks_net() const { return sim.nn_weight > 0 || sim.nn_prior > 0; }
 
@@ -7814,6 +7951,7 @@ struct EngineConfig {
       c.deep_from = 3.0;
       c.sim.wide = 5000;
       c.pre = LateSolver::MOST;
+      c.out_from = 1.0;
     } else {
       err = "unknown player '" + base + "' (use static, static+, sim or champion)";
       return false;
@@ -11546,6 +11684,91 @@ inline void App::cmd_selftest(bool quick) {
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
   }
+  // One solver after another endgame with other tiles: what it remembers of a rack must not serve for a different one.
+  {
+    int n = 0, wrong = 0;
+    EndgameSolver used(&lex, 16);
+    for (int gi = 0; gi < 40 && n < 12; ++gi) {
+      Rng rr(9500 + gi);
+      Game g;
+      g.reset(rr);
+      while (!g.over && g.bag.n > 0) {
+        const Position P = Position::from_game(g);
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+      if (g.over) continue;
+      Rack blank, a, aa;
+      blank.add(BLANK);
+      a.add(1);
+      aa.add(1, 2);
+      EndgameParams ep;
+      ep.time_limit = 60;
+      EndgameSolver fresh(&lex, 16);
+      used.solve(g.board, blank, blank, 0, ep);
+      const EndgameResult x = used.solve(g.board, aa, a, 0, ep), y = fresh.solve(g.board, aa, a, 0, ep);
+      ++n;
+      wrong += !x.solved || !y.solved || x.value != y.value || !aa.contains(x.best.used());
+    }
+    check(n == 12 && wrong == 0, fmt("%d endgames with only As left, solved after one with only blanks: %d differ from a new solver's", n, wrong));
+  }
+  // Several threads share out one tree.  They must prove what one thread proves, and find a move that is worth it; also
+  // when they come into each other's way all the time.
+  {
+    int n = 0, wrong[3] = {}, helped = 0, open = 0, early = 0, false_proof = 0;
+    EndgameSolver one(&lex, 18), several(&lex, 18);
+    for (int gi = 0; gi < 400 && n < (quick ? 12 : 60); ++gi) {
+      Rng rr(9000 + gi);
+      Game g;
+      g.reset(rr);
+      while (!g.over && (g.bag.n > 0 || g.rack[0].n + g.rack[1].n > 11)) {
+        const Position P = Position::from_game(g);
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+      if (g.over) continue;
+      const Position P = Position::from_game(g);
+      EndgameParams ep;
+      ep.tt_bits = 18;
+      ep.max_nodes = 10000;
+      const EndgameResult alone = one.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+      if (!alone.solved || alone.nodes < 1000) continue;  // too long for a test, or too short for help
+      ep.max_nodes = 0;
+      ep.time_limit = 60;
+      for (const int trial : {0, 1, 2}) {
+        several.set_trial(trial);
+        ep.threads = trial == 1 ? 1 : 2 + n % 3;
+        const EndgameResult er = several.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+        helped += er.threads > 1;
+        int worth = er.value;
+        if (er.best.type == MT_PLACE) {  // play it, and let one thread solve the rest
+          Game after = g;
+          const int me = g.turn;
+          after.apply(lex, er.best, rr);
+          worth = after.score[me] - after.score[1 - me] - g.score[me] + g.score[1 - me];
+          if (!after.over) {
+            const Position Q = Position::from_game(after);
+            ep.threads = 1;
+            worth -= one.solve(Q.board, Q.rack, Q.unseen, Q.zeros, ep).value;
+          }
+        }
+        open += !er.solved;
+        wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value || !er.root[0].first.same_as(er.best));
+      }
+      several.set_trial(2);  // the best move late, and cut off by the clock at any moment: what is called proven has to be so all the same
+      for (int k = 1; k <= 40; ++k) {
+        ep.threads = 1 + k % 4;
+        ep.time_limit = alone.seconds * k / 30;
+        const EndgameResult er = several.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+        early += !er.solved;
+        false_proof += er.solved && er.value != alone.value;
+      }
+      ++n;
+    }
+    check(early > n && false_proof == 0,
+          fmt("%d solves on 1 to 4 threads cut off by the clock with the best move late: %d called proven that are not", early, false_proof));
+    check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,
+          fmt("%d endgames on 2, 3 and 4 threads: the same values as on one, and moves worth them (%d solves shared out, %d not finished; %d wrong, "
+              "%d with every move left for later, %d with the best moves in the wrong order)", n, helped, open, wrong[0], wrong[1], wrong[2]));
+  }
   // With both blanks a side can have tens of thousands of plays.  The estimates find in such a list what going through all
   // of it finds, and a solve without any time ends when the plays are listed: it took 0.87 s here on a limit of 0.1 s.
   {
@@ -12394,8 +12617,8 @@ inline void App::cmd_selftest(bool quick) {
               "verdict on %d moves within %.3f of a plain calculation, on %d that leave a tile within %.3f, a search within %.3f:%s%s",
               solved, wrong, lists, other, unready, compared[0], off[0], compared[1], off[1], near, said.c_str(), err.c_str()));
   }
-  // 7j. Which searches play out to the end of the game: the champion's of 3 s and more of one thread's time from 13 tiles in the
-  //     bag, all others from 7, unless an option says otherwise; and those with `out_from` from 20.
+  // 7j. Which searches play out to the end of the game: the champion's of 1 s to 3 s of one thread's time from 20 tiles in the
+  //     bag, longer ones from 13, all others from 7, unless an option says otherwise.
   {
     const struct {
       const char* player;
@@ -12429,7 +12652,6 @@ inline void App::cmd_selftest(bool quick) {
         ec.inference = false;
         ec.threads = c.threads;
         ec.include = c.include;
-        if (c.from == 20) ec.out_from = 1.0;
         const Decision D = eng().choose(at[bag], ec);
         ++tested;
         between += bag > 7 && bag <= 20;
