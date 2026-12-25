@@ -213,7 +213,7 @@ time than it needs to choose a move to play: with 2 or 3 tiles always, with 4 fr
 win% shown (`SimCandidate::chance`) were fitted to seed 2100. Play-outs with quick moves think too much of emptying the bag; win% is their share of wins, half of it with the
 final spread blurred, plus what they miss of the move (`Simulator::unseen_worth`) less what they miss of a usual one (`usual_worth`).
 
-Measured on other positions, seed 5300, 624 turns of 404 games, CSW24, with the judge of section 26 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51787098146) of the final code; "before" is from
+Measured on other positions, seed 5300, 624 turns of 403 games, CSW24, with the judge of section 26 ([run](https://github.com/TilefishDev/TileFish/actions/runs/51787098146) of the final code; "before" is from
 [this one](https://github.com/TilefishDev/TileFish/actions/runs/51733119440), which had found the same before the last change; 608 of the positions are the same in both; the
 [first look](https://github.com/TilefishDev/TileFish/actions/runs/51710891938) at 648 turns of seed 2100 had found the same before the change; 95% intervals by games):
 
