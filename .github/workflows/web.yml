@@ -26,7 +26,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit; fi
-          git diff --name-only "$BASE...HEAD" > changed.txt
+          git diff --name-only --no-renames "$BASE...HEAD" > changed.txt # a program renamed to a text still counts
           if grep -Evq '^(experiments|results)/|\.md$' changed.txt; then echo "code=true"; else echo "code=false"; fi | tee -a "$GITHUB_OUTPUT"
   build:
     needs: what
