@@ -51,6 +51,11 @@ def moves(rack, bd, longest=5):
     return out
 
 
+def hook(*e):
+    import traceback; say("".join(traceback.format_exception(*e))[-900:]); sys.__excepthook__(*e)
+
+
+sys.excepthook = hook
 with sync_playwright() as p:
     b = getattr(p, name).launch()
     kw = dict(viewport={"width": 1366, "height": 648} if dev == "laptop" else {"width": 390, "height": 664}, locale="en-GB", timezone_id="Europe/London", color_scheme=theme)
@@ -102,14 +107,14 @@ with sync_playwright() as p:
             s = status()
             if s != last: say(f"      {time.time() - t:5.2f}s status: {s[:260]}"); last = s
             if pg.locator("#end").is_visible(): return False
-            if s.startswith("Your move") and time.time() - t > .3: return True
+            if "your move" in s.lower() and time.time() - t > .3: return True
             pg.wait_for_timeout(60)
         say("   NO ANSWER in 25 s"); shot("no-answer"); return True
 
     pg.goto(URL); pg.wait_for_selector("#btn-start", state="visible"); say(f"card visible after {time.time() - t0:.1f}s, words on it {len(pg.locator('#start').inner_text().split())}")
     for label in (mode, level):
         if label not in ("Play", "Strong"): act(pg.locator("#start").get_by_role("radio", name=label, exact=True).first)
-    tap("#btn-start"); pg.wait_for_function("document.querySelectorAll('#rack .tile').length == 7"); say(f"rack visible after {time.time() - t0:.1f}s, clicks {clicks}")
+    tap("#btn-start"); pg.wait_for_selector("#rack .tile >> nth=6"); say(f"rack visible after {time.time() - t0:.1f}s, clicks {clicks}")
     bd = board(); rk = rack(); say("rack", rk, where())
 
     # mistake 1: a good word in the wrong place (the first word must cover the middle)
@@ -141,7 +146,7 @@ with sync_playwright() as p:
             tap("#btn-exchange"); say("turn 3, Exchange pressed:", status(), "| buttons:", pg.evaluate("[...document.querySelectorAll('#controls button')].filter(e => e.offsetWidth).map(e => e.innerText.trim() + (e.disabled ? ' (off)' : '')).join(', ')")); shot("exchange")
             for i in (0, 1): act(pg.locator("#rack .tile").nth(i)); pg.wait_for_timeout(150)
             say("   two tiles picked:", status(), "| buttons:", pg.evaluate("[...document.querySelectorAll('#controls button')].filter(e => e.offsetWidth).map(e => e.innerText.trim() + (e.disabled ? ' (off)' : '')).join(', ')")); shot("exchange-picked")
-            tap("#btn-play"); say("   done:", status(), rack()); over = not answer(); continue
+            tap("#btn-play" if playable() else "#btn-exchange"); say("   done:", status(), rack()); over = not answer(); continue
         if mode == "Practice" and turn in (4, 5) and pg.locator("#btn-hint").is_visible():
             for i in range(3):
                 tap("#btn-hint"); pg.wait_for_timeout(3500); say(f"   hint press {i + 1}:", status(), "| side:", pg.locator("aside").inner_text().replace("\n", " ")[:500]); shot(f"hint{i + 1}")
@@ -172,7 +177,7 @@ with sync_playwright() as p:
             q = b.new_context(**kw).new_page(); q.goto(link); q.wait_for_timeout(9000); q.screenshot(path=f"out/{T}-link.png"); say("link opened:", q.locator("body").inner_text().replace("\n", " ")[:100]); q.context.close()
     if pg.locator("#btn-review").is_visible():
         tap("#btn-review"); t = time.time(); pg.wait_for_timeout(2500); shot("review-3s"); say("review 3 s:", pg.locator("main").inner_text().replace("\n", " ")[-900:])
-        while time.time() - t < 100 and pg.evaluate("/analys|judging|reviewing/i.test(document.querySelector('main').innerText)"): pg.wait_for_timeout(500)
+        while time.time() - t < 60 and pg.evaluate("/analys|judging|reviewing/i.test(document.querySelector('main').innerText)"): pg.wait_for_timeout(500)
         say(f"review finished after {time.time() - t:.0f}s:", pg.locator("main").inner_text().replace("\n", " ")[:2500]); shot("review-done"); pg.screenshot(path=f"out/{T}-review-full.png", full_page=True)
         for i in range(3): tap("#rv-next")
         pg.wait_for_timeout(800); shot("review-move3")
