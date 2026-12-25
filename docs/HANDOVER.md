@@ -216,7 +216,8 @@ thread's time are too, four plies deep and played out from 13 tiles in the bag (
 10 s). Since 24 December 2026 a search for a move to play with 2 to 7 tiles in the bag
 chooses among all legal plays (`wide`; section 26: 50.37% at 0.3 s, 50.28% at 0.1 s); with 2 or 3 tiles and a second or more, and with 4 and
 three seconds of thread time, a solver does (`pre`; section 27, both changes together: 50.58% (50.42 to 50.73) at 1 s, 50.78% (50.56 to 51.00) at 3 s). Since 25 December 2026
-the champion's searches of 1 s to 3 s of thread time play out to the end from 20 tiles in the bag (`out_from`; section 25: 50.17% (50.06 to 50.28) at 1 s). Hints and reviews are unchanged since v2.2.1 (fixed-work checksum `349.2837`). The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
+the champion's searches of 1 s to 3 s of thread time play out to the end from 20 tiles in the bag (`out_from`; section 25: 50.17% (50.06 to 50.28) at 1 s, in games from 20 tiles in the bag). Hints are unchanged since v2.2.1 (fixed-work checksum `349.2837`); a review finds the best play as a hint does,
+but `App::duel`, which then compares it with the play that was made, follows `deep_from` and `out_from` like the champion's search of that time. The live app (GitHub Pages) plays the default. Options added and tested, all off by default:
 `keep` (opponent-rack prior, no effect), `egk` (endgame look-ahead in late play-outs: +1.7
 points a game against Macondo, proven, but no extra wins, so not promoted), `deep` (below).
 

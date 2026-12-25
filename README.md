@@ -817,8 +817,8 @@ One thread proves 79.2% of them in 0.1 s, 88.5% in 1 s and 93.7% in 10 s.
 The times are those of all endgames that both sides of a comparison prove, added up; the intervals (95%) come from drawing the games again.
 
 **Where Tilefish is not ahead.** With 1 s on four threads Macondo, searching to the end at once, is as good as level: of the
-endgames that only one of the two proves in most rounds, 20 are Tilefish's and 12 Macondo's. With 20 s on four threads Macondo proved 8
-that neither of the others did, Tilefish 3 and MAGPIE 1. For a new position on one thread the three are as good as level (23.2, 24.1 and 25.8 µs): the lead in the
+endgames that only one of the two proves in most rounds, 20 are Tilefish's and 12 Macondo's. With 20 s on four threads Macondo is ahead: it proved 279 of the 300, MAGPIE 269
+and Tilefish 267. Macondo proved 17 that Tilefish did not, Tilefish 5 that Macondo did not. No two proven values differed. For a new position on one thread the three are as good as level (23.2, 24.1 and 25.8 µs): the lead in the
 order of play comes from remembering the lines that the last move left alone.
 
 **What is the same, and what is not.**
@@ -988,6 +988,9 @@ and `benchendgame` measure speed on fixed positions.
 
 ## What changed from 2.2.4 to 2.2.5
 
+The first two points and the last are about the setting `champion`, which is the program's own default and the level Champion in the browser. The browser's level
+Strong is the setting `sim`, which has none of the three. The points on the browser's memory and on endgames hold for both.
+
 * **With few tiles in the bag every legal play is looked at.** With 2 to 7 tiles in the bag Tilefish used to simulate the 30 plays
   of highest static equity, and in half of what it lost there the best play was not among them. Now all of them are played out to the
   end of the game on the same few draws, the better half on more, and so on. From positions with 2 to 7 tiles in the bag that scored 50.37%
@@ -1004,8 +1007,10 @@ and `benchendgame` measure speed on fixed positions.
   ([measurements](#speed-next-to-magpie-and-macondo-csw24-december-2026)). On one thread nothing changes.
   In games won that is next to nothing, because endgames were played nearly without a mistake before: 50.013% (50.005 to 50.022)
   over 80,000 games of nothing but endgames at 0.1 s a move ([section 28](experiments/README.md)).
-* **Searches of 1 to 3 seconds of one thread's time play out to the end from 20 tiles in the bag** instead of 7: 50.17% (50.06 to 50.28) over
-  160,000 games at 1 s a move on one thread ([section 25](experiments/README.md)). Shorter and longer ones, hints and reviews are as before.
+* **Searches of 1 to 3 seconds of one thread's time play out to the end from 20 tiles in the bag** instead of 7. In games that start with 20 tiles in
+  the bag that scored 50.17% (50.06 to 50.28) against 2.2.4, over 160,000 games at 1 s a move on one thread; over 12,000 whole games it was 50.17%, too, which
+  proves nothing there (49.54 to 50.79). It wins by half a point a game less ([section 25](experiments/README.md)). With several threads the time of all of them counts,
+  and that was not measured. Hints are as before; `review` and `go SECS include MOVE`, which compare two plays, look as far ahead as a search of that time does.
 
 ## What changed from 2.2 to 2.2.4
 

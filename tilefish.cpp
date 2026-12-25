@@ -6020,6 +6020,7 @@ class EndgameSolver {
     size_t found = 0;  // place in `root`
     int found_value = 0, found_depth = 0;
     bool found_exact = false;
+    std::atomic<unsigned> news{1};  // goes up with every move found, so that nobody has to take the lock to learn that there is none
   } round_;
   // The moves that are being searched, by position and move, when there are several workers.  One that comes to such a move
   // does the others first, and then finds the answer in the table (after Kerrigan's simplified ABDADA).  This is only a
@@ -6036,7 +6037,7 @@ class EndgameSolver {
   void set_racks(const Rack& me, const Rack& opp, const Rack* pool) {
     rack_[0] = me;
     rack_[1] = opp;
-    pool_key_ = 0;
+    pool_key_ = ~0ull;  // not 0: `choices` would then take two As for one blank, if there are no other tiles
     for (int L = 0, k = 0; L < NLET; ++L) {
       const bool there = me.c[L] || opp.c[L] || (pool && pool->c[L]);
       shift_[L] = there ? 4 * k++ : 0;
@@ -6731,13 +6732,17 @@ class EndgameSolver {
       int alpha = low, it_best = -1, it_val = -100000;
       bool all_exact = true, best_exact = true;
       nv.assign(root.size(), it_val);
+      unsigned seen = 0;
       later.clear();
       const int margin = depth <= 2 ? MARGIN[depth] : depth <= 4 ? ROOT_MARGIN : -1;
       for (size_t k = 0; k < root.size() + later.size(); ++k) {
         const size_t i = k < root.size() ? k : later[k - root.size()];
         const Play& m = root[i];
-        if (i) {  // has another worker found a better one?
+        // Has another worker found a better one?  Not asked under the lock for every move: with both blanks there are up to
+        // 60,000 of them, nearly all skipped.  News that is seen a little late costs time, nothing else.
+        if (i && round_.news.load(std::memory_order_relaxed) != seen) {
           const std::lock_guard<std::mutex> hold(round_.lock);
+          seen = round_.news.load(std::memory_order_relaxed);
           if (round_.found_depth == depth && round_.found_value > alpha) {
             alpha = it_val = round_.found_value;
             it_best = (int)round_.found;
@@ -6779,6 +6784,7 @@ class EndgameSolver {
             round_.found_value = v;
             round_.found = i;
             round_.found_exact = ex;
+            ++round_.news;
           }
         }
         if (alpha >= beta) {  // the others need not be searched
@@ -11678,10 +11684,37 @@ inline void App::cmd_selftest(bool quick) {
     }
     check(n > 0 && same == n && tiny == 0, fmt("an endgame solve with a node budget is the same on 1 and 3 threads, after other solves (%d endgames)", n));
   }
+  // One solver after another endgame with other tiles: what it remembers of a rack must not serve for a different one.
+  {
+    int n = 0, wrong = 0;
+    EndgameSolver used(&lex, 16);
+    for (int gi = 0; gi < 40 && n < 12; ++gi) {
+      Rng rr(9500 + gi);
+      Game g;
+      g.reset(rr);
+      while (!g.over && g.bag.n > 0) {
+        const Position P = Position::from_game(g);
+        g.apply(lex, gen.generate_best(P.board, P.rack, Simulator::ctx_for(P)), rr);
+      }
+      if (g.over) continue;
+      Rack blank, a, aa;
+      blank.add(BLANK);
+      a.add(1);
+      aa.add(1, 2);
+      EndgameParams ep;
+      ep.time_limit = 60;
+      EndgameSolver fresh(&lex, 16);
+      used.solve(g.board, blank, blank, 0, ep);
+      const EndgameResult x = used.solve(g.board, aa, a, 0, ep), y = fresh.solve(g.board, aa, a, 0, ep);
+      ++n;
+      wrong += !x.solved || !y.solved || x.value != y.value || !aa.contains(x.best.used());
+    }
+    check(n == 12 && wrong == 0, fmt("%d endgames with only As left, solved after one with only blanks: %d differ from a new solver's", n, wrong));
+  }
   // Several threads share out one tree.  They must prove what one thread proves, and find a move that is worth it; also
   // when they come into each other's way all the time.
   {
-    int n = 0, wrong[3] = {}, helped = 0, open = 0;
+    int n = 0, wrong[3] = {}, helped = 0, open = 0, early = 0, false_proof = 0;
     EndgameSolver one(&lex, 18), several(&lex, 18);
     for (int gi = 0; gi < 400 && n < (quick ? 12 : 60); ++gi) {
       Rng rr(9000 + gi);
@@ -11720,8 +11753,18 @@ inline void App::cmd_selftest(bool quick) {
         open += !er.solved;
         wrong[trial] += er.solved && (er.value != alone.value || worth != alone.value || !er.root[0].first.same_as(er.best));
       }
+      several.set_trial(2);  // the best move late, and cut off by the clock at any moment: what is called proven has to be so all the same
+      for (int k = 1; k <= 40; ++k) {
+        ep.threads = 1 + k % 4;
+        ep.time_limit = alone.seconds * k / 30;
+        const EndgameResult er = several.solve(P.board, P.rack, P.unseen, P.zeros, ep);
+        early += !er.solved;
+        false_proof += er.solved && er.value != alone.value;
+      }
       ++n;
     }
+    check(early > n && false_proof == 0,
+          fmt("%d solves on 1 to 4 threads cut off by the clock with the best move late: %d called proven that are not", early, false_proof));
     check(n > 5 && helped > n && open + wrong[0] + wrong[1] + wrong[2] == 0,
           fmt("%d endgames on 2, 3 and 4 threads: the same values as on one, and moves worth them (%d solves shared out, %d not finished; %d wrong, "
               "%d with every move left for later, %d with the best moves in the wrong order)", n, helped, open, wrong[0], wrong[1], wrong[2]));
