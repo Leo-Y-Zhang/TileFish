@@ -1,6 +1,12 @@
-# Handover (state at 24 December 2026)
+# Handover (state at 25 December 2026)
 
 Read this first in a new session, then `experiments/README.md` sections 9–14.
+
+**25 December: the endgame on several threads.** The workers of `EndgameSolver::solve` share out one tree: all are at the same iteration (`deepen`), a move that one of them is at is
+left for later by the others (`busy_`, only a hint), and the best move found at the root is known to all (`round_`). Searches that only ask who wins (`EndgameParams::decided`)
+or have a budget in nodes run on one thread, and on one thread the search is node for node what it was. In a solve that is not finished the best move can come from the
+last, unfinished iteration and need not be the first of the root's list; that is so on one thread as well. The stress tests and comparisons are on the branch `lab-egt2`
+(`tools/lab/egmerge.sh`), which is never merged.
 
 **24 December: few tiles in the bag.** Most of what the engine lost, it lost with 2 to 20 tiles in the bag (sections 24 and 25 of `experiments/README.md`). Two parts
 are new. `Simulator::widen` chooses among all legal moves with 2 to 7 tiles: static play-outs to the end on even deals, halving, and a bonus for what such play-outs miss.
