@@ -79,6 +79,19 @@ elif [ "$1" = heap ]; then
     d=web/dist; [ $v = old ] && d=/tmp/oldtree/web/dist
     echo "=== $v: 8 threads, 5 s a turn, as the page's champion"; timeout 900 node tools/lab/rev88_heap.js $d 7 5 8 11 2>&1 | tee out/heap-$v.txt | cut -c1-420
   done
+elif [ "$1" = heap2 ]; then
+  git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
+  (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
+  . /tmp/emsdk/emsdk_env.sh > /dev/null 2>&1
+  git worktree add -q /tmp/oldtree af5312b
+  git worktree add -q /tmp/lesstree HEAD
+  sed -i 's/MAX_PLAYS = (size_t)1 << 19;/MAX_PLAYS = (size_t)1 << 17;/' /tmp/lesstree/tilefish.cpp; grep -c "MAX_PLAYS = (size_t)1 << 17" /tmp/lesstree/tilefish.cpp
+  (cd /tmp/lesstree && sh web/build.sh > /tmp/build-less.txt 2>&1) &
+  (cd /tmp/oldtree && sh web/build.sh > /tmp/build-old.txt 2>&1) & sh web/build.sh > out/build.txt 2>&1; wait
+  for v in new old less; do
+    d=web/dist; [ $v = old ] && d=/tmp/oldtree/web/dist; [ $v = less ] && d=/tmp/lesstree/web/dist
+    echo "=== $v: 8 threads, 5 s a turn, as the page's champion"; timeout 900 node tools/lab/rev88_heap.js $d 9 5 8 ${SEED:-101} 2>&1 | tee out/heap-$v.txt | cut -c1-420
+  done
 elif [ "$1" = web ]; then
   git clone -q --depth 1 https://github.com/emscripten-core/emsdk.git /tmp/emsdk
   (cd /tmp/emsdk && ./emsdk install 6.0.11 > /dev/null && ./emsdk activate 6.0.11 > /dev/null)
