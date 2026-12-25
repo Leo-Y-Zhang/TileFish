@@ -67,11 +67,29 @@ func main() {
 	if len(os.Args) > 3 {
 		threads, _ = strconv.Atoi(os.Args[3])
 	}
-	if len(os.Args) > 4 && os.Args[4] == "infer" {
-		botType = pb.BotRequest_SIMMING_INFER_BOT
+	// A setting that is not understood must not be played as another; the referee stops at a line with "error".
+	refuse := func(word string) {
+		fmt.Println("error: macondo_bot: the setting is [simming|infer [PLIES]], not", word)
+		os.Exit(2)
+	}
+	if len(os.Args) > 4 {
+		switch os.Args[4] {
+		case "simming":
+		case "infer":
+			botType = pb.BotRequest_SIMMING_INFER_BOT
+		default:
+			refuse(os.Args[4])
+		}
 	}
 	if len(os.Args) > 5 {
-		plies, _ = strconv.Atoi(os.Args[5])
+		n, err := strconv.Atoi(os.Args[5])
+		if err != nil || n < 1 {
+			refuse(os.Args[5])
+		}
+		plies = n
+	}
+	if len(os.Args) > 6 {
+		refuse(os.Args[6])
 	}
 	// The endgame and pre-endgame solvers use every CPU the machine reports;
 	// GOMAXPROCS keeps the whole process to its share.

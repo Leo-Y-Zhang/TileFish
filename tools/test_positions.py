@@ -299,3 +299,42 @@ def test_workflow_play_accepts_positions_and_rejects_prefix():
     argv = result.stdout.splitlines()
     assert argv[argv.index("--positions") + 1] == "starts with spaces.jsonl"
     assert argv[argv.index("--first-pair") + 1] == "2"
+
+
+# Answers "player SPEC" as Tilefish does: an unknown option is refused and the old player stays, a second word is not read.
+REFUSING = """
+import sys
+for line in sys.stdin:
+    words = line.split()
+    if words[0] == "player":
+        print("error: unknown option 'plise'" if "plise" in words[1] else "player: " + words[1], flush=True)
+    elif words[0] == "isready":
+        print("a line of its own\\nreadyok", flush=True)
+    elif words[0] == "quit":
+        break
+    else:
+        print("unknown command '%s' (type help)" % words[0], flush=True)
+"""
+
+
+@pytest.mark.parametrize("setting, says", [
+    ("champion:plies=3", None),
+    ("champion:plise=3", "error: unknown option 'plise'"),
+    ("champion plies=3", "asked for the player champion plies=3, it plays champion"),
+    ("champion;plies=3", "unknown command 'plies=3' (type help)"),
+    ("", "no setting is named after player"),
+])
+@pytest.mark.parametrize("side", ["a", "b"])
+def test_an_engine_that_refuses_its_setting_ends_the_match(tmp_path, side, setting, says):
+    (tmp_path / "engine.py").write_text(REFUSING)
+    (tmp_path / "words.txt").write_text("CAT\n")
+    engine = 'proto:"%s" "%s"' % (sys.executable, tmp_path / "engine.py")
+    inits = {"a": "player static", "b": "player static", side: "player " + setting}
+    result = subprocess.run([sys.executable, referee.__file__, "--lexicon", str(tmp_path / "words.txt"), "--a", engine, "--b", engine,
+                             "--a-init", inits["a"], "--b-init", inits["b"], "--games", "0", "--log", str(tmp_path / "log")],
+                            capture_output=True, text=True, timeout=60)
+    started = "did not start" not in result.stderr
+    assert started == (says is None) == (tmp_path / "log").exists(), result.stderr
+    if says:
+        assert result.returncode == 1
+        assert "engine %s did not start (%s)" % (side.upper(), says) in result.stderr

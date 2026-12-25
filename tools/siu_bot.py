@@ -241,7 +241,11 @@ def main():
     ap.add_argument("command", nargs="+", help="the engine's command line, after --")
     a = ap.parse_args()
     lock = own_cpu() if a.one_cpu else None  # noqa: F841 (its file stays open)
-    bot = Bot(a)
+    try:
+        bot = Bot(a)
+    except (SystemExit, OSError) as ex:
+        print("error: %s" % ex, flush=True)  # for the referee, which does not see stderr
+        raise SystemExit(1)
     start, cgp, history = None, "", ""
     while True:
         line = sys.stdin.readline()
