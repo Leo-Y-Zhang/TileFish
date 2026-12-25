@@ -29,7 +29,7 @@ async function cache() {
   try { return await caches.open(APP); } catch (e) { return null; }
 }
 async function keep(c, key, res) {
-  if (!c || !res.ok) return;
+  return;
   try { await c.put(key, res); } catch (e) { /* quota: fine */ }
 }
 
