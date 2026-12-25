@@ -55,7 +55,11 @@ key)  # two racks with one number
   r twins_old 60 /tmp/old twins "$LEXFILE" /tmp/pos.tsv; r twins_new 60 /tmp/norm twins "$LEXFILE" /tmp/pos.tsv; r twins_key 60 /tmp/key twins "$LEXFILE" /tmp/pos.tsv
   r same_new 300 /tmp/norm same "$LEXFILE" /tmp/pos.tsv 29 5 60 > /dev/null; r same_key 300 /tmp/keyn same "$LEXFILE" /tmp/pos.tsv 29 5 60 > /dev/null
   echo "one thread: $(wc -l < out/same_new.txt) results, $(diff out/same_new.txt out/same_key.txt | grep -c '^>') differ with the repair"
-  r key_small 900 /tmp/key small "$LEXFILE" 3000 2102 & r chaos_small 900 /tmp/chaos small "$LEXFILE" 1500 2201 & wait; grep -h ^OPEN out/*_small.txt ;;
+ ;;
+seeds)  # the seeds of the six bad cases and of the solve that was not finished
+  python3 tools/lab/rev93.py key chaos
+  b key -O2 -DNEW -DENGINE='"/tmp/v_key.cpp"' & b chaos -O2 -DNEW -DENGINE='"/tmp/v_chaos.cpp"' & wait
+  r key_small 900 /tmp/key small "$LEXFILE" 3000 2101 & r chaos_small 900 /tmp/chaos small "$LEXFILE" 1500 2202 & wait; r chaos_small2 900 /tmp/chaos small "$LEXFILE" 1500 2202; grep -h ^OPEN out/*_small*.txt ;;
 longest)
   export TAIL=9
   python3 tools/lab/rev93.py norm
