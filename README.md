@@ -1002,6 +1002,8 @@ and `benchendgame` measure speed on fixed positions.
 * **More threads now help with the endgame.** Each of them used to search the whole tree, and four were slower than one. Now they share out one
   tree: with a second on four threads 91.0% of 1,147 endgames are proven instead of 87.4%, and those that both versions prove take 0.36 of the time
   ([measurements](#speed-next-to-magpie-and-macondo-csw24-december-2026)). On one thread nothing changes.
+  In games won that is next to nothing, because endgames were played nearly without a mistake before: 50.013% (50.005 to 50.022)
+  over 80,000 games of nothing but endgames at 0.1 s a move ([section 28](experiments/README.md)).
 
 ## What changed from 2.2 to 2.2.4
 

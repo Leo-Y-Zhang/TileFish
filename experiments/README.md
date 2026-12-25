@@ -2230,6 +2230,19 @@ seats until the bag is empty, and the engines play the endgame only, each from b
 
 If one of them fails, every thread searches for itself as before. Condition 1 asks for no harm, not for a gain; an interval that lies entirely above 50% will be reported as a gain, nothing else will. Both are reported whatever they show.
 
+### Results of section 28 (25 December 2026): all three conditions are met, and the shared search becomes the default
+
+Both matches were played to full size, 120,000 games, without an illegal move or a crash. Logs without the moves of the games: `endgame-threads-0.1s.jsonl.gz`, `endgame-threads-1s.jsonl.gz`.
+
+| Run | Games | Score (95%) | Points a game (95%) | Games with a late move, new and before | Games with another move | Pairs with another winner or a draw |
+|---|---|---|---|---|---|---|
+| [`endgame-threads-0.1s`](https://github.com/TilefishDev/TileFish/actions/runs/51728092939) | 80,000 | **50.013%** (50.005 to 50.022) | +0.030 (+0.026 to +0.034) | 0 and 0 | 4,854 (6.1%) | 16 of 40,000: 14 for the new one, 2 for the old |
+| [`endgame-threads-1s`](https://github.com/TilefishDev/TileFish/actions/runs/51728095968) | 40,000 | 50.005% (49.998 to 50.012) | +0.008 (+0.006 to +0.010) | 0 and 0 | 1,992 (5.0%) | 2 of 20,000, both for the new one |
+
+Nothing is lost, in the choice of moves or in time. At 0.1 s the interval lies above 50%, at 1 s it does not, and neither would be noticed in play: the endgame was played nearly without a mistake before. What several threads
+gain is an endgame that is proven more often and sooner. The two games of a pair start from the same position with sides changed, so a game counts as one with another move when the two did not run the same way; the clock
+does that now and then with one and the same engine, too.
+
 ## Results recorded automatically
 
 Each run below was recorded by .github/workflows/report.yml when it finished: its pooled
