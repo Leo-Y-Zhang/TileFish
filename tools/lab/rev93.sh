@@ -51,6 +51,10 @@ turns)
   b new -O3 -march=native -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b old -O3 -march=native -DENGINE='"/tmp/v_old.cpp"' & wait
   for v in new old; do r turns_$v-1-1 900 /tmp/$v turns "$LEXFILE" 1 1 100; r turns_$v-2.9-1 900 /tmp/$v turns "$LEXFILE" 2.9 1 60; r turns_$v-0.25-4 900 /tmp/$v turns "$LEXFILE" 0.25 4 200
     r turns_$v-0.7-4 900 /tmp/$v turns "$LEXFILE" 0.7 4 120; r turns_$v-0.02-64 900 /tmp/$v turns "$LEXFILE" 0.02 64 200; done ;;
+busy)  # more threads than processors
+  python3 tools/lab/rev93.py norm
+  b new -O3 -march=native -DNEW -DENGINE='"/tmp/v_norm.cpp"' & b old -O3 -march=native -DENGINE='"/tmp/v_old.cpp"' & wait
+  for x in "0.125 8" "0.2 8" "0.0625 16" "0.1 16" "0.375 8"; do for v in new old; do r turns_$v-${x/ /-} 600 /tmp/$v turns "$LEXFILE" $x 300; done; done ;;
 mutants)  # what does the self-test notice?  Every JOBS-th fault here, one after the other
   python3 tools/lab/rev93.py
   k=0; mine=()
